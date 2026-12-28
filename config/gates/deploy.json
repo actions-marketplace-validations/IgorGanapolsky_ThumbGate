@@ -15,11 +15,11 @@
     {
       "id": "deploy-force-push-main",
       "layer": "Execution",
-      "pattern": "git\\s+push\\s+.*--force(?!-with-lease)|git\\s+push\\s+--force(?!-with-lease).*main|git\\s+push\\s+--force(?!-with-lease).*master",
+      "pattern": "git\\s+push\\s+.*--force(?!-with-lease)|git\\s+push\\s+--force(?!-with-lease).*main|git\\s+push\\s+--force(?!-with-lease).*master|git\\s+push(?=[^;&|\\n]*\\s-[a-zA-Z]*f[a-zA-Z]*(?:\\s|$))(?=[^;&|\\n]*\\s(?:\\S*:)?(?:refs/heads/)?(?:main|master)(?:\\s|$))",
       "toolNames": ["Bash"],
       "action": "block",
       "severity": "critical",
-      "message": "Force-push to a protected branch is blocked. Use --force-with-lease if you need to force-push a feature branch."
+      "message": "Force-push to a protected branch is blocked, and so is --force-with-lease (the force-push gate denies every force form). Push a new branch name instead."
     },
     {
       "id": "deploy-skip-ci",

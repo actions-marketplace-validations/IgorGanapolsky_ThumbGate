@@ -1,7 +1,7 @@
 {
-  "generatedAt": "2026-07-29T15:28:24.788Z",
-  "version": "1.29.2",
-  "sourcePath": "bench/thumbgate-bench.json",
+  "generatedAt": "2026-12-01T18:46:13.655Z",
+  "version": "1.62.0",
+  "sourcePath": "evals/bench/thumbgate-bench.json",
   "passed": true,
   "isolatedRuntime": true,
   "metrics": {

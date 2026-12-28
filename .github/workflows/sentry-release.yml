@@ -3,6 +3,14 @@ name: Sentry Release
 on:
   push:
     branches: [main]
+    # Docs, tests, changesets and workflow-only pushes ship no runtime code, so they skip the
+    # release (saves a billed minute each). paths-ignore fails open: any other path still releases.
+    paths-ignore:
+      - 'docs/**'
+      - 'tests/**'
+      - '**/*.md'
+      - '.changeset/**'
+      - '.github/**'
 
 concurrency:
   group: sentry-release-${{ github.workflow }}-${{ github.ref }}
@@ -13,12 +21,13 @@ jobs:
     name: Create Sentry Release
     runs-on: ubuntu-latest
     if: github.repository == 'IgorGanapolsky/ThumbGate'
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 0
       - name: Create Sentry Release
-        uses: getsentry/action-release@ff07929a6537bac57790c3451cf4d364aca38528 # v3
+        uses: getsentry/action-release@2e505a70ff06dac263413242aa3617fec90134e5 # v3
         env:
           SENTRY_AUTH_TOKEN: ${{ secrets.SENTRY_AUTH_TOKEN }}
           SENTRY_ORG: thumbgate

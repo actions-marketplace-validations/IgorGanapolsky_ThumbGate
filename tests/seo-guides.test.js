@@ -37,6 +37,7 @@ const GUIDE_FILES = [
   'guides/ai-search-topical-presence.html',
   'guides/best-tools-stop-ai-agents-breaking-production.html',
   'guides/database-agent-safety.html',
+  'guides/stop-claude-code-deleting-files.html',
   'guides/agentic-web-governance.html',
   'guides/safe-self-evolution.html',
   'guides/relational-knowledge-ai-recommendations.html',
@@ -128,14 +129,11 @@ describe('SEO guide and comparison pages', () => {
 
       it('mentions a current commercial path', () => {
         html = html || fs.readFileSync(path.join(PUBLIC_DIR, file), 'utf-8');
-        const hasLegacyTierPath = html.includes('$19/mo')
-          && html.includes('$149/yr')
-          && html.includes('Enterprise');
-        const hasManagedGatePath = html.includes('$499')
-          && html.includes('Managed AI Agent Workflow Gate')
-          && html.includes('/diagnostic');
+        // The $499 Setup Sprint is retired: guides name the free CLI or Pro and the 14-day team pilot.
+        const hasPilotPath = /14-day (?:team )?pilot/.test(html);
+        assert.ok(!/\$499|Setup Sprint/.test(html), `${file} still advertises the retired $499 Setup Sprint`);
         assert.ok(
-          hasLegacyTierPath || hasManagedGatePath,
+          hasPilotPath,
           `${file} missing a current commercial path`
         );
       });
@@ -189,7 +187,7 @@ describe('SEO guide and comparison pages', () => {
     );
 
     assert.ok(
-      html.includes('npx thumbgate native-messaging-audit'),
+      html.includes('thumbgate native-messaging-audit'),
       'browser automation safety guide should include the native messaging audit command'
     );
   });
@@ -200,29 +198,31 @@ describe('SEO guide and comparison pages', () => {
       'utf-8'
     );
 
-    assert.ok(html.includes('npx thumbgate background-governance --json'));
+    assert.ok(html.includes('thumbgate background-governance --json'));
     assert.ok(html.includes('pre-dispatch governance check'));
     assert.ok(html.includes('risk-tiered review'));
-    assert.ok(html.includes('Workflow Hardening Sprint'));
+    assert.ok(html.includes('team pilot'));
   });
 
-  it('AI agent workflow migration checklist routes buyers into the paid diagnostic', () => {
+  it('AI agent workflow migration checklist routes teams into the pilot request', () => {
     const html = fs.readFileSync(
       path.join(PUBLIC_DIR, 'guides/ai-agent-workflow-migration-checklist.html'),
       'utf-8'
     );
 
     assert.ok(html.includes('AI Agent Workflow Migration Checklist'));
-    assert.ok(html.includes('$499 Agent Workflow Migration Diagnostic'));
-    assert.ok(html.includes('Review Pro — $19/mo'));
+    assert.ok(html.includes('<h2>14-day team pilot</h2>'));
     assert.ok(html.includes('Use the free CLI first'));
-    assert.ok(html.includes('Start $499 diagnostic'));
-    assert.ok(html.includes('href="/checkout/pro?'));
+    assert.ok(html.includes('Use the free CLI first'));
+    // The $499 diagnostic checkout is retired (410); the CTA requests a team pilot.
+    assert.ok(html.includes('Request a team pilot'));
+    assert.doesNotMatch(html, /href="\/checkout\/pro\?/);
     assert.ok(html.includes('href="/guide?'));
-    assert.ok(html.includes('href="/diagnostic?'));
+    assert.ok(html.includes('href="/pilot?'));
+    assert.ok(!html.includes('href="/diagnostic'));
     assert.equal(htmlHasBuyStripeHost(html), false, 'migration checklist must not hard-link buy.stripe.com');
     assert.ok(html.includes('workflow-sprint-intake'));
-    assert.ok(html.includes('Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.'));
+    assert.ok(html.includes('Free CLI, optional Pro. Teams can request a 14-day pilot.'));
     assert.ok(html.includes('pre-action rule that stops the already-rejected mistake'));
   });
 
@@ -233,21 +233,20 @@ describe('SEO guide and comparison pages', () => {
     );
 
     assert.ok(html.includes('AI Agent Governance Sprint'));
-    assert.ok(html.includes('48-hour Workflow Hardening Sprint'));
-    assert.ok(html.includes('npx thumbgate background-governance --check --json'));
+    assert.ok(html.includes('request-only 14-day team pilot'));
+    assert.ok(html.includes('thumbgate background-governance --check --json'));
     assert.ok(html.includes('workflow-sprint-intake'));
     assert.ok(html.includes('Ready to scope the sprint?'));
     const paidOfferHrefs = Array.from(
       html.matchAll(/<a class="paid-offer [^"]+" href="([^"]+)"/g),
       (match) => match[1]
     );
+    // The $499 diagnostic and $1500 sprint checkouts are retired (410): one team pilot request remains.
     assert.deepEqual(paidOfferHrefs, [
-      '/diagnostic?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=ai_agent_governance_sprint&amp;utm_content=diagnostic',
-      '/diagnostic?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=ai_agent_governance_sprint&amp;utm_content=sprint#intake',
+      '/pilot?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=ai_agent_governance_sprint&amp;utm_content=diagnostic',
     ]);
     assert.equal(htmlHasBuyStripeHost(html), false, 'governance sprint guide must not hard-link buy.stripe.com');
-    assert.ok(html.includes('$499'));
-    assert.ok(html.includes('$1500'));
+    assert.ok(!html.includes('href="/diagnostic'));
   });
 
   it('AI deployment readiness guide converts production rollout demand into one managed gate', () => {
@@ -259,11 +258,11 @@ describe('SEO guide and comparison pages', () => {
     assert.ok(html.includes('AI Deployment Readiness'));
     assert.ok(html.includes('deployment companies'));
     assert.ok(html.includes('governance and proof layer'));
-    assert.ok(html.includes('npx thumbgate background-governance --check --json'));
-    assert.ok(html.includes('Managed AI Agent Workflow Gate'));
-    assert.ok(html.includes('$499'));
-    assert.ok(html.includes('/diagnostic?utm_source=website'));
+    assert.ok(html.includes('thumbgate background-governance --check --json'));
+    assert.ok(html.includes('14-day team pilot'));
+    assert.ok(html.includes('/pilot?utm_source=website'));
     assert.ok(html.includes('utm_content=diagnostic'));
+    assert.ok(!html.includes('href="/diagnostic'), 'no links to the retired /diagnostic page');
     assert.ok(!html.includes('workflow-sprint-intake'));
     assert.ok(!html.includes('Ready to scope the sprint?'));
     assert.ok(!html.includes('utm_content=sprint#intake'));
@@ -276,7 +275,7 @@ describe('SEO guide and comparison pages', () => {
       'utf-8'
     );
 
-    assert.ok(html.includes('npx thumbgate model-candidates --workload=dashboard-analysis --provider=openai --json'));
+    assert.ok(html.includes('thumbgate model-candidates --workload=dashboard-analysis --provider=openai --json'));
     assert.ok(html.includes('dashboard-analysis workload'));
     assert.ok(html.includes('chart-spec validity'));
     assert.ok(html.includes('Benchmark Before Routing Expensive Agent Work'));
@@ -293,7 +292,7 @@ describe('SEO guide and comparison pages', () => {
     assert.ok(html.includes('Checkpoint cross-layer refactors'));
     assert.ok(html.includes('Protect generated graph artifacts'));
     assert.ok(html.includes('Knowledge Graph Safety'));
-    assert.ok(html.includes('npx thumbgate code-graph-guardrails'));
+    assert.ok(html.includes('thumbgate code-graph-guardrails'));
   });
 
   it('developer machine supply chain guide routes local compromise risk into pre-action checks', () => {
@@ -343,9 +342,9 @@ describe('SEO guide and comparison pages', () => {
       'utf-8'
     );
 
-    assert.ok(proxyPointer.includes('npx thumbgate proxy-pointer-rag-guardrails'));
+    assert.ok(proxyPointer.includes('thumbgate proxy-pointer-rag-guardrails'));
     assert.ok(proxyPointer.includes('Section tree and image pointer grounding'));
-    assert.ok(precision.includes('npx thumbgate rag-precision-guardrails'));
+    assert.ok(precision.includes('thumbgate rag-precision-guardrails'));
     assert.ok(precision.includes('Retrieval baseline before tuning'));
     assert.ok(precision.includes('Two-stage verifier for structural near misses'));
   });
@@ -357,7 +356,7 @@ describe('SEO guide and comparison pages', () => {
     );
 
     assert.ok(html.includes('Internal AI Engineering Stacks Need Pre-Action Enforcement'));
-    assert.ok(html.includes('npx thumbgate ai-engineering-stack-guardrails'));
+    assert.ok(html.includes('thumbgate ai-engineering-stack-guardrails'));
     assert.ok(html.includes('AI gateway gate'));
     assert.ok(html.includes('MCP portal gate'));
     assert.ok(html.includes('AGENTS.md and LLM wiki freshness gate'));
@@ -402,9 +401,9 @@ describe('SEO guide and comparison pages', () => {
       'utf-8'
     );
 
-    assert.ok(contextGuide.includes('npx thumbgate long-running-agent-context-guardrails'));
+    assert.ok(contextGuide.includes('thumbgate long-running-agent-context-guardrails'));
     assert.ok(contextGuide.includes('Director journals'));
-    assert.ok(reasoningGuide.includes('npx thumbgate reasoning-efficiency-guardrails'));
+    assert.ok(reasoningGuide.includes('thumbgate reasoning-efficiency-guardrails'));
     assert.ok(reasoningGuide.includes('Step-Level Verifier Checks'));
   });
 
@@ -419,7 +418,7 @@ describe('SEO guide and comparison pages', () => {
     assert.ok(html.includes('compression saves tokens; ThumbGate prevents the repeated mistake from executing'));
     assert.ok(html.includes('Run compression before model context assembly. Run ThumbGate before execution.'));
     assert.ok(html.includes('utm_source=headroom_guide'));
-    assert.ok(html.includes('Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.'));
+    assert.ok(html.includes('Free CLI, optional Pro. Teams can request a 14-day pilot.'));
   });
 
   it('sovereign coding model guide routes Cohere North Mini Code demand into local gates', () => {
@@ -433,7 +432,7 @@ describe('SEO guide and comparison pages', () => {
     assert.ok(html.includes('Local coding models are cheaper to run. They are not safer by default.'));
     assert.ok(html.includes('Use North Mini Code, OpenCode, vLLM, or other self-hosted runtimes for generation. Use ThumbGate for deterministic pre-action enforcement.'));
     assert.ok(html.includes('utm_source=cohere_north_guide'));
-    assert.ok(html.includes('Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.'));
+    assert.ok(html.includes('Free CLI, optional Pro. Teams can request a 14-day pilot.'));
   });
 
   it('DeepSeek V4 runtime guide exposes sparse-attention guardrails', () => {
@@ -443,7 +442,7 @@ describe('SEO guide and comparison pages', () => {
     );
 
     assert.ok(html.includes('DeepSeek V4 Runtime Guardrails'));
-    assert.ok(html.includes('npx thumbgate deepseek-v4-runtime-guardrails'));
+    assert.ok(html.includes('thumbgate deepseek-v4-runtime-guardrails'));
     assert.ok(html.includes('Hybrid sparse attention'));
   });
 
@@ -457,9 +456,9 @@ describe('SEO guide and comparison pages', () => {
     assert.ok(html.includes('PagedAttention'));
     assert.ok(html.includes('continuous batching'));
     assert.ok(html.includes('prefix caching'));
-    assert.ok(html.includes('npx thumbgate model-runtime-guardrails --runtime=vllm'));
+    assert.ok(html.includes('thumbgate model-runtime-guardrails --runtime=vllm'));
     assert.ok(html.includes('cache-isolation proof'));
-    assert.ok(html.includes('Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.'));
+    assert.ok(html.includes('Free CLI, optional Pro. Teams can request a 14-day pilot.'));
   });
 
   it('Fallow comparison positions static analysis as complementary context', () => {
@@ -505,7 +504,8 @@ describe('SEO guide and comparison pages', () => {
 
     assert.ok(topicalPresence.includes('Topical presence'), 'topical presence guide should mention topical presence');
     assert.ok(topicalPresence.includes('Verification evidence'), 'topical presence guide should link proof assets');
-    assert.ok(productionListicle.includes('AEO fuel'), 'production listicle should explain the answer-engine citation angle');
+    assert.ok(productionListicle.includes('a note in memory can only ask the model not to run a command'), 'production listicle should say why a check beats a note');
+    assert.ok(!productionListicle.includes('AEO fuel'), 'production listicle should not show internal SEO notes to readers');
     assert.ok(productionListicle.includes('Parallel branch budgets'), 'production listicle should mention parallel branch budgets');
     assert.ok(productionListicle.includes('Environment inspection requirements'), 'production listicle should mention environment inspection');
     assert.ok(relationalKnowledge.includes('Relational knowledge'), 'relational knowledge guide should mention relational knowledge');

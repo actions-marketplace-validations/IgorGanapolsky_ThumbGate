@@ -23,7 +23,7 @@ This skill governs the automated logging, tab orchestration, and visual tracking
 |---------|------------|-------------------|
 | **Pull Requests** | `https://github.com/IgorGanapolsky/ThumbGate/pull/<NUM>` | After creating or advancing a PR |
 | **CI / Checks** | `https://github.com/IgorGanapolsky/ThumbGate/actions` | During workflow verification |
-| **Production Health** | `https://thumbgate-production.up.railway.app/health` | After deployment gate verification |
+| **Production Health** | `https://thumbgate.ai/health` | After deployment gate verification |
 | **Railway Console** | `https://railway.com/project/thumbgate-production` | When inspecting infrastructure |
 | **CoderLegion** | `https://coderlegion.com/import-post` | When onboarding or syndicating articles |
 | **Dev.to Dashboard** | `https://dev.to/dashboard` | When tracking article reach & analytics |
@@ -46,14 +46,17 @@ tell application "Comet"
 end tell'
 
 # Open or focus a specific URL in Comet
+# The URL is passed as an argument (item 1 of argv), never spliced into the script text.
 open_comet_url() {
-  local target_url="$1"
-  osascript -e "
-  tell application \"Comet\"
+  osascript - "$1" <<'APPLESCRIPT'
+on run argv
+  tell application "Comet"
       activate
       tell front window
-          make new tab with properties {URL:\"${target_url}\"}
+          make new tab with properties {URL:(item 1 of argv)}
       end tell
-  end tell"
+  end tell
+end run
+APPLESCRIPT
 }
 ```

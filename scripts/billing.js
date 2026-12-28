@@ -3,6 +3,7 @@
 
 const STRIPE_TIMEOUT_MS = 5000;
 const STRIPE_RECONCILIATION_SUMMARY_TIMEOUT_MS = 3500;
+const BILLING_SUMMARY_SLOW_PHASE_MS = 2000;
 function withTimeout(promise, ms = STRIPE_TIMEOUT_MS) {
   return new Promise((resolve, reject) => {
     const timeout = setTimeout(() => reject(new Error(`Stripe API timeout after ${ms}ms`)), ms);
@@ -13,15 +14,18 @@ function withTimeout(promise, ms = STRIPE_TIMEOUT_MS) {
   });
 }
 
+const { withoutDataScope } = require('./feedback-scope');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const https = require('https');
+const priceGuard = require('./checkout-price-guard');
 const {
   DEFAULT_PUBLIC_APP_ORIGIN,
   createTraceId,
   joinPublicUrl,
   normalizeOrigin,
+  resolvePosthogKey,
 } = require('./hosted-config');
 const {
   getFeedbackPaths,
@@ -30,7 +34,9 @@ const {
   resolveFallbackArtifactPath,
 } = require('./feedback-paths');
 const { getTelemetryAnalytics, getTelemetrySourceDiagnostics } = require('./telemetry-analytics');
+const { getOwnerEmails } = require('./bot-detection');
 const { normalizeCampaignId } = require('./growth-campaigns');
+const { reportCompletedCheckout } = require('./openai-ads');
 const {
   PRO_MONTHLY_PRICE_ID,
   PRO_ANNUAL_PRICE_ID,
@@ -51,6 +57,7 @@ const {
 } = require('./analytics-window');
 const { ensureParentDir } = require('./fs-utils');
 const mailer = require('./mailer');
+const { isSigningConfigured } = require('./license-issuer');
 const { plausibleEvent, recordCheckoutFunnelEvent } = require('./plausible-server-events');
 const { parseCheckoutReference } = require('./checkout-attribution-reference');
 const { redactSecrets } = require('./secret-redaction');
@@ -78,7 +85,7 @@ const CONFIG = {
   STRIPE_PRICE_ID_TEAM_MONTHLY: process.env.STRIPE_PRICE_ID_TEAM_MONTHLY || TEAM_MONTHLY_PRICE_ID,
   STRIPE_PRODUCT_ID: process.env.STRIPE_PRODUCT_ID || '',
   get API_KEYS_PATH() {
-    return process.env._TEST_API_KEYS_PATH || path.join(getFeedbackPaths().FEEDBACK_DIR, 'api-keys.json');
+    return process.env._TEST_API_KEYS_PATH || withoutDataScope(() => path.join(getFeedbackPaths().FEEDBACK_DIR, 'api-keys.json'));
   },
   get FUNNEL_LEDGER_PATH() {
     return process.env._TEST_FUNNEL_LEDGER_PATH || process.env.THUMBGATE_FUNNEL_LEDGER_PATH || path.join(getFeedbackPaths().FEEDBACK_DIR, 'funnel-events.jsonl');
@@ -111,7 +118,22 @@ const CONFIG = {
   RESEND_API_KEY: process.env.RESEND_API_KEY || process.env.THUMBGATE_RESEND_API_KEY || '',
   TRIAL_EMAIL_FROM: process.env.THUMBGATE_TRIAL_EMAIL_FROM || process.env.RESEND_FROM_EMAIL || process.env.RESEND_FROM || 'onboarding@resend.dev',
   TRIAL_EMAIL_REPLY_TO: process.env.THUMBGATE_TRIAL_EMAIL_REPLY_TO || 'support@thumbgate.ai',
-  CREDIT_PACKS: {}
+  CREDIT_PACKS: {
+    bundle_49: {
+      id: 'bundle_49',
+      name: 'Corporate-Expense Reliability Kit',
+      currency: 'USD',
+      amountCents: 4900,
+      credits: 10000,
+    },
+    playbook_999: {
+      id: 'playbook_999',
+      name: 'Agent Safeguards Playbook',
+      currency: 'USD',
+      amountCents: 999,
+      credits: 1000,
+    },
+  }
 };
 
 const DEFAULT_DIAGNOSTIC_PAYMENT_LINK_ID = 'plink_1TsO6lGGBpd520QYsFToXuRC';
@@ -136,6 +158,11 @@ function getStripeConstructor() {
     }
     throw error;
   }
+}
+
+// Test seam: lets tests inject a fake Stripe client (null restores the real one).
+function setStripeClientForTests(client) {
+  _stripeClient = client || null;
 }
 
 function getStripeClient() {
@@ -205,21 +232,36 @@ function appendJsonlRecord(filePath, payload) {
   }
 }
 
+function resolveJsonlReadPaths(filePath, legacyPath = null) {
+  const primaryExists = Boolean(filePath && fs.existsSync(filePath));
+  const legacyExists = Boolean(legacyPath && legacyPath !== filePath && fs.existsSync(legacyPath));
+  if (primaryExists) return [filePath, ...(legacyExists && shouldMergeLegacyBillingData() ? [legacyPath] : [])];
+  return legacyExists ? [legacyPath] : [];
+}
+
+function resolveKeyStoreReadPath() {
+  return IS_TEST || fs.existsSync(CONFIG.API_KEYS_PATH) ? CONFIG.API_KEYS_PATH : resolveLegacyBillingPath('api-keys.json');
+}
+
+function getBillingAnalyticsReadPaths() {
+  const root = getFeedbackPaths().FEEDBACK_DIR;
+  const ledgers = [
+    [CONFIG.FUNNEL_LEDGER_PATH, 'funnel-events.jsonl'],
+    [CONFIG.REVENUE_LEDGER_PATH, 'revenue-events.jsonl'],
+    [CONFIG.NEWSLETTER_SUBSCRIBERS_PATH, 'newsletter-subscribers.jsonl'],
+    [CONFIG.TRIAL_EMAIL_LEDGER_PATH, 'trial-emails.jsonl'],
+  ];
+  return [...new Set([
+    ...ledgers.flatMap(([primary, file]) => resolveJsonlReadPaths(primary, resolveLegacyBillingPath(file))),
+    resolveKeyStoreReadPath(),
+    ...getTelemetrySourceDiagnostics(root).activePaths,
+    ...['auth-sessions.json', 'cloud-sso-sessions.json', 'workflow-sprint-leads.jsonl'].map((file) => path.join(root, file)),
+  ])];
+}
+
 function loadJsonlRecords(filePath, legacyPath = null) {
   try {
-    const paths = [];
-    const primaryExists = Boolean(filePath && fs.existsSync(filePath));
-    const legacyExists = Boolean(legacyPath && legacyPath !== filePath && fs.existsSync(legacyPath));
-
-    if (primaryExists) {
-      paths.push(filePath);
-      if (legacyExists && shouldMergeLegacyBillingData()) {
-        paths.push(legacyPath);
-      }
-    } else if (legacyExists) {
-      paths.push(legacyPath);
-    }
-
+    const paths = resolveJsonlReadPaths(filePath, legacyPath);
     const merged = [];
     const seen = new Set();
 
@@ -282,6 +324,32 @@ function writeJsonlRecords(filePath, rows = []) {
   } catch (err) {
     return { written: false, reason: 'write_failed', error: err.message };
   }
+}
+
+// A key that came from Stripe or a marketplace purchase, or that names a Stripe customer.
+function keyStoreHasPaidKeys(store = loadKeyStore()) {
+  return Object.values((store && store.keys) || {}).some((key) => key && (
+    /^cus_/.test(String(key.customerId || '')) || /stripe|marketplace/.test(String(key.source || ''))
+  ));
+}
+
+// True when the key store is absent (no keys yet) or parses with a keys object. loadKeyStore() turns
+// a read or parse failure into an empty store, which must not count as proof that nothing was sold.
+function keyStoreReadable() {
+  try {
+    const target = resolveKeyStoreReadPath();
+    if (!fs.existsSync(target)) return true;
+    const parsed = JSON.parse(fs.readFileSync(target, 'utf-8'));
+    return Boolean(parsed && parsed.keys && typeof parsed.keys === 'object' && !Array.isArray(parsed.keys));
+  } catch {
+    return false;
+  }
+}
+
+// Any confirmed payment in the funnel ledger (stage 'paid'), e.g. checkout_paid_confirmed.
+// Reads the same files as loadFunnelLedger(), so legacy merging is honored.
+function funnelHasPaidEvents() {
+  return loadFunnelLedger().some((row) => row && row.stage === 'paid');
 }
 
 function buildSourceWarning(code, message) {
@@ -385,10 +453,17 @@ function buildBillingSourceDiagnostics(feedbackDir) {
       'revenue_ledger_legacy_fallback',
       'Revenue events are loading only from a legacy feedback directory.'
     ));
+  } else if (revenueLedger.activeMode === 'missing' && keyStoreReadable() && !keyStoreHasPaidKeys() && !funnelHasPaidEvents()) {
+    // The first paid event creates the ledger file. With no paid key and no paid funnel event (service
+    // orders get no key), a missing ledger means nothing has been sold yet: a fact, not a broken source.
+    warnings.push(buildSourceWarning(
+      'revenue_ledger_empty',
+      'No revenue events recorded yet; the revenue ledger is created by the first paid checkout.'
+    ));
   } else if (revenueLedger.activeMode === 'missing') {
     warnings.push(buildSourceWarning(
       'revenue_ledger_missing',
-      'Revenue events are missing from both the active and legacy feedback directories.'
+      'Revenue events are missing from both the active and legacy feedback directories, but paid activity exists (a paid key or paid funnel event) or the key store could not be read.'
     ));
   }
 
@@ -438,7 +513,6 @@ function resolveCheckoutBrandUrls(appOrigin) {
   };
 }
 
-// Resolve the per-tier product image used by Stripe Checkout.
 function resolveTierIconUrl(planId, appOrigin) {
   const brandUrls = resolveCheckoutBrandUrls(appOrigin);
   const normalized = typeof planId === 'string' ? planId.toLowerCase() : '';
@@ -497,12 +571,19 @@ async function verifyActiveProductForPlan(stripe, planId) {
   }
 }
 
+function assertPositiveCheckoutAmount(unitAmount) {
+  if (typeof unitAmount !== 'number' || !Number.isFinite(unitAmount) || unitAmount <= 0) {
+    const message = 'Checkout amount must be a finite positive amount.';
+    const err = Object.assign(new Error(message), { code: 'INVALID_CHECKOUT_AMOUNT', statusCode: 400, payload: { error: { code: 'INVALID_CHECKOUT_AMOUNT', message } } });
+    throw err;
+  }
+  return unitAmount;
+}
+
 function buildSubscriptionPriceData(checkoutSelection, appOrigin) {
   const isTeam = checkoutSelection.planId === 'team';
   const annual = checkoutSelection.billingCycle === 'annual';
-  const unitAmount = isTeam
-    ? TEAM_MONTHLY_PRICE_DOLLARS * 100
-    : (annual ? PRO_ANNUAL_PRICE_DOLLARS : PRO_MONTHLY_PRICE_DOLLARS) * 100;
+  const unitAmount = assertPositiveCheckoutAmount(checkoutSelection.unitAmountCents !== undefined ? checkoutSelection.unitAmountCents : (isTeam ? TEAM_MONTHLY_PRICE_DOLLARS : (annual ? PRO_ANNUAL_PRICE_DOLLARS : PRO_MONTHLY_PRICE_DOLLARS)) * 100);
   return {
     currency: 'usd',
     unit_amount: unitAmount,
@@ -513,7 +594,9 @@ function buildSubscriptionPriceData(checkoutSelection, appOrigin) {
       name: isTeam ? 'ThumbGate Team' : 'ThumbGate Pro',
       description: isTeam
         ? 'Shared Pre-Action Checks, team governance, and workflow hardening for AI coding agents.'
-        : 'Local dashboard, DPO export, and Pre-Action Checks for AI coding agents.',
+        : annual
+          ? 'Annual Pro (save $79/yr): unlimited learned gates, multi-hop recall, visual debugger, DPO export, and instant Pro API key. 7-day refund.'
+          : 'Unlimited learned gates (removes 3-rule free cap), multi-hop recall, visual debugger, DPO export, and instant Pro API key. Cancel anytime · 7-day refund.',
       appOrigin,
       planId: isTeam ? 'team' : 'pro',
     }),
@@ -541,7 +624,8 @@ function findTrialEmailRecord({ sessionId, customerEmail, statuses = null } = {}
   return rows.find((row) => {
     if (!row || typeof row !== 'object') return false;
     if (statuses && !statuses.includes(row.status)) return false;
-    if (sessionId && row.sessionId === sessionId) return true;
+    // Each purchase mails its own key, so an email is only compared where a purchase is not named.
+    if (sessionId && row.sessionId) return row.sessionId === sessionId;
     return normalizedEmail && row.customerEmail === normalizedEmail;
   }) || null;
 }
@@ -554,8 +638,23 @@ function appendTrialEmailRecord(payload) {
   });
 }
 
+// A Pro card trial is marked at creation; Stripe may report payment_status 'paid' once the $0 trial invoice settles, so never infer it from payment_status alone.
+function isProCardTrialSession(session) {
+  if (!session) return false;
+  return session.payment_status === 'no_payment_required' || (session.metadata && session.metadata.proCardTrial === 'true') === true;
+}
+
+// A Team trial charges $0 at checkout and Stripe can already report it 'paid', so the email reads the amount too.
+function isTrialSession(session) {
+  if (isProCardTrialSession(session)) return true;
+  return String(session?.metadata?.planId || '').toLowerCase() === 'team' && session.amount_total === 0;
+}
+
 function computeTrialEndAt(session) {
-  const TRIAL_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
+  const sessionPlan = String(session && session.metadata && session.metadata.planId || '').toLowerCase();
+  const realTrial = !session || isProCardTrialSession(session) || session.payment_status === undefined;
+  const trialDays = (sessionPlan === 'team' || (sessionPlan === 'pro' && realTrial)) ? 14 : 7;
+  const TRIAL_DAYS_MS = trialDays * 24 * 60 * 60 * 1000;
   if (session && session.subscription && typeof session.subscription === 'object') {
     const trialEndUnix = session.subscription.trial_end;
     if (typeof trialEndUnix === 'number' && trialEndUnix > 0) {
@@ -568,18 +667,47 @@ function computeTrialEndAt(session) {
   return new Date(Date.now() + TRIAL_DAYS_MS);
 }
 
-function buildTrialActivationEmail({ customerEmail, apiKey, sessionId, planId, appOrigin } = {}) {
+// Webhook sessions carry only a subscription id, so read Stripe's own trial_end before the email names a charge date. A delayed or retried webhook would otherwise date the trial from processing time. Any lookup failure keeps the computed fallback.
+async function resolveWebhookTrialEndAt(session) {
+  const fallback = computeTrialEndAt(session);
+  const subscriptionId = session && typeof session.subscription === 'string' ? session.subscription : null;
+  // Only trial emails name a charge date, and fulfillment must never wait on an email-only read: bound the lookup.
+  const isTrialEmail = session && (isProCardTrialSession(session) || String(session.metadata && session.metadata.planId || '').toLowerCase() === 'team');
+  if (!subscriptionId || !isTrialEmail) return fallback;
+  try {
+    const lookup = getStripeClient().subscriptions.retrieve(subscriptionId);
+    lookup.catch(() => {});
+    let timer;
+    const subscription = await Promise.race([
+      lookup,
+      new Promise((resolve) => { timer = setTimeout(() => resolve(null), 2500); }),
+    ]);
+    clearTimeout(timer);
+    if (subscription && typeof subscription.trial_end === 'number' && subscription.trial_end > 0) {
+      return new Date(subscription.trial_end * 1000);
+    }
+  } catch (_) {
+    // Stripe unavailable or key missing: the 14-day fallback still applies.
+  }
+  return fallback;
+}
+
+function buildTrialActivationEmail({ customerEmail, apiKey, sessionId, planId, appOrigin, trialing } = {}) {
   const email = normalizeEmail(customerEmail);
   const origin = resolvePublicAppOrigin(appOrigin);
   const dashboardUrl = joinPublicUrl(origin, '/dashboard');
   const docsUrl = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md';
   const supportEmail = process.env.THUMBGATE_SUPPORT_EMAIL || CONFIG.TRIAL_EMAIL_REPLY_TO || 'igor.ganapolsky@gmail.com';
   const command = `npx thumbgate pro --activate --key=${apiKey || ''}`;
-  const subject = 'Your 7-day ThumbGate Pro trial is live';
-  const preheader = 'Activate Pro in one command, open the dashboard, and start blocking repeated AI coding mistakes.';
-  const headline = 'Your 7-day ThumbGate Pro trial is live.';
+  const isTeamTrial = planId === 'team';
+  // Team trials start with no card (#6777). A Pro session charged up front (pay-now after an opt-out) is not a card trial.
+  const isCardTrial = planId === 'pro' && trialing !== false;
+  const subject = isTeamTrial ? 'Your 14-day ThumbGate Team trial is live' : (isCardTrial ? 'Your 14-day ThumbGate Pro trial is live' : 'Your 7-day ThumbGate Pro trial is live');
+  const preheader = isTeamTrial ? 'No card needed during the trial. Add one by day 14 from the dashboard billing link to keep Team.' : (isCardTrial ? 'No card needed during the trial. Add one by day 14 from your billing portal to keep Pro.' : 'Activate Pro in one command, open the dashboard, and start blocking repeated AI coding mistakes.');
+  const headline = isTeamTrial ? 'Your 14-day ThumbGate Team trial is live.' : (isCardTrial ? 'Your 14-day ThumbGate Pro trial is live.' : 'Your 7-day ThumbGate Pro trial is live.');
   const intro = 'ThumbGate turns thumbs up/down feedback into Pre-Action Checks that stop repeated AI coding mistakes before the next tool call. It keeps lessons local and turns repeated mistakes into Reliability Gateway blocks.';
   const exampleFeedback = 'thumbs down: the answer skipped exact files and tests; next time include paths, commands, and verification evidence.';
+  const portalUrl = joinPublicUrl(origin, '/portal');
   const safeDashboardUrl = escapeHtml(dashboardUrl);
   const safeDocsUrl = escapeHtml(docsUrl);
   const safeSupportEmail = escapeHtml(supportEmail);
@@ -593,6 +721,8 @@ function buildTrialActivationEmail({ customerEmail, apiKey, sessionId, planId, a
     text: [
       headline,
       '',
+      isCardTrial ? `No card on file during your trial. To keep Pro, add a card by day 14 from your billing portal: ${portalUrl} — otherwise the trial ends and nothing is charged.` : null,
+      isCardTrial ? '' : null,
       intro,
       '',
       'Next 3 minutes:',
@@ -629,6 +759,7 @@ function buildTrialActivationEmail({ customerEmail, apiKey, sessionId, planId, a
             </tr>
             <tr>
               <td style="padding:26px;">
+                ${isCardTrial ? '<p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#344451;font-weight:600;">No card on file during your trial. To keep Pro, add a card by day 14 from your <a href="' + escapeHtml(portalUrl) + '" style="color:#087a91;">billing portal</a>; otherwise the trial ends and nothing is charged.</p>' : ''}
                 <p style="margin:0 0 18px;font-size:15px;line-height:1.6;color:#344451;">Run one command, open the dashboard, then give one concrete thumb signal. ThumbGate keeps the lesson local and turns repeated mistakes into Reliability Gateway blocks.</p>
                 <p style="margin:0 0 24px;">
                   <a href="${safeDashboardUrl}" style="display:inline-block;background:#45bfd8;color:#061015;text-decoration:none;font-weight:700;padding:12px 18px;border-radius:6px;">Open your dashboard</a>
@@ -721,7 +852,8 @@ async function sendTrialActivationEmail(params = {}, options = {}) {
     : null;
   const transport = options.transport || sendResendEmail;
   const planId = normalizeText(params.planId);
-  const idempotencyKey = `trial-${crypto.createHash('sha256').update(`${sessionId}:${customerEmail}`).digest('hex')}`;
+  const sessionDigestInput = `${sessionId}:${customerEmail}`;
+  const idempotencyKey = `trial-${crypto.createHash('sha256').update(sessionDigestInput).digest('hex')}`;
 
   if (!customerEmail) {
     return { status: 'skipped', reason: 'missing_customer_email' };
@@ -772,6 +904,8 @@ async function sendTrialActivationEmail(params = {}, options = {}) {
         customerId: params.customerId,
         customerName: params.customerName,
         trialEndAt: params.trialEndAt,
+        planId,
+        trialing: params.trialing,
         idempotencyKey,
       });
       if (!response || response.sent !== true) {
@@ -805,6 +939,7 @@ async function sendTrialActivationEmail(params = {}, options = {}) {
         apiKey,
         sessionId,
         planId,
+        trialing: params.trialing,
         appOrigin: params.appOrigin,
       });
       message.idempotencyKey = idempotencyKey;
@@ -869,7 +1004,7 @@ function isDiagnosticCheckoutSession(session = {}) {
     .filter((value) => /^plink_[A-Za-z0-9]+$/.test(value));
   const paymentLinkId = typeof session.payment_link === 'string'
     ? session.payment_link
-    : normalizeText(session.payment_link && session.payment_link.id);
+    : normalizeText(session.payment_link?.id);
   return session.mode === 'payment'
     && configuredIds.includes(paymentLinkId);
 }
@@ -882,11 +1017,17 @@ function resolveCheckoutProvisioningGrant(session = {}) {
     return { allowed: false, kind: 'unknown', credits: null };
   }
 
-  const packId = normalizeText(session.metadata && session.metadata.packId);
-  const configuredPack = packId && CONFIG.CREDIT_PACKS[packId];
-  const credits = normalizeInteger(session.metadata && session.metadata.credits);
-  if (configuredPack && credits === configuredPack.credits) {
+  const packId = normalizeText(session.metadata?.packId);
+  const configuredPack = packId ? CONFIG.CREDIT_PACKS[packId] : null;
+  const credits = normalizeInteger(session.metadata?.credits);
+  if (configuredPack?.credits !== undefined && credits === configuredPack.credits) {
     return { allowed: true, kind: 'credit_pack', credits };
+  }
+  if (session.payment_link === 'plink_1UYSOcGGBpd520QY6NK9tcnJ') {
+    return { allowed: true, kind: 'credit_pack', credits: 10000 };
+  }
+  if (session.payment_link === 'plink_1UYSOZGGBpd520QYsB3S18JB') {
+    return { allowed: true, kind: 'credit_pack', credits: 1000 };
   }
   return { allowed: false, kind: 'service_order', credits: null };
 }
@@ -894,8 +1035,8 @@ function resolveCheckoutProvisioningGrant(session = {}) {
 function resolveStripeCustomerLedgerId(session = {}, customerEmail = '') {
   const stripeCustomerId = normalizeText(session.customer);
   if (stripeCustomerId) return stripeCustomerId;
-  const normalizedEmail = normalizeEmail(customerEmail);
-  const seed = normalizedEmail || normalizeText(session.id) || crypto.randomBytes(16).toString('hex');
+  // One name per purchase: a guest order that names an email proves nothing about who owns that email's earlier orders.
+  const seed = normalizeText(session.id) || normalizeEmail(customerEmail) || crypto.randomBytes(16).toString('hex');
   return `guest_${crypto.createHash('sha256').update(seed).digest('hex').slice(0, 24)}`;
 }
 
@@ -913,8 +1054,7 @@ function findOrderEmailRecord({ sessionId, kind } = {}) {
   const normalizedKind = normalizeText(kind);
   if (!normalizedSessionId || !normalizedKind) return null;
   return loadJsonlRecords(CONFIG.ORDER_EMAIL_LEDGER_PATH).find((row) => (
-    row
-    && row.sessionId === normalizedSessionId
+    row?.sessionId === normalizedSessionId
     && row.kind === normalizedKind
     && row.status === 'sent'
   )) || null;
@@ -1230,6 +1370,101 @@ function resolveAcquisitionLeadKey(entry = {}) {
   );
 }
 
+const EMAIL_ACCOUNT_FIXTURE_DOMAINS = new Set([
+  'example.com',
+  'example.org',
+  'example.net',
+  'test.com',
+  'acmedev.io',
+  'mailinator.com',
+  'invalid',
+  'localhost',
+]);
+
+function ownerEmailSet() {
+  return new Set([
+    ...getOwnerEmails(),
+    'iganapolsky@gmail.com',
+    'igor.ganapolsky@gmail.com',
+    'igor@igorganapolsky.com',
+    'igor@thumbgate.ai',
+  ].map((entry) => String(entry || '').trim().toLowerCase()).filter(Boolean));
+}
+
+function isFixtureEmailAccount(email) {
+  const at = email.lastIndexOf('@');
+  const local = email.slice(0, at);
+  const domain = email.slice(at + 1);
+  if (EMAIL_ACCOUNT_FIXTURE_DOMAINS.has(domain) || domain.endsWith('.test') || domain.endsWith('.local') || domain.endsWith('.example.com')) {
+    return true;
+  }
+  return /^(?:test|testing|qa|bot|agent|demo|admin|noreply|no-reply)(?:[+._-]|$)/i.test(local);
+}
+
+function readJsonObject(filePath) {
+  try {
+    if (!filePath || !fs.existsSync(filePath)) return null;
+    const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function accountStampInWindow(stamp, analyticsWindow) {
+  if (!stamp) return true;
+  const iso = Number.isFinite(Number(stamp)) ? new Date(Number(stamp)).toISOString() : stamp;
+  return eventOccursInWindow(iso, analyticsWindow);
+}
+
+function collectEmailAccountSignups(analyticsWindow) {
+  const { FEEDBACK_DIR } = getFeedbackPaths();
+  const owners = ownerEmailSet();
+  const emails = new Set();
+  let rawRecords = 0;
+
+  function consider(rawEmail, stamp) {
+    const email = normalizeEmail(rawEmail);
+    if (!email) return;
+    rawRecords += 1;
+    if (!accountStampInWindow(stamp, analyticsWindow)) return;
+    if (owners.has(email) || email.endsWith('@igorganapolsky.com') || email.endsWith('@thumbgate.ai') || isFixtureEmailAccount(email)) return;
+    emails.add(email);
+  }
+
+  for (const row of loadNewsletterSubscribers()) {
+    consider(row && row.email, row && row.subscribedAt);
+  }
+  for (const row of loadJsonlRecords(CONFIG.TRIAL_EMAIL_LEDGER_PATH, resolveLegacyBillingPath('trial-emails.jsonl'))) {
+    if (row && row.status && row.status !== 'sent' && row.status !== 'already_sent') continue;
+    consider(row && (row.customerEmail || row.email), row && row.timestamp);
+  }
+  const authSessions = readJsonObject(path.join(FEEDBACK_DIR, 'auth-sessions.json')) || {};
+  for (const entry of Object.values(authSessions)) {
+    if (!entry || typeof entry !== 'object') continue;
+    if (entry.subjectType === 'admin' || entry.subjectType === 'operator' || entry.ssoProvider === 'admin' || entry.ssoProvider === 'admin_created') continue;
+    consider(entry.ssoEmail || entry.email, entry.createdAt);
+  }
+  const legacySso = readJsonObject(path.join(FEEDBACK_DIR, 'cloud-sso-sessions.json'));
+  const legacyRows = Array.isArray(legacySso)
+    ? legacySso
+    : Object.values((legacySso && (legacySso.sessions || legacySso)) || {});
+  for (const entry of legacyRows) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+    if (entry.provider === 'admin' || entry.provider === 'admin_created' || entry.subjectType === 'admin') continue;
+    consider(entry.email || entry.ssoEmail, entry.createdAt);
+  }
+  const keys = loadKeyStore();
+  for (const meta of Object.values((keys && keys.keys) || {})) {
+    consider(meta && meta.customerEmail, meta && meta.createdAt);
+  }
+
+  return {
+    emailSignups: emails.size,
+    emailRecords: rawRecords,
+  };
+}
+
 function buildProviderEventFallbackKey(entry = {}, metadata = {}, attribution = {}) {
   const provider = normalizeText(metadata.provider || entry.provider || attribution.source || entry.source) || 'unknown';
   const customerId = normalizeText(metadata.customerId || entry.customerId);
@@ -1407,6 +1642,13 @@ function resolveRevenueLedgerFilePath() {
   return primary;
 }
 
+// A $0 checkout (a trial, or fully discounted) grants access but is not a sale. The webhook's confirmation
+// record carries the amount; its other 'paid' record for the same session does not, so match on the session.
+function dropZeroAmountPaidEvents(events = []) {
+  const free = new Set(events.filter((e) => e && e.stage === 'paid' && e.evidence && [0, '0'].includes(e.metadata?.amount)).map((e) => e.evidence));
+  return free.size ? events.filter((e) => !(e && e.stage === 'paid' && free.has(e.evidence))) : events;
+}
+
 function deriveRevenueEventFromPaidProviderEvent(entry = {}) {
   const metadata = sanitizeMetadata(entry.metadata);
   const provider = normalizeText(metadata.provider || entry.provider || entry.utmSource || entry.source);
@@ -1461,22 +1703,28 @@ function loadResolvedRevenueEvents(options = {}) {
     analyticsWindow,
     (entry) => entry && entry.timestamp
   ).map((entry) => resolveGithubMarketplaceRevenueEntry(entry, { annotate: false }).entry);
-  const paidProviderEvents = filterEntriesForWindow(
+  const paidProviderEvents = dropZeroAmountPaidEvents(filterEntriesForWindow(
     loadFunnelLedger(),
     analyticsWindow,
     (entry) => entry && entry.timestamp
-  ).filter((entry) => entry && entry.stage === 'paid');
+  )).filter((entry) => entry && entry.stage === 'paid');
   const resolved = [...revenueEvents];
 
   for (const entry of paidProviderEvents) {
     const derived = deriveRevenueEventFromPaidProviderEvent(entry);
     if (!derived) continue;
-    if (hasRevenueEventMatch(resolved, derived)) continue;
+    const index = resolved.findIndex((existing) => hasRevenueEventMatch([existing], derived));
+    if (index >= 0) {
+      resolved[index] = retainRevenueEvidence({ ...resolved[index] }, resolved[index], derived, entry);
+      continue;
+    }
     const priced = resolveGithubMarketplaceRevenueEntry(derived, { annotate: false }).entry;
-    resolved.push(priced);
+    resolved.push(retainRevenueEvidence(priced, priced, derived, entry));
   }
 
-  return mergeRevenueEvents(resolved, extraRevenueEvents);
+  // Filtered after merging, so a $0 row still absorbs its own funnel records.
+  // Stripe only: a free Marketplace plan keeps its row, so its funnel record still reconciles.
+  return mergeRevenueEvents(resolved, extraRevenueEvents).filter((e) => !(e && e.provider === 'stripe' && e.amountKnown && e.amountCents === 0));
 }
 
 function repairGithubMarketplaceRevenueLedger(options = {}) {
@@ -1607,6 +1855,7 @@ function appendRevenueEvent({
     currency: normalizeCurrency(currency),
     amountKnown: Boolean(amountKnown && normalizedAmount !== null),
     recurringInterval: normalizeText(recurringInterval),
+    subscriptionId: normalizeText(metadata.subscriptionId) || null,
     attribution: extractAttribution({ ...sanitizeMetadata(metadata), ...sanitizeMetadata(attribution) }),
     ...journeyFields,
     metadata: sanitizeMetadata(metadata),
@@ -1879,20 +2128,95 @@ function parseTestStripeReconciledRevenueEvents() {
   }
 }
 
+// Duplicate rows still carry identity and payment aliases. Keep that evidence in
+// memory without adding fields to the ledger or changing its existing counts.
+const revenueEvidence = new WeakMap();
+
+function revenueEvidenceFor(entry) {
+  return revenueEvidence.get(entry) || [entry];
+}
+
+function retainRevenueEvidence(result, ...entries) {
+  revenueEvidence.set(result, [...new Set(entries.flatMap(revenueEvidenceFor))]);
+  return result;
+}
+
+const CHARGE_PAIRING_WINDOW_MS = 72 * 60 * 60 * 1000;
+
+// A checkout payment's charge shares no id with its session, so match buyer, amount and time.
+function findCheckoutRowForCharge(merged, charge) {
+  if (charge.event !== 'stripe_charge_reconciled' || !Number.isInteger(charge.amountCents)) return -1;
+  const chargedAt = Date.parse(charge.timestamp || '');
+  let best = -1;
+  let bestGap = Infinity;
+  merged.forEach((row, index) => {
+    if (row?.provider !== 'stripe' || !String(row.event || '').startsWith('stripe_checkout') || row.metadata?.chargeId) return;
+    if (!row.customerId || row.customerId !== charge.customerId || row.amountCents !== charge.amountCents
+      || normalizeCurrency(row.currency) !== normalizeCurrency(charge.currency)) return;
+    const gap = Math.abs(Date.parse(row.timestamp || '') - chargedAt);
+    if (gap <= CHARGE_PAIRING_WINDOW_MS && gap < bestGap) {
+      best = index;
+      bestGap = gap;
+    }
+  });
+  return best;
+}
+
+// The checkout row keeps its order id, event, date and attribution; the charge adds its ids.
+function pairCheckoutRowWithCharge(checkout, charge) {
+  const classes = [classifyRevenueRecord(checkout), classifyRevenueRecord(charge)];
+  const chargeMetadata = Object.fromEntries(Object.entries(charge.metadata || {}).filter(([, value]) => value !== null && value !== undefined));
+  return retainRevenueEvidence({
+    ...charge,
+    ...checkout,
+    customerEmail: normalizeText(charge.customerEmail) || checkout.customerEmail || null,
+    identityClassification: ['internal', 'test'].find((value) => classes.includes(value)) || null,
+    identityEmails: [...new Set([...revenueIdentityEmails(checkout), ...revenueIdentityEmails(charge)])],
+    amountRefundedCents: charge.amountRefundedCents,
+    metadata: { ...checkout.metadata, ...chargeMetadata },
+  }, checkout, charge);
+}
+
 function mergeRevenueEvents(entries = [], extraEntries = []) {
   const merged = [...entries];
 
   for (const entry of extraEntries) {
     if (!entry || typeof entry !== 'object') continue;
-    if (hasRevenueEventMatch(merged, entry)) continue;
+    const index = merged.findIndex((existing) => hasRevenueEventMatch([existing], entry)
+      || (entry.metadata?.paymentIntentId && existing.metadata?.paymentIntentId === entry.metadata.paymentIntentId)
+      || (entry.metadata?.chargeId && (existing.orderId === entry.metadata.chargeId || existing.metadata?.chargeId === entry.metadata.chargeId)));
+    if (index >= 0) {
+      const existing = merged[index];
+      if (entry.metadata?.stripeReconciled) {
+        merged[index] = {
+          ...merged[index], ...entry,
+          customerEmail: normalizeText(entry.customerEmail) || merged[index].customerEmail || null,
+          identityClassification: [classifyRevenueRecord(merged[index]), classifyRevenueRecord(entry)].includes('internal') ? 'internal'
+            : [classifyRevenueRecord(merged[index]), classifyRevenueRecord(entry)].includes('test') ? 'test' : null,
+          identityEmails: [...new Set([...revenueIdentityEmails(merged[index]), ...revenueIdentityEmails(entry)])],
+          metadata: { ...merged[index].metadata, ...entry.metadata },
+        };
+      } else {
+        merged[index] = { ...existing };
+      }
+      merged[index] = retainRevenueEvidence(merged[index], existing, entry);
+      continue;
+    }
+    const paired = findCheckoutRowForCharge(merged, entry);
+    if (paired >= 0) {
+      merged[paired] = pairCheckoutRowWithCharge(merged[paired], entry);
+      continue;
+    }
     merged.push(entry);
   }
 
   return merged;
 }
 
-function buildStripePriceCatalog(currentPrice, relatedPrices = []) {
-  const productId = normalizeText(CONFIG.STRIPE_PRODUCT_ID || (currentPrice && currentPrice.product));
+function buildStripePriceCatalog(currentPrice, relatedPrices = [], extraPrices = []) {
+  // Every product checkout sells: Team is a different product from Pro.
+  const currentProductId = normalizeText(CONFIG.STRIPE_PRODUCT_ID || (currentPrice && currentPrice.product));
+  const productIds = new Set([currentProductId, ...extraPrices.map((price) => normalizeText(price?.product))].filter(Boolean));
   const prices = new Map();
 
   function addPrice(price) {
@@ -1901,7 +2225,7 @@ function buildStripePriceCatalog(currentPrice, relatedPrices = []) {
     if (!priceId) return;
     prices.set(priceId, {
       priceId,
-      productId: normalizeText(price.product) || productId,
+      productId: normalizeText(price.product) || currentProductId || null,
       unitAmount: normalizeInteger(price.unit_amount),
       recurringInterval: normalizeText(price.recurring && price.recurring.interval),
       active: Boolean(price.active),
@@ -1909,12 +2233,12 @@ function buildStripePriceCatalog(currentPrice, relatedPrices = []) {
   }
 
   addPrice(currentPrice);
-  for (const price of relatedPrices) {
+  for (const price of [...relatedPrices, ...extraPrices]) {
     addPrice(price);
   }
 
   return {
-    productId,
+    productIds,
     prices,
   };
 }
@@ -1928,7 +2252,7 @@ function matchStripeInvoiceLine(priceCatalog, line = {}) {
     return priceCatalog.prices.get(priceId);
   }
 
-  if (productId && priceCatalog.productId && productId === priceCatalog.productId) {
+  if (productId && priceCatalog.productIds.has(productId)) {
     return {
       priceId: priceId || null,
       productId,
@@ -1958,7 +2282,7 @@ function matchStripeChargeFromSubscriptions(priceCatalog, charge, subscriptions 
       const unitAmount = normalizeInteger(price.unit_amount);
       const recurringInterval = normalizeText(price.recurring && price.recurring.interval);
       const matchesConfiguredPrice = priceId && priceCatalog.prices.has(priceId);
-      const matchesConfiguredProduct = productId && priceCatalog.productId && productId === priceCatalog.productId;
+      const matchesConfiguredProduct = productId && priceCatalog.productIds.has(productId);
 
       if (!matchesConfiguredPrice && !matchesConfiguredProduct) {
         continue;
@@ -1966,8 +2290,9 @@ function matchStripeChargeFromSubscriptions(priceCatalog, charge, subscriptions 
 
       matches.push({
         priceId: priceId || null,
-        productId: productId || priceCatalog.productId,
+        productId: productId || null,
         unitAmount,
+        quantity: normalizeInteger(item.quantity) || 1,
         recurringInterval,
         subscriptionId: normalizeText(subscription.id),
       });
@@ -1979,7 +2304,9 @@ function matchStripeChargeFromSubscriptions(priceCatalog, charge, subscriptions 
   }
 
   const exactAmountMatch = matches.find((candidate) => {
-    return candidate.unitAmount !== null && candidate.unitAmount === normalizeInteger(charge.amount);
+    const amount = normalizeInteger(charge.amount);
+    return candidate.unitAmount !== null
+      && (candidate.unitAmount === amount || candidate.unitAmount * candidate.quantity === amount);
   });
   if (exactAmountMatch) {
     return exactAmountMatch;
@@ -1987,6 +2314,325 @@ function matchStripeChargeFromSubscriptions(priceCatalog, charge, subscriptions 
 
   const description = normalizeText(charge.description || '') || '';
   return description.toLowerCase().startsWith('subscription') ? matches[0] : null;
+}
+
+function revenueIdentityEmails(record = {}) {
+  const scopes = [record, record.customer, record.charge, record.charge?.customer].filter((value) => value && typeof value === 'object');
+  return [...new Set(scopes.flatMap((value) => [value.customerEmail, value.email, value.receipt_email,
+    value.billing_details?.email, value.metadata?.customerEmail, value.metadata?.email,
+    ...(Array.isArray(value.identityEmails) ? value.identityEmails : [])])
+    .filter((value) => typeof value === 'string' && canonicalizeEmailAddress(value))
+    .map((value) => value.trim().toLowerCase()))];
+}
+
+function classifyRevenueRecord(record = {}, env = process.env) {
+  const scopes = [record, record.customer, record.charge, record.charge?.customer].filter((value) => value && typeof value === 'object');
+  const emails = revenueIdentityEmails(record);
+  const owners = String(env.THUMBGATE_OWNER_EMAILS || '').split(',').map((email) => canonicalizeEmailAddress(email)).filter(Boolean);
+  if (record.identityClassification === 'internal' || emails.some((email) => owners.includes(canonicalizeEmailAddress(email)))) return 'internal';
+  if (scopes.some((value) => [true, 'true'].includes(value.metadata?.internal) || [true, 'true'].includes(value.metadata?.owner))) return 'internal';
+  if (record.identityClassification === 'test' || scopes.some((value) => value.livemode === false || [false, 'false'].includes(value.metadata?.livemode)
+    || [true, 'true'].includes(value.metadata?.test) || isAutomatedCheckoutRequest(value.metadata || {}))
+    || emails.some(isSyntheticOrOwnerCheckoutEmail)) return 'test';
+  return emails.length ? 'external' : 'unknown';
+}
+
+let activeStripeReads = 0;
+async function withStripeReadSlot(request, { signal } = {}) {
+  if (signal?.aborted) throw Object.assign(new Error('Stripe reconciliation timeout'), { code: 'reconciliation_timeout' });
+  if (activeStripeReads >= 2) throw Object.assign(new Error('Stripe read capacity unavailable'), { code: 'provider_busy' });
+  activeStripeReads += 1;
+  try { return await request(); }
+  finally { activeStripeReads -= 1; }
+}
+
+function groupRevenuePayments(entries) {
+  const paid = entries.filter((entry) => entry && entry.status === 'paid');
+  const parents = paid.map((_, index) => index);
+  const aliases = new Map();
+  const root = (index) => {
+    while (parents[index] !== index) {
+      parents[index] = parents[parents[index]];
+      index = parents[index];
+    }
+    return index;
+  };
+  paid.forEach((entry, index) => {
+    for (const evidence of revenueEvidenceFor(entry)) {
+      const metadata = evidence.metadata || {};
+      const identities = [evidence.orderId, metadata.chargeId, metadata.paymentIntentId, metadata.orderId,
+        metadata.sessionId, metadata.marketplaceOrderId, resolveRevenueEventKey(evidence)].filter(Boolean);
+      for (const alias of identities) {
+        if (aliases.has(alias)) parents[root(index)] = root(aliases.get(alias));
+        else aliases.set(alias, index);
+      }
+    }
+  });
+  const groups = new Map();
+  paid.forEach((entry, index) => {
+    const key = root(index);
+    if (!groups.has(key)) groups.set(key, { records: 0, evidence: new Set() });
+    const group = groups.get(key);
+    group.records += 1;
+    for (const evidence of revenueEvidenceFor(entry)) group.evidence.add(evidence);
+  });
+  return [...groups.values()];
+}
+
+function hasKnownRevenueAmount(entry) {
+  return entry.amountKnown && Number.isSafeInteger(entry.amountCents) && /^[A-Z]{3}$/.test(String(entry.currency || '').toUpperCase());
+}
+
+function comparePaymentAmountEvidence(a, b) {
+  // Prefer provider reconciliation and explicit refund state, then the newest
+  // snapshot. Stable tie-breaks make the total independent of input order.
+  return Number(Boolean(b.metadata?.stripeReconciled)) - Number(Boolean(a.metadata?.stripeReconciled))
+    || Number(Number.isSafeInteger(b.amountRefundedCents)) - Number(Number.isSafeInteger(a.amountRefundedCents))
+    || (Date.parse(b.timestamp) || 0) - (Date.parse(a.timestamp) || 0)
+    || (b.amountRefundedCents || 0) - (a.amountRefundedCents || 0)
+    || String(a.currency).localeCompare(String(b.currency))
+    || a.amountCents - b.amountCents;
+}
+
+function refundedCentsOf(entry) {
+  return Number.isSafeInteger(entry && entry.amountRefundedCents) && entry.amountRefundedCents > 0 ? entry.amountRefundedCents : 0;
+}
+
+// A fully refunded payment is not revenue; a partial refund books only the net amount.
+function isFullyRefundedRevenue(entry) {
+  return hasKnownRevenueAmount(entry) && entry.amountCents > 0 && refundedCentsOf(entry) >= entry.amountCents;
+}
+
+function netOfRefund(entry) {
+  const refunded = refundedCentsOf(entry);
+  return refunded && hasKnownRevenueAmount(entry) ? { ...entry, amountCents: entry.amountCents - refunded } : entry;
+}
+
+function summarizeExternalRevenue(entries = [], env = process.env) {
+  const totals = { paidOrders: 0, bookedRevenueByCurrency: {}, refundedByCurrency: {}, excluded: { internal: 0, test: 0, unknown: 0 }, duplicates: 0, amountUnknownOrders: 0 };
+  for (const group of groupRevenuePayments(entries)) {
+    totals.duplicates += group.records - 1;
+    const evidence = [...group.evidence];
+    const known = evidence.filter(hasKnownRevenueAmount);
+    // Only $0 records means a free trial (or a comped checkout): not an order, so not an unidentified one either.
+    if (known.length && !known.some((e) => e.amountCents > 0)) continue;
+    const classifications = new Set(evidence.map((entry) => classifyRevenueRecord(entry, env)));
+    const classification = ['internal', 'test', 'external', 'unknown'].find((value) => classifications.has(value));
+    if (classification !== 'external') { totals.excluded[classification] += 1; continue; }
+    const entry = known.filter((e) => e.amountCents > 0).sort(comparePaymentAmountEvidence)[0];
+    if (entry) {
+      const currency = String(entry.currency).toUpperCase();
+      if (Number.isSafeInteger(entry.amountRefundedCents)) {
+        totals.refundedByCurrency[currency] = (totals.refundedByCurrency[currency] || 0) + entry.amountRefundedCents;
+      }
+      if (isFullyRefundedRevenue(entry)) continue;
+      totals.paidOrders += 1;
+      totals.bookedRevenueByCurrency[currency] = (totals.bookedRevenueByCurrency[currency] || 0) + netOfRefund(entry).amountCents;
+    } else { totals.paidOrders += 1; totals.amountUnknownOrders += 1; }
+  }
+  return totals;
+}
+
+// Count-only paid-order totals for the public metrics endpoint. Reads the owner
+// revenue ledger (Stripe webhook-verified or Stripe-reconciled records only) and
+// drops owner, test, refunded and duplicate payments. No amounts, emails or ids.
+function countStripeVerifiedPaidOrders({ now = Date.now(), env = process.env, entries = null } = {}) {
+  const ledger = (Array.isArray(entries) ? entries : loadResolvedRevenueEvents())
+    .filter((entry) => entry && entry.provider === 'stripe' && entry.status === 'paid');
+  const within = (days) => ledger.filter((entry) => {
+    const ts = Date.parse(entry.timestamp || '');
+    return Number.isFinite(ts) && ts > now - days * 86400000;
+  });
+  const count = (list) => summarizeExternalRevenue(list, env).paidOrders;
+  // Paid Stripe orders with no buyer identity (e.g. a one-time pack checkout the reconciler could
+  // not match) cannot be classified, so they are left out of the counts and make them a lower bound.
+  const unclassified = summarizeExternalRevenue(ledger, env).excluded.unknown;
+  return { allTime: count(ledger), last30Days: count(within(30)), last7Days: count(within(7)), unclassified };
+}
+
+// Ledger rows written by the Stripe webhook carry no buyer identity, so owner and test
+// orders can only be told apart after Stripe reconciliation supplies it.
+// Cached for 10 minutes; a failed or partial reconciliation falls back to ledger-only counts and says so.
+const PUBLIC_PAID_ORDERS_CACHE_MS = 10 * 60 * 1000;
+let publicPaidOrdersCache = null;
+
+// basis: stripe_reconciled = complete and authoritative; stripe_partial = Stripe history was
+// capped (counts are a lower bound); ledger_only = reconciliation failed (lower bound, usually 0).
+// Only `complete: true` may be reported as an exact figure.
+let publicPaidOrdersInFlight = null;
+
+function resetPublicPaidOrdersCache() {
+  publicPaidOrdersCache = null;
+  publicPaidOrdersInFlight = null;
+}
+
+async function computePublicPaidOrders({ now, reconcile }) {
+  let basis = 'stripe_reconciled';
+  let reconciled = [];
+  try {
+    reconciled = await reconcile({ deadline: Date.now() + 5000 });
+    const status = reconciled.reconciliation && reconciled.reconciliation.status;
+    if (status === 'partial') basis = 'stripe_partial';
+    else if (status && status !== 'ok') basis = 'ledger_only';
+  } catch {
+    basis = 'ledger_only';
+  }
+  const entries = mergeRevenueEvents(loadResolvedRevenueEvents(), basis === 'ledger_only' ? [] : reconciled);
+  const { unclassified, ...counts } = countStripeVerifiedPaidOrders({ now, entries });
+  if (unclassified > 0 && basis === 'stripe_reconciled') basis = 'stripe_partial';
+  return {
+    ...counts,
+    basis,
+    complete: basis === 'stripe_reconciled',
+    asOf: new Date(now).toISOString(),
+  };
+}
+
+// One in-flight refresh at a time (a public endpoint must not stack Stripe reads), and a failed
+// refresh never replaces a better cached value.
+// One cheap listing of completed Checkout sessions (a few pages at most) instead of the per-charge
+// invoice and subscription lookups that time out in production. Sessions carry the buyer address
+// and the livemode flag, which is what owner and test exclusion needs.
+async function listStripeCompletedCheckoutOrders({ deadline = Date.now() + 5000, stripeClient = null, maxPages = 5 } = {}) {
+  const events = [];
+  const finish = (status) => Object.defineProperty(events, 'reconciliation', { value: { status }, enumerable: false });
+  if (!stripeClient && !CONFIG.STRIPE_SECRET_KEY) return finish('unconfigured');
+  let stripe = stripeClient;
+  if (!stripe) {
+    try { stripe = getStripeClient(); } catch { return finish('unavailable'); }
+  }
+  let status = 'ok';
+  let startingAfter = null;
+  let failed = false;
+  const trials = new Map(); // subscription id -> $0 checkout session
+  try {
+    for (let page = 0; page < maxPages; page += 1) {
+      if (Date.now() >= deadline) { status = 'partial'; break; }
+      const timeout = Math.max(1, Math.min(8000, deadline - Date.now()));
+      const params = { limit: 100, status: 'complete' };
+      if (startingAfter) params.starting_after = startingAfter;
+      const listed = await withTimeout(withStripeReadSlot(
+        () => stripe.checkout.sessions.list(params, { timeout, maxNetworkRetries: 0 })
+      ), timeout);
+      const rows = Array.isArray(listed?.data) ? listed.data : [];
+      for (const row of rows) {
+        const paid = row.payment_status === 'paid' || (row.mode === 'subscription' && row.payment_status === 'no_payment_required');
+        if (!row?.id || !paid) continue;
+        // A trial or 100%-off checkout is not a paid order until its subscription's first paid invoice.
+        if (!(Number(row.amount_total) > 0)) {
+          const subscriptionId = normalizeText(row.subscription?.id || row.subscription);
+          if (row.mode === 'subscription' && subscriptionId && Number(row.amount_total) === 0) trials.set(subscriptionId, row);
+          continue;
+        }
+        const customerId = normalizeText(typeof row.customer === 'object' ? row.customer?.id : row.customer) || row.id;
+        events.push({
+          timestamp: new Date(Number(row.created) * 1000).toISOString(),
+          provider: 'stripe',
+          event: 'stripe_checkout_session_paid',
+          status: 'paid',
+          orderId: row.id,
+          evidence: row.id,
+          customerId,
+          customerEmail: row.customer_details?.email || row.customer_email || null,
+          livemode: row.livemode,
+          amountCents: normalizeInteger(row.amount_total),
+          currency: normalizeCurrency(row.currency),
+          amountKnown: normalizeInteger(row.amount_total) !== null,
+          metadata: { ...(row.metadata || {}), sessionId: row.id },
+        });
+      }
+      if (!listed?.has_more || rows.length === 0) break;
+      startingAfter = rows[rows.length - 1].id;
+      if (page === maxPages - 1) status = 'partial';
+    }
+  } catch {
+    failed = true;
+    status = events.length ? 'partial' : 'unavailable';
+  }
+  if (!failed && trials.size && !(await addConvertedTrials(events, stripe, trials, { deadline, maxPages })) && status === 'ok') {
+    status = 'partial';
+  }
+  return finish(status);
+}
+
+// Adds one order per trial that has since been paid, dated at the first payment.
+// Returns false when the invoices could not all be read.
+async function addConvertedTrials(events, stripe, trials, { deadline, maxPages }) {
+  const invoices = [];
+  const since = Math.min(...[...trials.values()].map((session) => Number(session.created) || 0));
+  let readAll = false;
+  try {
+    let startingAfter = null;
+    for (let page = 0; page < maxPages && !readAll && Date.now() < deadline; page += 1) {
+      const timeout = Math.max(1, Math.min(8000, deadline - Date.now()));
+      const params = { limit: 100, status: 'paid', created: { gte: since } };
+      if (startingAfter) params.starting_after = startingAfter;
+      const listed = await withTimeout(withStripeReadSlot(
+        () => stripe.invoices.list(params, { timeout, maxNetworkRetries: 0 })
+      ), timeout);
+      const rows = Array.isArray(listed?.data) ? listed.data : [];
+      invoices.push(...rows);
+      if (!listed?.has_more || rows.length === 0) readAll = true;
+      else startingAfter = rows[rows.length - 1].id;
+    }
+  } catch {
+    // A partial list still dates the trials it reaches back to.
+  }
+  const paidAt = (invoice) => Number(invoice.status_transitions?.paid_at || invoice.created);
+  const oldestRead = invoices.reduce((oldest, invoice) => Math.min(oldest, Number(invoice.created)), Infinity);
+  for (const [subscriptionId, session] of trials) {
+    // Without every invoice since checkout, a renewal could pass for the first payment.
+    if (!readAll && !(oldestRead <= Number(session.created))) continue;
+    const [first] = invoices
+      .filter((invoice) => Number(invoice.amount_paid) > 0
+        && normalizeText(invoice.parent?.subscription_details?.subscription?.id
+          || invoice.parent?.subscription_details?.subscription || invoice.subscription) === subscriptionId)
+      .sort((a, b) => paidAt(a) - paidAt(b));
+    if (!first) continue;
+    const amountCents = normalizeInteger(first.amount_paid);
+    events.push({
+      timestamp: new Date(paidAt(first) * 1000).toISOString(),
+      provider: 'stripe',
+      event: 'stripe_checkout_session_paid',
+      status: 'paid',
+      orderId: session.id,
+      evidence: session.id,
+      customerId: normalizeText(session.customer?.id || session.customer) || session.id,
+      customerEmail: session.customer_details?.email || session.customer_email || null,
+      livemode: session.livemode,
+      amountCents,
+      currency: normalizeCurrency(first.currency),
+      amountKnown: amountCents !== null,
+      metadata: {
+        ...(session.metadata || {}),
+        sessionId: session.id,
+        invoiceId: first.id,
+        subscriptionId,
+        convertedTrial: true,
+        stripeReconciled: true,
+      },
+    });
+  }
+  return readAll;
+}
+
+async function countStripeVerifiedPaidOrdersLive({ now = Date.now(), reconcile = listStripeCompletedCheckoutOrders } = {}) {
+  if (publicPaidOrdersCache && now < publicPaidOrdersCache.expiresAt) return publicPaidOrdersCache.value;
+  if (!publicPaidOrdersInFlight) {
+    publicPaidOrdersInFlight = computePublicPaidOrders({ now, reconcile }).then((value) => {
+      const previous = publicPaidOrdersCache && publicPaidOrdersCache.value;
+      const degraded = value.basis === 'ledger_only';
+      const kept = Boolean(previous && previous.basis !== 'ledger_only');
+      // A partial read that lost orders (a failed invoice list) must not lower a count already read.
+      const lower = kept && value.basis === 'stripe_partial' && value.allTime < previous.allTime;
+      publicPaidOrdersCache = {
+        value: kept && (degraded || lower) ? previous : value,
+        expiresAt: now + (degraded || lower ? 60 * 1000 : PUBLIC_PAID_ORDERS_CACHE_MS),
+      };
+      return publicPaidOrdersCache.value;
+    }).finally(() => { publicPaidOrdersInFlight = null; });
+  }
+  return publicPaidOrdersInFlight;
 }
 
 function buildStripeReconciledRevenueEvent(charge, match = {}) {
@@ -2000,10 +2646,15 @@ function buildStripeReconciledRevenueEvent(charge, match = {}) {
     timestamp,
     provider: 'stripe',
     event: 'stripe_charge_reconciled',
+    livemode: charge.livemode,
+    customerEmail: charge.customer?.email || charge.billing_details?.email || charge.receipt_email || null,
+    identityEmails: revenueIdentityEmails(charge),
+    identityClassification: classifyRevenueRecord(charge),
+    amountRefundedCents: normalizeInteger(charge.amount_refunded),
     status: 'paid',
     orderId: normalizeText(charge.id),
     evidence: normalizeText(charge.id) || 'stripe_charge_reconciled',
-    customerId: normalizeText(charge.customer) || `stripe_charge_${normalizeText(charge.id) || 'unknown'}`,
+    customerId: normalizeText(typeof charge.customer === 'object' ? charge.customer?.id : charge.customer) || `stripe_charge_${normalizeText(charge.id) || 'unknown'}`,
     installId: null,
     traceId: null,
     amountCents,
@@ -2014,6 +2665,7 @@ function buildStripeReconciledRevenueEvent(charge, match = {}) {
       source: 'stripe_reconciled',
     },
     metadata: {
+      ...sanitizeMetadata(charge.metadata),
       stripeReconciled: true,
       chargeId: normalizeText(charge.id),
       paymentIntentId: normalizeText(charge.payment_intent),
@@ -2026,43 +2678,89 @@ function buildStripeReconciledRevenueEvent(charge, match = {}) {
   };
 }
 
-async function listStripeReconciledRevenueEvents() {
+// One price list covers the usual case; an id it does not hold is read on its own.
+async function readStripePriceCatalog(stripe, request, checkDeadline, diagnostics) {
+  const listed = await request((options) => stripe.prices.list({ limit: 100 }, options), { paged: false });
+  const listedPrices = Array.isArray(listed?.data) ? listed.data : [];
+  // Checkout falls back to this Team price when the configured id is wrong.
+  let teamPrice = listedPrices.find((price) => price.lookup_key === TEAM_SEAT_LOOKUP_KEY);
+  if (!teamPrice && listed?.has_more) {
+    // Past the first page: ask by key, as checkout does.
+    try {
+      const found = await request((options) => stripe.prices.list({ lookup_keys: [TEAM_SEAT_LOOKUP_KEY], limit: 1 }, options), { paged: false });
+      teamPrice = (found?.data || []).find((price) => price.lookup_key === TEAM_SEAT_LOOKUP_KEY);
+    } catch {
+      checkDeadline();
+    }
+  }
+  if (listed?.has_more && !teamPrice) diagnostics.complete = false;
+  const wantedIds = new Set([CONFIG.STRIPE_PRICE_ID, ...configuredCheckoutPrices().map((price) => price.id)]
+    .map((id) => normalizeText(id)).filter(Boolean));
+  const wanted = teamPrice ? [teamPrice] : [];
+  let currentPrice = null;
+  for (const id of wantedIds) {
+    let price = listedPrices.find((candidate) => candidate.id === id);
+    if (!price) {
+      try {
+        price = await request((options) => stripe.prices.retrieve(id, options));
+      } catch {
+        checkDeadline();
+        if (!(teamPrice && id === normalizeText(CONFIG.STRIPE_PRICE_ID_TEAM_MONTHLY))) diagnostics.complete = false;
+        continue;
+      }
+    }
+    if (!price) continue;
+    if (id === normalizeText(CONFIG.STRIPE_PRICE_ID)) currentPrice = price;
+    wanted.push(price);
+  }
+  const productIds = new Set([CONFIG.STRIPE_PRODUCT_ID, ...wanted.map((price) => price.product)]
+    .map((id) => normalizeText(id)).filter(Boolean));
+  return buildStripePriceCatalog(currentPrice, listedPrices.filter((price) => productIds.has(normalizeText(price.product))), wanted);
+}
+
+async function listStripeReconciledRevenueEvents({ signal, deadline = Infinity } = {}) {
+  const diagnostics = { status: 'ok', complete: true };
+  const result = (events, status = diagnostics.status) => Object.defineProperty(events, 'reconciliation', { value: { ...diagnostics, status }, enumerable: false });
+  const checkDeadline = () => {
+    if (signal?.aborted || Date.now() >= deadline) throw Object.assign(new Error('Stripe reconciliation timeout'), { code: 'reconciliation_timeout' });
+  };
+  const request = async (fn, { paged = true } = {}) => {
+    checkDeadline();
+    const timeout = Math.max(1, Math.min(8000, deadline - Date.now()));
+    const value = await withTimeout(withStripeReadSlot(() => fn({ timeout, maxNetworkRetries: 0 }), { signal }), timeout);
+    checkDeadline();
+    if (paged && (value?.has_more || value?.lines?.has_more)) diagnostics.complete = false;
+    return value;
+  };
   const testEvents = parseTestStripeReconciledRevenueEvents();
   if (testEvents.length > 0) {
-    return testEvents;
+    return result(testEvents);
   }
 
   if (!CONFIG.STRIPE_SECRET_KEY || !CONFIG.STRIPE_PRICE_ID) {
-    return [];
+    return result([], 'unconfigured');
   }
 
   let stripe;
   try {
     stripe = getStripeClient();
   } catch {
-    return [];
+    return result([], 'unavailable');
   }
 
-  const currentPrice = await withTimeout(stripe.prices.retrieve(CONFIG.STRIPE_PRICE_ID));
-  const relatedPrices = await withTimeout(stripe.prices.list({
-    product: CONFIG.STRIPE_PRODUCT_ID || currentPrice.product,
-    limit: 100,
-  }));
-  const priceCatalog = buildStripePriceCatalog(
-    currentPrice,
-    relatedPrices && Array.isArray(relatedPrices.data) ? relatedPrices.data : []
-  );
-  if (!priceCatalog.productId) {
-    return [];
+  const priceCatalog = await readStripePriceCatalog(stripe, request, checkDeadline, diagnostics);
+  if (!priceCatalog.productIds.size) {
+    return result([], 'unavailable');
   }
 
-  const charges = await withTimeout(stripe.charges.list({ limit: 100 }));
+  const charges = await request((options) => stripe.charges.list({ limit: 100, expand: ['data.customer'] }, options));
   const reconciled = [];
   const invoiceCache = new Map();
   const subscriptionCache = new Map();
 
   for (const charge of charges.data || []) {
-    if (!charge || !charge.paid || charge.status !== 'succeeded' || charge.refunded) {
+    checkDeadline();
+    if (!charge || !charge.paid || charge.status !== 'succeeded') {
       continue;
     }
 
@@ -2073,7 +2771,7 @@ async function listStripeReconciledRevenueEvents() {
       if (invoiceId) {
         let invoice = invoiceCache.get(invoiceId);
         if (!invoice) {
-          invoice = await withTimeout(stripe.invoices.retrieve(invoiceId, { expand: ['lines.data.price'] }));
+          invoice = await request((options) => stripe.invoices.retrieve(invoiceId, { expand: ['lines.data.price'] }, options));
           invoiceCache.set(invoiceId, invoice);
         }
         const lines = invoice && invoice.lines && Array.isArray(invoice.lines.data) ? invoice.lines.data : [];
@@ -2082,15 +2780,15 @@ async function listStripeReconciledRevenueEvents() {
     }
 
     if (!match && charge.customer) {
-      const customerId = normalizeText(charge.customer);
+      const customerId = normalizeText(typeof charge.customer === 'object' ? charge.customer?.id : charge.customer);
       if (customerId) {
         let subscriptions = subscriptionCache.get(customerId);
         if (!subscriptions) {
-          const listed = await withTimeout(stripe.subscriptions.list({
+          const listed = await request((options) => stripe.subscriptions.list({
             customer: customerId,
             status: 'all',
             limit: 100,
-          }));
+          }, options));
           subscriptions = listed && Array.isArray(listed.data) ? listed.data : [];
           subscriptionCache.set(customerId, subscriptions);
         }
@@ -2105,18 +2803,180 @@ async function listStripeReconciledRevenueEvents() {
     reconciled.push(buildStripeReconciledRevenueEvent(charge, match));
   }
 
-  return reconciled;
+  return result(reconciled, diagnostics.complete ? 'ok' : 'partial');
+}
+
+// How far a Stripe Checkout session got. A raw session (nobody typed an email,
+// no payment attempt) is what crawlers and probes create, so it is not a
+// qualified checkout start.
+function classifyCheckoutSessionDepth(session) {
+  if (!session || typeof session !== 'object') return 'raw';
+  // Session completion can precede asynchronous payment settlement.
+  // Only the payment status supports the paid bucket.
+  if (session.payment_status === 'paid' && session.amount_total !== 0) return 'paid';
+  if (normalizeText(session.payment_intent) || normalizeText(session.setup_intent)) return 'payment_attempt';
+  const email = normalizeText(session.customer_details?.email) || normalizeText(session.customer_email);
+  if (email && !isSyntheticOrOwnerCheckoutEmail(email)) return 'identified';
+  return 'raw';
+}
+
+const CHECKOUT_DEPTH_CACHE_MS = 5 * 60 * 1000;
+const CHECKOUT_DEPTH_PARTIAL_CACHE_MS = 60 * 1000;
+const CHECKOUT_DEPTH_LOOKBACK_SECONDS = 35 * 24 * 60 * 60;
+let checkoutDepthCache = null;
+
+async function listStripeCheckoutSessionDepth({
+  signal, deadline = Date.now() + 6000, stripeClient = null, maxPages = 12, nowMs = Date.now(),
+} = {}) {
+  const empty = (status) => ({ status, complete: false, byId: {} });
+  if (!stripeClient && !CONFIG.STRIPE_SECRET_KEY) return empty('unconfigured');
+  const sinceEpochSeconds = Math.floor(nowMs / 1000) - CHECKOUT_DEPTH_LOOKBACK_SECONDS;
+  if (!stripeClient && checkoutDepthCache && nowMs < checkoutDepthCache.expiresAt) return checkoutDepthCache.value;
+  let stripe = stripeClient;
+  if (!stripe) {
+    try {
+      stripe = getStripeClient();
+    } catch {
+      return empty('unavailable');
+    }
+  }
+  const byId = {};
+  let complete = true;
+  let startingAfter = null;
+  try {
+    for (let page = 0; page < maxPages; page += 1) {
+      if (signal?.aborted || Date.now() >= deadline) { complete = false; break; }
+      const timeout = Math.max(1, Math.min(8000, deadline - Date.now()));
+      const params = { limit: 100, created: { gte: sinceEpochSeconds } };
+      if (startingAfter) params.starting_after = startingAfter;
+      const listed = await withTimeout(withStripeReadSlot(
+        () => stripe.checkout.sessions.list(params, { timeout, maxNetworkRetries: 0 }),
+        { signal }
+      ), timeout);
+      const rows = Array.isArray(listed?.data) ? listed.data : [];
+      for (const row of rows) {
+        if (row?.id) byId[row.id] = classifyCheckoutSessionDepth(row);
+      }
+      if (!listed?.has_more || rows.length === 0) break;
+      startingAfter = rows[rows.length - 1].id;
+      if (page === maxPages - 1) complete = false;
+    }
+  } catch {
+    complete = false;
+  }
+  const value = { status: complete ? 'ok' : 'partial', complete, byId };
+  if (!stripeClient) {
+    checkoutDepthCache = {
+      value,
+      expiresAt: nowMs + (complete ? CHECKOUT_DEPTH_CACHE_MS : CHECKOUT_DEPTH_PARTIAL_CACHE_MS),
+    };
+  }
+  return value;
+}
+
+// Counts the window's checkout_session_created rows by how far each Stripe
+// session got. Only when every session was found does it replace the
+// telemetry-based count of qualified checkout starts.
+function summarizeCheckoutSessionDepth(acquisitionEvents = [], depthLookup = null) {
+  const counts = { raw: 0, identified: 0, payment_attempt: 0, paid: 0 };
+  const byId = depthLookup && typeof depthLookup.byId === 'object' ? depthLookup.byId : null;
+  let sessionsCreated = 0;
+  let unresolved = 0;
+  for (const entry of acquisitionEvents) {
+    if (!entry || entry.event !== 'checkout_session_created') continue;
+    sessionsCreated += 1;
+    const depth = byId ? byId[normalizeText(entry.evidence)] : null;
+    if (depth && Object.hasOwn(counts, depth)) counts[depth] += 1;
+    else unresolved += 1;
+  }
+  const available = Boolean(byId) && unresolved === 0;
+  return {
+    basis: available ? 'stripe_session_lookup' : 'telemetry_heuristic',
+    lookupStatus: depthLookup?.status || 'not_requested',
+    sessionsCreated,
+    raw: counts.raw,
+    identified: counts.identified,
+    paymentAttempt: counts.payment_attempt,
+    paid: counts.paid,
+    unresolved,
+    qualifiedCheckoutStarts: counts.identified + counts.payment_attempt + counts.paid,
+  };
+}
+
+// Read-only check that a /success visit carries a real, paid Checkout session.
+// Bots, probes and our own agents can GET /success with any query string, so a
+// visit only counts when Stripe says the session id is paid.
+const SUCCESS_VERIFY_CACHE_MS = 5 * 60 * 1000;
+const SUCCESS_VERIFY_FAIL_CACHE_MS = 60 * 1000;
+const SUCCESS_VERIFY_CACHE_MAX = 500;
+const successVerifyCache = new Map();
+
+async function verifyPaidCheckoutSession(sessionId, { stripeClient = null } = {}) {
+  const id = normalizeText(sessionId);
+  if (!id) return { verified: false, reason: 'missing_session_id' };
+  if (!/^cs_(?:live|test)_[A-Za-z0-9]{8,}$/.test(id)) return { verified: false, reason: 'malformed_session_id' };
+  const cached = !stripeClient ? successVerifyCache.get(id) : null;
+  if (cached && Date.now() < cached.expiresAt) return cached.result;
+  let session = null;
+  let result;
+  try {
+    if (!stripeClient && LOCAL_MODE()) {
+      session = loadLocalCheckoutSessions().sessions[id] || null;
+    } else {
+      const stripe = stripeClient || getStripeClient();
+      session = await withTimeout(withStripeReadSlot(() => stripe.checkout.sessions.retrieve(id)));
+    }
+    if (!session) {
+      result = { verified: false, reason: 'unknown_session' };
+    } else {
+      const paid = session.payment_status === 'paid'
+        || (session.mode === 'subscription' && session.payment_status === 'no_payment_required');
+      // `session` is the trimmed facts the OpenAI Ads eligibility check needs (live, amount, owner, consent metadata).
+      result = paid
+        ? {
+          verified: true,
+          reason: 'paid',
+          session: {
+            id: session.id,
+            livemode: session.livemode,
+            mode: session.mode,
+            amount_total: session.amount_total,
+            currency: session.currency,
+            created: session.created,
+            metadata: session.metadata || {},
+            customer_email: session.customer_email || null,
+            customer_details: { email: session.customer_details?.email || null },
+          },
+        }
+        : { verified: false, reason: 'not_paid' };
+    }
+  } catch (error) {
+    result = { verified: false, reason: /no such/i.test(error?.message || '') ? 'unknown_session' : 'verification_error' };
+  }
+  if (!stripeClient) {
+    if (successVerifyCache.size >= SUCCESS_VERIFY_CACHE_MAX) successVerifyCache.clear();
+    successVerifyCache.set(id, {
+      result,
+      expiresAt: Date.now() + (result.verified ? SUCCESS_VERIFY_CACHE_MS : SUCCESS_VERIFY_FAIL_CACHE_MS),
+    });
+  }
+  return result;
 }
 
 function getFunnelAnalytics(options = {}) {
   const analyticsWindow = resolveAnalyticsWindow(options);
   const extraRevenueEvents = Array.isArray(options.extraRevenueEvents) ? options.extraRevenueEvents : [];
-  const events = filterEntriesForWindow(
-    loadFunnelLedger(),
-    analyticsWindow,
-    (entry) => entry && entry.timestamp
-  );
-  const paidOrders = loadResolvedRevenueEvents({ ...analyticsWindow, extraRevenueEvents }).filter((entry) => entry && entry.status === 'paid');
+  const rawEvents = Array.isArray(options._rawFunnelEvents)
+    ? options._rawFunnelEvents
+    : filterEntriesForWindow(
+      loadFunnelLedger(),
+      analyticsWindow,
+      (entry) => entry && entry.timestamp
+    );
+  const filtered = options._filteredFunnel || filterQualifiedCheckoutFunnelEvents(rawEvents);
+  const events = dropZeroAmountPaidEvents(filtered.events);
+  const { excludedSyntheticCheckoutSessions } = filtered;
+  const paidOrders = loadResolvedRevenueEvents({ ...analyticsWindow, extraRevenueEvents }).filter((entry) => entry && entry.status === 'paid' && !isFullyRefundedRevenue(entry));
   const stageCounts = { acquisition: 0, activation: 0, paid: 0 };
   const eventCounts = {};
   for (const entry of events) {
@@ -2129,6 +2989,7 @@ function getFunnelAnalytics(options = {}) {
   return {
     window: serializeAnalyticsWindow(analyticsWindow),
     totalEvents: events.length,
+    excludedSyntheticCheckoutSessions,
     stageCounts,
     eventCounts,
     conversionRates: {
@@ -2146,11 +3007,13 @@ function getBusinessAnalytics(options = {}) {
   const { FEEDBACK_DIR } = getFeedbackPaths();
   const telemetry = getTelemetryAnalytics(FEEDBACK_DIR, analyticsWindow);
   const sourceDiagnostics = buildBillingSourceDiagnostics(FEEDBACK_DIR);
-  const events = filterEntriesForWindow(
+  const rawEvents = filterEntriesForWindow(
     loadFunnelLedger(),
     analyticsWindow,
     (entry) => entry && entry.timestamp
   );
+  const filteredFunnel = filterQualifiedCheckoutFunnelEvents(rawEvents);
+  const events = dropZeroAmountPaidEvents(filteredFunnel.events);
   const revenueEvents = loadResolvedRevenueEvents({ ...analyticsWindow, extraRevenueEvents });
   const workflowSprintIntake = loadWorkflowSprintIntakeModule();
   const workflowSprintLeads = filterEntriesForWindow(
@@ -2163,10 +3026,17 @@ function getBusinessAnalytics(options = {}) {
     analyticsWindow,
     (entry) => entry && entry.subscribedAt
   );
-  const funnel = getFunnelAnalytics({ ...analyticsWindow, extraRevenueEvents });
+  const funnel = getFunnelAnalytics({
+    ...analyticsWindow,
+    extraRevenueEvents,
+    _rawFunnelEvents: rawEvents,
+    _filteredFunnel: filteredFunnel,
+  });
   const acquisitionEvents = events.filter((entry) => entry && entry.stage === 'acquisition');
+  const emailAccountSignups = collectEmailAccountSignups(analyticsWindow);
   const paidEvents = events.filter((entry) => entry && entry.stage === 'paid');
-  const paidOrders = revenueEvents.filter((entry) => entry && entry.status === 'paid');
+  const paidEventsGross = revenueEvents.filter((entry) => entry && entry.status === 'paid');
+  const paidOrders = paidEventsGross.filter((entry) => !isFullyRefundedRevenue(entry)).map(netOfRefund);
   const firstPaid = paidEvents[0] || null;
   const lastPaid = paidEvents[paidEvents.length - 1] || null;
 
@@ -2481,17 +3351,24 @@ function getBusinessAnalytics(options = {}) {
   const unreconciledPaidEvents = paidEvents.filter((entry) => {
     const eventKey = resolvePaidProviderEventKey(entry);
     if (!eventKey) return true;
-    return !paidOrders.some((order) => resolveRevenueEventKey(order) === eventKey);
+    return !paidEventsGross.some((order) => resolveRevenueEventKey(order) === eventKey);
   }).length;
 
+  const checkoutSessionDepth = summarizeCheckoutSessionDepth(acquisitionEvents, options.checkoutSessionDepth);
+  const telemetryCheckoutStarts = telemetry.ctas ? (telemetry.ctas.qualifiedCheckoutStarts ?? telemetry.ctas.checkoutStarts ?? 0) : 0;
   const trafficMetrics = {
     visitors: telemetry.visitors ? telemetry.visitors.uniqueVisitors || 0 : 0,
     sessions: telemetry.visitors ? telemetry.visitors.uniqueSessions || 0 : 0,
     pageViews: telemetry.visitors ? telemetry.visitors.pageViews || 0 : 0,
     ctaClicks: telemetry.ctas ? telemetry.ctas.totalClicks || 0 : 0,
-    checkoutStarts: telemetry.ctas ? telemetry.ctas.checkoutStarts || 0 : 0,
+    // Qualified = the Stripe session got past raw (an email entered or a payment
+    // attempted). Falls back to the telemetry heuristic when Stripe was not asked.
+    checkoutStarts: checkoutSessionDepth.basis === 'stripe_session_lookup'
+      ? checkoutSessionDepth.qualifiedCheckoutStarts
+      : telemetryCheckoutStarts,
+    checkoutStartsBasis: checkoutSessionDepth.basis,
     checkoutSuccessPageViews: telemetry.ctas ? telemetry.ctas.successPageViews || 0 : 0,
-    checkoutCancelPageViews: telemetry.ctas ? telemetry.ctas.cancelPageViews || 0 : 0,
+    checkoutCancelPageViews: telemetry.ctas ? (telemetry.ctas.qualifiedCancelPageViews ?? telemetry.ctas.cancelPageViews ?? 0) : 0,
     checkoutPaidConfirmations: telemetry.ctas ? telemetry.ctas.paidConfirmations || 0 : 0,
     checkoutPendingSessions: telemetry.ctas ? telemetry.ctas.sessionPending || 0 : 0,
     checkoutLookupFailures: telemetry.ctas ? telemetry.ctas.lookupFailures || 0 : 0,
@@ -2506,6 +3383,14 @@ function getBusinessAnalytics(options = {}) {
     bySource: operatorGeneratedAcquisitionBySource,
   };
 
+  const telemetryWindowMeta = telemetry?.window ?? null;
+  const telemetryLogTruncated = Boolean(
+    telemetryWindowMeta?.truncated || telemetry?.telemetrySource?.truncated
+  );
+  const telemetryWindowComplete = typeof telemetryWindowMeta?.complete === 'boolean'
+    ? telemetryWindowMeta.complete
+    : !telemetryLogTruncated;
+
   const dataQuality = {
     telemetryCoverage: Number(((
       (telemetry.visitors ? telemetry.visitors.visitorIdCoverageRate || 0 : 0) +
@@ -2515,11 +3400,17 @@ function getBusinessAnalytics(options = {}) {
     attributionCoverage: telemetry.visitors ? telemetry.visitors.attributionCoverageRate || 0 : 0,
     amountKnownCoverage: paidOrders.length ? safeRate(amountKnownOrders, paidOrders.length) : 0,
     unreconciledPaidEvents,
+    telemetryLogTruncated,
+    telemetryWindowComplete,
   };
 
   return {
     generatedAt: new Date().toISOString(),
-    window: serializeAnalyticsWindow(analyticsWindow),
+    window: {
+      ...serializeAnalyticsWindow(analyticsWindow),
+      truncated: telemetryLogTruncated,
+      complete: telemetryWindowComplete,
+    },
     coverage: {
       source: 'funnel_ledger+revenue_ledger+workflow_sprint_leads',
       tracksBookedRevenue: true,
@@ -2550,6 +3441,10 @@ function getBusinessAnalytics(options = {}) {
     signups: {
       total: acquisitionEvents.length,
       uniqueLeads: acquisitionLeadKeys.size,
+      checkoutSessionsCreated: acquisitionEvents.length,
+      emailSignups: emailAccountSignups.emailSignups,
+      emailRecords: emailAccountSignups.emailRecords,
+      metricKind: 'checkout_sessions_are_not_email_accounts',
       bySource: signupsBySource,
       byCampaign: signupsByCampaign,
       byCreator: signupsByCreator,
@@ -2560,6 +3455,7 @@ function getBusinessAnalytics(options = {}) {
       byOfferCode: signupsByOfferCode,
     },
     revenue: {
+      external: summarizeExternalRevenue(paidEventsGross),
       paidProviderEvents: paidEvents.length,
       paidOrders: paidOrders.length,
       paidCustomers: paidCustomerIds.size,
@@ -2654,6 +3550,7 @@ function getBusinessAnalytics(options = {}) {
       conversionByOfferCode,
     },
     trafficMetrics,
+    checkoutSessionDepth,
     ctas: telemetry.ctas || {},
     operatorGeneratedAcquisition,
     dataQuality,
@@ -2741,6 +3638,7 @@ function getBillingSummary(options = {}) {
     newsletter: business.newsletter,
     attribution: business.attribution,
     trafficMetrics: business.trafficMetrics,
+    checkoutSessionDepth: business.checkoutSessionDepth,
     ctas: business.ctas,
     operatorGeneratedAcquisition: business.operatorGeneratedAcquisition,
     dataQuality: business.dataQuality,
@@ -2761,10 +3659,10 @@ function getBillingSummary(options = {}) {
 }
 
 function buildBillingSummaryFailure(error) {
-  const isTimeout = error && error.message && error.message.includes('Stripe API timeout');
+  const isTimeout = Boolean(error?.message?.includes('Stripe API timeout'));
   return {
     error: isTimeout ? 'stripe_timeout' : 'billing_summary_error',
-    message: error && error.message ? error.message : 'Unknown error',
+    message: error?.message || 'Unknown error',
     revenue: { total: 0, mrr: 0, events: [] },
     usage: { totalUsage: 0, bySource: {}, activeBySource: {} },
     customers: [],
@@ -2773,28 +3671,75 @@ function buildBillingSummaryFailure(error) {
 
 async function getBillingSummariesLive(optionsByWindow = {}, {
   listStripeReconciledRevenueEventsFn = listStripeReconciledRevenueEvents,
+  listStripeCheckoutOrdersFn = listStripeCompletedCheckoutOrders,
+  listStripeCheckoutSessionDepthFn = listStripeCheckoutSessionDepth,
+  signal,
+  logPhases = console.error,
+  slowPhaseMs = BILLING_SUMMARY_SLOW_PHASE_MS,
 } = {}) {
   const entries = Object.entries(optionsByWindow || {});
-  if (entries.length === 0) return {};
-
+  if (!entries.length) return {};
+  const startedAt = Date.now();
+  const phases = {};
+  const reconciliationTimeoutMs = entries.map(([, options]) => normalizeInteger(options?.stripeReconciliationTimeoutMs))
+    .find((value) => value !== null) || STRIPE_RECONCILIATION_SUMMARY_TIMEOUT_MS;
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  let extraRevenueEvents = [];
+  let reconciliation = { status: 'ok', complete: true };
+  const depthPromise = Promise.resolve()
+    .then(() => listStripeCheckoutSessionDepthFn({ signal: controller.signal }))
+    .catch(() => null);
   try {
-    const reconciliationTimeoutMs = entries
-      .map(([, options]) => normalizeInteger(options && options.stripeReconciliationTimeoutMs))
-      .find((value) => value !== null)
-      || STRIPE_RECONCILIATION_SUMMARY_TIMEOUT_MS;
-    const extraRevenueEvents = await withTimeout(
-      listStripeReconciledRevenueEventsFn(),
-      reconciliationTimeoutMs
-    ).catch(() => []);
-    return Object.fromEntries(entries.map(([key, options]) => [
-      key,
-      getBillingSummary({
-        ...(options || {}),
-        extraRevenueEvents,
-      }),
-    ]));
-  } catch (err) {
-    return Object.fromEntries(entries.map(([key]) => [key, buildBillingSummaryFailure(err)]));
+    extraRevenueEvents = await withTimeout(listStripeReconciledRevenueEventsFn({
+      signal: controller.signal, deadline: Date.now() + reconciliationTimeoutMs,
+    }), reconciliationTimeoutMs);
+    reconciliation = extraRevenueEvents.reconciliation || reconciliation;
+  } catch (error) {
+    reconciliation = { status: /timeout/i.test(error?.message || '') ? 'timeout' : 'unavailable', complete: false };
+  }
+  phases.stripeReconcileMs = Date.now() - startedAt;
+  let checkoutSessionDepth = null;
+  try {
+    checkoutSessionDepth = await depthPromise;
+  } finally {
+    controller.abort();
+    signal?.removeEventListener('abort', abort);
+  }
+  phases.stripeDepthEndMs = Date.now() - startedAt;
+  const stopIfAborted = () => {
+    if (signal?.aborted) throw Object.assign(new Error('Collection stopped'), { code: 'collection_timeout' });
+  };
+  stopIfAborted();
+  // The charge reconciliation often times out, so a trial's conversion comes from the session listing.
+  let checkoutOrders = [];
+  let listing = 'unavailable';
+  try {
+    checkoutOrders = await listStripeCheckoutOrdersFn({ deadline: Date.now() + 5000 });
+    listing = checkoutOrders.reconciliation?.status || 'ok';
+  } catch { /* reported below as an incomplete summary */ }
+  stopIfAborted();
+  if (listing === 'partial' || listing === 'unavailable') {
+    reconciliation = { ...reconciliation, complete: false, status: reconciliation.status === 'ok' ? 'partial' : reconciliation.status };
+  }
+  extraRevenueEvents = [...checkoutOrders.filter((entry) => entry.metadata?.convertedTrial), ...extraRevenueEvents];
+  phases.stripeListingEndMs = Date.now() - startedAt;
+  const buildStartedAt = Date.now();
+  try {
+    return Object.fromEntries(entries.map(([key, options]) => [key, {
+      ...getBillingSummary({ ...options, extraRevenueEvents, checkoutSessionDepth }), reconciliation,
+    }]));
+  } catch (error) {
+    return Object.fromEntries(entries.map(([key]) => [key, { ...buildBillingSummaryFailure(error), reconciliation }]));
+  } finally {
+    // Says where a slow summary spent its time: the Stripe reads or the local ledgers (the 2026-12-23 503s).
+    phases.ledgerBuildMs = Date.now() - buildStartedAt;
+    phases.totalMs = Date.now() - startedAt;
+    if (phases.totalMs >= slowPhaseMs) {
+      logPhases(`[billing-summary] slow: total ${phases.totalMs} ms = Stripe reconcile ${phases.stripeReconcileMs} ms, Stripe session depth done at ${phases.stripeDepthEndMs} ms, checkout listing done at ${phases.stripeListingEndMs} ms, local ledgers ${phases.ledgerBuildMs} ms (${entries.length} window${entries.length === 1 ? '' : 's'})`);
+    }
   }
 }
 
@@ -2805,9 +3750,7 @@ async function getBillingSummaryLive(options = {}, runtime = {}) {
 
 function loadKeyStore() {
   try {
-    const primary = CONFIG.API_KEYS_PATH;
-    const legacy = resolveLegacyBillingPath('api-keys.json');
-    const target = (IS_TEST || fs.existsSync(primary)) ? primary : legacy;
+    const target = resolveKeyStoreReadPath();
     if (!fs.existsSync(target)) return { keys: {}, canceledSubscriptions: {}, customerRevocations: {} };
     const parsed = JSON.parse(fs.readFileSync(target, 'utf-8'));
     if (!parsed || typeof parsed.keys !== 'object') {
@@ -2821,6 +3764,51 @@ function loadKeyStore() {
       : {};
     return parsed;
   } catch { return { keys: {}, canceledSubscriptions: {}, customerRevocations: {} }; }
+}
+
+const EMPTY_STORE = () => ({ keys: {}, canceledSubscriptions: {}, customerRevocations: {} });
+let keyStoreCheckedCache = null;
+
+/**
+ * Read-only view of the key store with a health flag, cached by mtime, size and inode.
+ * Unhealthy means the file is missing, unreadable, or its keys is not a plain object.
+ * Callers must not mutate the returned store.
+ */
+function loadKeyStoreChecked() {
+  const target = resolveKeyStoreReadPath();
+  let st;
+  try { st = fs.statSync(target); } catch { return { store: EMPTY_STORE(), healthy: false }; }
+  const sig = `${target}:${st.mtimeMs}:${st.size}:${st.ino}`;
+  if (keyStoreCheckedCache && keyStoreCheckedCache.sig === sig) return keyStoreCheckedCache.value;
+  let raw;
+  // A failed read is not cached: restoring permissions leaves the signature unchanged.
+  try { raw = fs.readFileSync(target, 'utf-8'); } catch { return { store: EMPTY_STORE(), healthy: false }; }
+  let value;
+  try {
+    const parsed = JSON.parse(raw);
+    const keys = parsed && parsed.keys;
+    const healthy = Boolean(keys) && typeof keys === 'object' && !Array.isArray(keys);
+    value = { store: healthy ? parsed : EMPTY_STORE(), healthy };
+  } catch { value = { store: EMPTY_STORE(), healthy: false }; }
+  keyStoreCheckedCache = { sig, value };
+  return value;
+}
+
+const REFRESH_PAID_TIERS = new Set(['pro', 'team', 'enterprise']);
+
+/** Decision for POST /v1/license/refresh once the key is found (rows 5 to 9 of the status table). */
+function getRefreshDecision(record, hasOtherActiveKey) {
+  if (!record.active) {
+    return hasOtherActiveKey
+      ? { status: 409, error: 'key_rotated', tier: null }
+      : { status: 401, error: 'license_inactive', tier: null };
+  }
+  const tier = normalizeText(record.tier || record.plan || 'pro').toLowerCase();
+  if (!REFRESH_PAID_TIERS.has(tier)) return { status: 403, error: 'not_paid', tier };
+  if (typeof record.remainingCredits === 'number' && record.remainingCredits <= 0) {
+    return { status: 402, error: 'credits_exhausted', tier };
+  }
+  return { status: 200, error: null, tier };
 }
 
 function saveKeyStore(store) {
@@ -2876,10 +3864,275 @@ function withKeyStoreLock(mutator) {
   }
 }
 
-async function createCheckoutSession({ successUrl, cancelUrl, customerEmail, installId, traceId, packId = null, metadata = {}, appOrigin } = {}) {
+// Probes, audits and health checks mark themselves with one of these. They must
+// never open live Checkout sessions: each one shows up as an abandoned checkout.
+const AUTOMATED_CHECKOUT_SOURCES = new Set([
+  'internal_audit', 'probe', 'health_check', 'smoke_test', 'codex_audit', 'synthetic', 'e2e_probe',
+  // Tags our own agents put on QA walk-throughs (seen on live sessions Dec 2026).
+  'qa', 'qa_test', 'qa_walk', 'qa_check', 'claude_qa', 'claude_verify', 'eden_verify',
+]);
+const AUTOMATED_CHECKOUT_MEDIUMS = new Set(['internal_check', 'qa', 'qa_test', 'synthetic']);
+const AUTOMATED_CHECKOUT_MARKER_PATTERN = /(?:^|[^a-z0-9])(?:internal[-_]audit|smoke[-_]test|health[-_]check|codex[-_]verification|codex[-_]audit|e2e[-_]probe|checkout[-_]probe|money-v\d+-audit)(?:$|[^a-z0-9])/i;
+const SYNTHETIC_CHECKOUT_EMAIL_PATTERN = /^(?:[^@\s]+@(?:example\.(?:com|org|net)|formtests\.info|mailinator\.com|acme\.(?:io|com)|invalid)|test@test\.com|founder@agent-startup\.io|audit@thumbgate\.ai|(?:e2e[-_]?probe|test[-_]?checkout[-_]?probe|probe|smoke[-_]?test)@[^@\s]+)$/i;
+
+function canonicalizeEmailAddress(rawEmail = '') {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  const atIdx = email.indexOf('@');
+  if (atIdx <= 0 || atIdx !== email.lastIndexOf('@') || atIdx === email.length - 1) return '';
+  const localPart = email.slice(0, atIdx).replace(/\+.*$/, '');
+  const domainPart = email.slice(atIdx + 1);
+  return localPart && domainPart ? `${localPart}@${domainPart}` : '';
+}
+
+function isSyntheticOrOwnerCheckoutEmail(rawEmail = '') {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  if (!email) return false;
+  const canonical = canonicalizeEmailAddress(email);
+  if (canonical && SYNTHETIC_CHECKOUT_EMAIL_PATTERN.test(canonical)) return true;
+  if (SYNTHETIC_CHECKOUT_EMAIL_PATTERN.test(email)) return true;
+  if (!canonical) return false;
+  return getOwnerEmails().some((ownerEmail) => canonicalizeEmailAddress(ownerEmail) === canonical);
+}
+
+function isAutomatedCheckoutRequest(metadata = {}, customerEmail = '') {
+  const source = String(metadata.source || metadata.utmSource || '').toLowerCase();
+  const installId = String(metadata.installId || '').toLowerCase();
+  if (AUTOMATED_CHECKOUT_SOURCES.has(source)) return true;
+  const medium = String(metadata.utmMedium || metadata.medium || '').toLowerCase();
+  if (AUTOMATED_CHECKOUT_MEDIUMS.has(medium)) return true;
+  if (installId.endsWith('_probe') || installId.startsWith('probe_')) return true;
+  if (metadata.probe === true || metadata.probe === '1' || metadata.probe === 'true'
+    || metadata.isBot === true || metadata.isBot === 'true') {
+    return true;
+  }
+  const markerText = [
+    installId,
+    metadata.utmCampaign,
+    metadata.campaign,
+    metadata.ctaId,
+    metadata.traceId,
+    metadata.visitorId,
+    metadata.sessionId,
+  ].filter(Boolean).join(' ');
+  if (AUTOMATED_CHECKOUT_MARKER_PATTERN.test(markerText)) return true;
+  const email = customerEmail || metadata.customerEmail || metadata.email || '';
+  return isSyntheticOrOwnerCheckoutEmail(email);
+}
+
+function filterQualifiedCheckoutFunnelEvents(entries = []) {
+  if (!Array.isArray(entries) || entries.length === 0) {
+    return { events: [], excludedSyntheticCheckoutSessions: 0 };
+  }
+  const excludedIndices = new Set();
+  const checkoutRows = [];
+  const identityEventTotals = new Map();
+
+  for (const entry of entries) {
+    if (!entry) continue;
+    const metadata = sanitizeMetadata(entry.metadata);
+    const key = (
+      entry.visitorId || entry.sessionId || entry.acquisitionId ||
+      metadata.visitorId || metadata.sessionId || metadata.acquisitionId || metadata.customerId ||
+      (entry.installId && entry.installId !== 'unknown' ? entry.installId : '')
+    );
+    if (key) identityEventTotals.set(key, (identityEventTotals.get(key) || 0) + 1);
+  }
+
+  entries.forEach((entry, idx) => {
+    if (!entry || entry.stage !== 'acquisition' || entry.event !== 'checkout_session_created') return;
+    const metadata = sanitizeMetadata(entry.metadata);
+    const merged = { ...metadata, ...sanitizeMetadata(entry) };
+    const email = entry.customerEmail || entry.email || metadata.customerEmail || metadata.email || '';
+    if (isAutomatedCheckoutRequest(merged, email)) {
+      excludedIndices.add(idx);
+      return;
+    }
+    const ms = Date.parse(entry.timestamp || '');
+    const identityKey = (
+      entry.visitorId || entry.sessionId || entry.acquisitionId ||
+      metadata.visitorId || metadata.sessionId || metadata.acquisitionId || metadata.customerId ||
+      (entry.installId && entry.installId !== 'unknown' ? entry.installId : '')
+    ) || '__anon__';
+    const hasCustomer = Boolean(metadata.customerId);
+    const hasBuyerEmail = Boolean(String(email || '').trim()) && !isSyntheticOrOwnerCheckoutEmail(email);
+    const totalIdentityEvents = identityKey === '__anon__' ? 0 : (identityEventTotals.get(identityKey) || 0);
+    const offerKey = [
+      metadata.packId || '',
+      metadata.planId || '',
+      metadata.billingCycle || '',
+      metadata.ctaId || '',
+    ].join(':');
+    checkoutRows.push({
+      idx,
+      ms,
+      identityKey,
+      hasCustomer,
+      hasBuyerEmail,
+      totalIdentityEvents,
+      offerKey,
+    });
+  });
+
+  const validTimed = checkoutRows
+    .filter((row) => Number.isFinite(row.ms))
+    .sort((a, b) => a.ms - b.ms);
+  const byIdentity = new Map();
+  for (const row of validTimed) {
+    if (!byIdentity.has(row.identityKey)) byIdentity.set(row.identityKey, []);
+    byIdentity.get(row.identityKey).push(row);
+  }
+
+  for (const [identityKey, rows] of byIdentity.entries()) {
+    for (let i = 0; i < rows.length; i += 1) {
+      const base = rows[i];
+      const window60 = [base];
+      const window30Anon = identityKey === '__anon__' ? [base] : [];
+      for (let j = i + 1; j < rows.length; j += 1) {
+        const delta = rows[j].ms - base.ms;
+        if (delta > 60 * 1000) break;
+        window60.push(rows[j]);
+        if (delta <= 30 * 1000 && identityKey === '__anon__') {
+          window30Anon.push(rows[j]);
+        }
+      }
+      const distinctOffers = new Set(window60.map((row) => row.offerKey).filter(Boolean));
+      if (window60.length >= 3 && (distinctOffers.size >= 2 || identityKey === '__anon__')) {
+        for (const row of window60) excludedIndices.add(row.idx);
+      }
+      if (window30Anon.length >= 2) {
+        for (const row of window30Anon) excludedIndices.add(row.idx);
+      }
+    }
+  }
+
+  const ephemeralSingleHits = validTimed.filter((row) => (
+    !excludedIndices.has(row.idx) &&
+    !row.hasCustomer &&
+    !row.hasBuyerEmail &&
+    row.totalIdentityEvents <= 1 &&
+    (byIdentity.get(row.identityKey)?.length || 0) <= 1
+  ));
+  for (let i = 0; i < ephemeralSingleHits.length; i += 1) {
+    const sweep60 = [ephemeralSingleHits[i]];
+    for (let j = i + 1; j < ephemeralSingleHits.length; j += 1) {
+      if (ephemeralSingleHits[j].ms - ephemeralSingleHits[i].ms > 60 * 1000) break;
+      sweep60.push(ephemeralSingleHits[j]);
+    }
+    const distinctOffers = new Set(sweep60.map((row) => row.offerKey).filter(Boolean));
+    if (sweep60.length >= 3 && distinctOffers.size >= 3) {
+      for (const row of sweep60) excludedIndices.add(row.idx);
+    }
+  }
+  if (excludedIndices.size === 0) {
+    return { events: entries, excludedSyntheticCheckoutSessions: 0 };
+  }
+  return {
+    events: entries.filter((_entry, idx) => !excludedIndices.has(idx)),
+    excludedSyntheticCheckoutSessions: excludedIndices.size,
+  };
+}
+
+// Secret (sk_live_) and restricted (rk_live_) keys are both live.
+function isLiveStripeKey(key) {
+  return /^(sk|rk)_live_/.test(String(key || ''));
+}
+
+// Where a session came from. Always present on a session our server creates; a
+// missing value is the word "unknown" so the key is never absent. The one
+// exception is ipClass: a missing tag is "unparsed", so a caller that did not
+// supply it can never be counted as a possible person.
+const CLICK_METADATA_KEYS = ['landingPage', 'referrer', 'uaClass', 'buttonId', 'ipClass'];
+
+function resolveClickMetadata(humanClick) {
+  const given = humanClick && typeof humanClick.metadata === 'object' && humanClick.metadata ? humanClick.metadata : {};
+  const resolved = {};
+  for (const key of CLICK_METADATA_KEYS) {
+    const value = String(given[key] == null ? '' : given[key]).trim();
+    resolved[key] = value ? value.slice(0, 200) : (key === 'ipClass' ? 'unparsed' : 'unknown');
+  }
+  return resolved;
+}
+
+/**
+ * Time-boxed checkout offers (Black Friday to Cyber Monday 2026).
+ *
+ * During the window, Pro subscription checkouts get the offer's coupon applied
+ * automatically, so a buyer never has to find or type a code. Outside the
+ * window nothing changes. The coupon is created in Stripe on first use with a
+ * fixed id and a redeem_by at the window's end, so Stripe itself stops honoring
+ * it after the deadline even if this code were never redeployed.
+ *
+ * Any Stripe failure here returns null: an offer must never block a checkout.
+ */
+
+const SEASONAL_OFFERS = [
+  {
+    id: 'BLACKFRIDAY2026',
+    code: 'BLACKFRIDAY',
+    name: 'Black Friday: 40% off your first year of ThumbGate Pro',
+    percentOff: 40,
+    // 12 months covers the first annual invoice, or the first 12 monthly ones.
+    durationInMonths: 12,
+    // Friday Nov 27 12:00 AM ET through Monday Dec 1 11:59:59 PM ET.
+    startsAt: '2026-11-27T05:00:00Z',
+    endsAt: '2026-12-02T04:59:59Z',
+  },
+];
+
+function activeOffer(nowMs = Date.now(), offers = SEASONAL_OFFERS) {
+  return offers.find((offer) => {
+    const start = Date.parse(offer.startsAt);
+    const end = Date.parse(offer.endsAt);
+    return nowMs >= start && nowMs <= end;
+  }) || null;
+}
+
+const ensuredCoupons = new Map();
+
+async function ensureOfferCoupon(stripe, offer, { log = console.warn } = {}) {
+  if (!offer || !stripe || !stripe.coupons) return null;
+  if (typeof stripe.coupons.retrieve !== 'function' || typeof stripe.coupons.create !== 'function') return null;
+  if (ensuredCoupons.get(stripe) === offer.id) return offer.id;
+  try {
+    let coupon = null;
+    try {
+      coupon = await stripe.coupons.retrieve(offer.id);
+    } catch (err) {
+      if (err && (err.statusCode === 404 || err.code === 'resource_missing')) {
+        coupon = await stripe.coupons.create({
+          id: offer.id,
+          name: offer.name.slice(0, 40),
+          percent_off: offer.percentOff,
+          duration: 'repeating',
+          duration_in_months: offer.durationInMonths,
+          redeem_by: Math.floor(Date.parse(offer.endsAt) / 1000),
+          metadata: { offerCode: offer.code, source: 'thumbgate-seasonal-offer' },
+        });
+      } else {
+        throw err;
+      }
+    }
+    if (!coupon || coupon.valid === false) {
+      log(`[seasonal-offer] coupon ${offer.id} is not valid; checkout continues at full price`);
+      return null;
+    }
+    ensuredCoupons.set(stripe, offer.id);
+    return offer.id;
+  } catch (err) {
+    log(`[seasonal-offer] could not prepare coupon ${offer.id} (${err && err.message ? err.message : 'error'}); checkout continues at full price`);
+    return null;
+  }
+}
+
+function resetSeasonalOfferForTests() {
+  ensuredCoupons.clear();
+}
+
+async function createCheckoutSession({ successUrl, cancelUrl, customerEmail, installId, traceId, packId = null, metadata = {}, appOrigin, humanClick = null, nowMs = Date.now() } = {}) {
   const resolvedTraceId = traceId || metadata.traceId || createTraceId('checkout');
   const baseCheckoutMetadata = sanitizeMetadata({
     ...metadata,
+    ...resolveClickMetadata(humanClick),
     installId: installId || metadata.installId || 'unknown',
     traceId: resolvedTraceId,
   });
@@ -2923,31 +4176,53 @@ async function createCheckoutSession({ successUrl, cancelUrl, customerEmail, ins
     return { sessionId: localSessionId, url: null, localMode: true, traceId: resolvedTraceId, metadata: checkoutMetadata };
   }
 
+  if (isAutomatedCheckoutRequest(checkoutMetadata, customerEmail) && isLiveStripeKey(CONFIG.STRIPE_SECRET_KEY)) {
+    const blockedErr = new Error('Refusing to open a live Stripe Checkout session for a probe or test request. Use a test-mode key.');
+    blockedErr.statusCode = 403;
+    blockedErr.code = 'AUTOMATED_CHECKOUT_BLOCKED';
+    throw blockedErr;
+  }
+
+  // A Stripe session opens only for a request the human-click gate admitted
+  // (scripts/checkout-human-gate.js). Refused before any Stripe call.
+  if (!(humanClick && humanClick.admitted === true)) {
+    const refused = new Error('Refusing to open a Stripe Checkout session without a confirmed human click.');
+    refused.statusCode = 403;
+    refused.code = 'HUMAN_CLICK_REQUIRED';
+    throw refused;
+  }
+
   const stripe = getStripeClient();
 
   if (!packId) {
     await verifyActiveProductForPlan(stripe, checkoutSelection.planId);
   }
 
+  let activePriceId = null;
+  if (!packId) {
+    try {
+      activePriceId = await resolveActiveStripePriceId(stripe, checkoutSelection);
+    } catch (err) {
+      // Team has one persistent seat price found (or created once) by lookup key; Pro still refuses a bad id.
+      if (checkoutSelection.planId !== 'team' || err.code !== 'STRIPE_PRICE_MISCONFIGURED' || /lookup failed/.test(err.message)) throw err;
+      activePriceId = await ensureTeamSeatPrice(stripe);
+    }
+  }
+  // A live seasonal offer is applied to Pro (not Team, not packs); any failure falls back to full price.
+  const offer = !packId && checkoutSelection.planId === 'pro' ? activeOffer(nowMs) : null;
+  const discountCouponId = offer ? await ensureOfferCoupon(stripe, offer) : null;
   const sessionPayload = buildCheckoutSessionPayload({
     successUrl,
     cancelUrl,
     customerEmail,
-    checkoutMetadata,
+    // The visit facts go to Stripe only: checkoutMetadata is also written to our funnel log and returned below.
+    checkoutMetadata: { ...checkoutMetadata, ...(discountCouponId ? { offerCode: offer.code } : {}), ...humanClick.visitFacts },
     packId,
     appOrigin,
+    activePriceId,
+    discountCouponId,
   });
-  let session;
-  try {
-    session = await stripe.checkout.sessions.create(sessionPayload);
-  } catch (err) {
-    if (!sessionPayload.branding_settings || !String(err && err.message).includes('branding_settings')) {
-      throw err;
-    }
-    const fallbackPayload = { ...sessionPayload };
-    delete fallbackPayload.branding_settings;
-    session = await stripe.checkout.sessions.create(fallbackPayload);
-  }
+  const session =await createSessionDroppingRejectedOptionals(stripe, sessionPayload);
 
   appendFunnelEvent({
     stage: 'acquisition',
@@ -2960,7 +4235,154 @@ async function createCheckoutSession({ successUrl, cancelUrl, customerEmail, ins
   return { sessionId: session.id, url: session.url, localMode: false, traceId: resolvedTraceId, metadata: checkoutMetadata };
 }
 
-function buildCheckoutSessionPayload({ successUrl, cancelUrl, customerEmail, checkoutMetadata, packId = null, appOrigin } = {}) {
+// Optional fields Stripe can refuse for account-level reasons (branding not set
+// up; Checkout promotional-consent terms not yet accepted in the Dashboard).
+// Dropping one must never block a buyer from reaching checkout.
+const OPTIONAL_CHECKOUT_FIELDS = ['branding_settings', 'consent_collection', 'custom_text'];
+
+async function createSessionDroppingRejectedOptionals(stripe, payload) {
+  try {
+    return await stripe.checkout.sessions.create(payload);
+  } catch (err) {
+    const message = String(err?.message || '');
+    const rejected = OPTIONAL_CHECKOUT_FIELDS.find((field) => field in payload && message.includes(field));
+    if (!rejected) throw err;
+    const { [rejected]: _dropped, ...rest } = payload;
+    return createSessionDroppingRejectedOptionals(stripe, rest);
+  }
+}
+
+// Env var that holds the price id for a checkout selection (named in the log line).
+function priceEnvNameFor(checkoutSelection) {
+  if (checkoutSelection.planId === 'team') return 'STRIPE_PRICE_ID_TEAM_MONTHLY';
+  if (checkoutSelection.billingCycle === 'annual') return 'STRIPE_PRICE_ID_PRO_ANNUAL';
+  return 'STRIPE_PRICE_ID_PRO_MONTHLY (or STRIPE_PRICE_ID)';
+}
+
+// Returns the configured Stripe price id only when Stripe confirms it is active
+// and matches the amount, interval and interval count the page shows. Otherwise
+// THROWS when it does not, naming the env var and the reason. It never falls
+// back to inline price_data: that created a new ad hoc Stripe price (and product
+// data) per session, so archived prices and duplicate products kept growing.
+async function resolveActiveStripePriceId(stripe, checkoutSelection) {
+  const priceId = checkoutSelection && checkoutSelection.priceId;
+  const envName = priceEnvNameFor(checkoutSelection || {});
+  const fallback = (reason) => {
+    const err = new Error(`Refusing to create checkout session: ${envName} (${priceId || 'unset'}) ${reason}. Set it to the active Stripe price for this plan.`);
+    err.code = 'STRIPE_PRICE_MISCONFIGURED';
+    console.error(`[billing] ${err.message}`);
+    throw err;
+  };
+  if (!priceId) return fallback('is not set');
+  if (!stripe || !stripe.prices || typeof stripe.prices.retrieve !== 'function') return fallback('could not be checked (no Stripe prices API)');
+  try {
+    const price = await stripe.prices.retrieve(priceId);
+    const expectedInterval = checkoutSelection.billingCycle === 'annual' ? 'year' : 'month';
+    const expectedAmount = Math.round(checkoutSelection.unitPriceDollars * 100);
+    if (!price) return fallback('was not found');
+    if (price.active !== true) return fallback('is inactive');
+    if (String(price.currency || '').toLowerCase() !== 'usd') return fallback('is not USD');
+    if (price.unit_amount !== expectedAmount) return fallback(`charges ${price.unit_amount} cents, page shows ${expectedAmount}`);
+    const recurring = price.recurring || {};
+    if (recurring.interval !== expectedInterval) return fallback(`bills every ${recurring.interval || 'none'}, expected ${expectedInterval}`);
+    const count = recurring.interval_count === undefined ? 1 : recurring.interval_count;
+    if (count !== 1) return fallback(`bills every ${count} ${expectedInterval}s, expected 1`);
+    return priceId;
+  } catch (err) {
+    // A definite mismatch already carries the code: pass it through unchanged so Team can fall back to its lookup-key price.
+    if (err && err.code === 'STRIPE_PRICE_MISCONFIGURED') throw err;
+    if (err && (err.code === 'resource_missing' || err.statusCode === 404)) return fallback('was not found');
+    return fallback(`lookup failed (${err && err.message ? err.message : 'error'})`);
+  }
+}
+
+const TEAM_SEAT_LOOKUP_KEY = 'thumbgate_team_seat_24_monthly';
+let cachedTeamSeatPriceId = null;
+let cachedTeamSeatPriceAt = 0;
+// Re-resolve the lookup key every 5 minutes so replicas that created prices at the same moment converge on the key holder.
+const TEAM_SEAT_PRICE_TTL_MS = 5 * 60 * 1000;
+
+// The persistent Team price: $24 per seat per month, found by lookup key and created once when absent
+// (never inline price_data, so no ad hoc prices pile up). Needs no card entry.
+let teamSeatPriceInFlight = null;
+function ensureTeamSeatPrice(stripe) {
+  if (cachedTeamSeatPriceId && Date.now() - cachedTeamSeatPriceAt < TEAM_SEAT_PRICE_TTL_MS) return Promise.resolve(cachedTeamSeatPriceId);
+  // One creation at a time per process: overlapping warmup and checkout calls share the same promise.
+  if (!teamSeatPriceInFlight) {
+    teamSeatPriceInFlight = ensureTeamSeatPriceOnce(stripe).finally(() => { teamSeatPriceInFlight = null; });
+  }
+  return teamSeatPriceInFlight;
+}
+
+async function ensureTeamSeatPriceOnce(stripe) {
+  const amount = TEAM_MONTHLY_PRICE_DOLLARS * 100;
+  const isRightPrice = (p) => p && p.active !== false && p.unit_amount === amount
+    && String(p.currency || 'usd').toLowerCase() === 'usd'
+    && p.recurring && p.recurring.interval === 'month' && (p.recurring.interval_count === undefined || p.recurring.interval_count === 1);
+  const found = await stripe.prices.list({ lookup_keys: [TEAM_SEAT_LOOKUP_KEY], active: true, limit: 1 });
+  const existing = found && found.data && found.data[0];
+  if (isRightPrice(existing)) {
+    cachedTeamSeatPriceId = existing.id;
+    cachedTeamSeatPriceAt = Date.now();
+    return existing.id;
+  }
+  console.warn(`[billing] Team seat price ${TEAM_SEAT_LOOKUP_KEY} missing or wrong; creating it. Set STRIPE_PRICE_ID_TEAM_MONTHLY to the active price id.`);
+  let product = null;
+  let after;
+  for (let page = 0; page < 5 && !product; page += 1) {
+    const products = await stripe.products.list({ active: true, limit: 100, ...(after ? { starting_after: after } : {}) });
+    const data = (products && products.data) || [];
+    product = data.find((p) => p && p.name === 'ThumbGate Team') || null;
+    if (!products || !products.has_more || !data.length) break;
+    after = data[data.length - 1].id;
+  }
+  if (!product) {
+    product = await stripe.products.create({
+      name: 'ThumbGate Team',
+      description: 'Shared Pre-Action Checks, team governance, and workflow hardening for AI coding agents.',
+    });
+  }
+  let created;
+  try {
+    created = await stripe.prices.create({
+      product: product.id,
+      currency: 'usd',
+      unit_amount: amount,
+      recurring: { interval: 'month' },
+      lookup_key: TEAM_SEAT_LOOKUP_KEY,
+      transfer_lookup_key: true,
+      nickname: 'Team — $24/seat/mo',
+    });
+  } catch (err) {
+    if (!/lookup_key/i.test(String((err && (err.code || err.message)) || ''))) throw err;
+    // Another instance created it first (Stripe refuses a duplicate lookup key): use theirs.
+    const again = await stripe.prices.list({ lookup_keys: [TEAM_SEAT_LOOKUP_KEY], active: true, limit: 1 });
+    created = again && again.data && again.data[0];
+    if (!isRightPrice(created)) {
+      const bad = new Error(`Refusing to create checkout session: Stripe price ${TEAM_SEAT_LOOKUP_KEY} exists but is not $24/month USD.`);
+      bad.code = 'STRIPE_PRICE_MISCONFIGURED';
+      throw bad;
+    }
+  }
+  // transfer_lookup_key moves the key to the newest price, so a replica that created at the same moment
+  // converges here: use whichever price holds the lookup key now.
+  try {
+    const settled = await stripe.prices.list({ lookup_keys: [TEAM_SEAT_LOOKUP_KEY], active: true, limit: 1 });
+    const holder = settled && settled.data && settled.data[0];
+    if (holder && isRightPrice(holder)) created = holder;
+  } catch (_) { /* keep the price we created */ }
+  cachedTeamSeatPriceId = created.id;
+  cachedTeamSeatPriceAt = Date.now();
+  return created.id;
+}
+
+/** Called once when the hosted server starts, so the $24 price exists before the first buyer clicks. */
+async function warmTeamSeatPrice() {
+  if (!process.env.STRIPE_SECRET_KEY) return null;
+  return ensureTeamSeatPrice(getStripeClient());
+}
+
+function buildCheckoutSessionPayload({ successUrl, cancelUrl, customerEmail, checkoutMetadata, packId = null, appOrigin, activePriceId = null, discountCouponId = null } = {}) {
   const pack = packId ? CONFIG.CREDIT_PACKS[packId] : null;
   const checkoutSelection = pack ? null : resolveSubscriptionCheckoutSelection(checkoutMetadata);
   if (!pack && !checkoutSelection.priceId) {
@@ -2979,10 +4401,12 @@ function buildCheckoutSessionPayload({ successUrl, cancelUrl, customerEmail, che
         },
         quantity: 1,
       }]
-    : [{
-        price_data: buildSubscriptionPriceData(checkoutSelection, appOrigin),
-        quantity: checkoutSelection.quantity,
-      }];
+    : [activePriceId
+        ? { price: activePriceId, quantity: checkoutSelection.quantity }
+        : {
+            price_data: buildSubscriptionPriceData(checkoutSelection, appOrigin),
+            quantity: checkoutSelection.quantity,
+          }];
 
   const explicitTrialDays = normalizeInteger(
     checkoutMetadata?.trialPeriodDays
@@ -2991,40 +4415,73 @@ function buildCheckoutSessionPayload({ successUrl, cancelUrl, customerEmail, che
     ?? checkoutMetadata?.trial_days
   );
   const trialFlag = (normalizeText(checkoutMetadata?.trial) || '').toLowerCase();
-  const shouldStartTrial = !pack && (
-    explicitTrialDays > 0
+  // Team starts with a 14-day trial and no card. Stripe asks for one before day 14; without one the trial ends (trial_settings below).
+  const teamTrial = !pack && checkoutSelection.planId === 'team' && process.env.THUMBGATE_TEAM_TRIAL !== '0' && trialFlag !== '0' && trialFlag !== 'false' && trialFlag !== 'no';
+  // Pro starts with the same 14-day card trial (Igor, 2026-12-21): 38 Pro checkouts reached Stripe in 30 days and none paid, so $0 today replaces "pay $19 now".
+  const proTrial = !pack && checkoutSelection.planId === 'pro' && process.env.THUMBGATE_PRO_TRIAL !== '0' && trialFlag !== '0' && trialFlag !== 'false' && trialFlag !== 'no';
+  const proTrialKilled = !pack && checkoutSelection.planId === 'pro' && process.env.THUMBGATE_PRO_TRIAL === '0';
+  const shouldStartTrial = !pack && !proTrialKilled && (
+    teamTrial
+    || proTrial
+    || explicitTrialDays > 0
     || trialFlag === '1'
     || trialFlag === 'true'
     || trialFlag === 'yes'
   );
-  const trialPeriodDays = explicitTrialDays > 0
+  // The page and Stripe text promise 14 days for Pro, so a metadata trial length never changes it.
+  const trialPeriodDays = proTrial ? 14 : explicitTrialDays > 0
     ? Math.min(explicitTrialDays, 30)
-    : 7;
+    : ((teamTrial || proTrial) ? 14 : 7);
 
   const sessionPayload = {
     success_url: successUrl,
     cancel_url: cancelUrl,
-    payment_method_types: ['card', 'link'],
     mode: pack ? 'payment' : 'subscription',
     line_items: lineItems,
     allow_promotion_codes: true,
+    billing_address_collection: 'auto',
+    tax_id_collection: { enabled: true },
     after_expiration: { recovery: { enabled: true, allow_promotion_codes: true } },
+    // Stripe only emails an abandoned-cart recovery link to buyers who gave
+    // promotional consent; without this, recovery above never reaches anyone.
+    consent_collection: { promotions: 'auto' },
     branding_settings: buildCheckoutBrandingSettings(appOrigin),
     metadata: serializeStripeMetadata({
       ...checkoutMetadata,
       planId: pack ? checkoutMetadata.planId : checkoutSelection.planId,
       billingCycle: pack ? checkoutMetadata.billingCycle : checkoutSelection.billingCycle,
       seatCount: pack ? checkoutMetadata.seatCount : checkoutSelection.seatCount,
-      priceId: pack ? checkoutMetadata.priceId : checkoutSelection.priceId,
+      // A configured price id the last Stripe check found archived is never written into the session.
+      priceId: pack ? checkoutMetadata.priceId : (activePriceId || priceGuard.activePriceIdOrNull(checkoutSelection.priceId)),
       packId: pack ? pack.id : null,
       credits: pack ? pack.credits : null,
+      proCardTrial: (!pack && proTrial && shouldStartTrial) ? 'true' : null,
     }),
     ...(pack ? {} : {
-      payment_method_collection: 'always',
-      ...(shouldStartTrial ? { subscription_data: { trial_period_days: trialPeriodDays } } : {}),
+      payment_method_collection: (teamTrial || proTrial) ? 'if_required' : 'always',
+      ...(shouldStartTrial ? { subscription_data: { trial_period_days: trialPeriodDays, ...((teamTrial || proTrial) ? { trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } } : {}) } } : {}),
+      custom_text: {
+        submit: {
+          message: checkoutSelection.planId === 'team'
+            ? (teamTrial
+                ? `14-day free trial, then $${TEAM_MONTHLY_PRICE_DOLLARS} per seat per month. No card needed today. Add one by day 14 to keep Team; without one the trial simply ends.`
+                : `$${TEAM_MONTHLY_PRICE_DOLLARS} per seat per month. Shared team rules and audit history start after payment. Cancel anytime.`)
+            : (proTrial
+                ? `14-day free trial, then ${checkoutSelection.billingCycle === 'annual' ? `$${PRO_ANNUAL_PRICE_DOLLARS} per year` : `$${PRO_MONTHLY_PRICE_DOLLARS} per month`}. No card needed today. Add one by day 14 to keep Pro; without one the trial simply ends. Cancel anytime. Your Pro key appears on the next screen.`
+                : 'Cancel anytime. Full refund within 7 days of your first charge, as in our terms. Your Pro key appears on the next screen right after payment.'),
+        },
+      },
     }),
     ...(pack ? { customer_creation: 'always' } : {}),
   };
+
+  // Stripe refuses discounts together with allow_promotion_codes, so an
+  // applied offer replaces the code box (on the session and its recovery link).
+  if (discountCouponId && !pack) {
+    sessionPayload.discounts = [{ coupon: discountCouponId }];
+    delete sessionPayload.allow_promotion_codes;
+    sessionPayload.after_expiration = { recovery: { enabled: true } };
+  }
 
   const normalizedCustomerEmail = normalizeText(customerEmail);
   if (normalizedCustomerEmail) {
@@ -3039,10 +4496,12 @@ async function getCheckoutSessionStatus(sessionId) {
     const session = store.sessions[sessionId];
     if (!session) return { found: false };
     const diagnosticOrder = isDiagnosticCheckoutSession(session);
+    const customerEmail = session.customer_details?.email || session.customer_email || '';
     const provisioningGrant = resolveCheckoutProvisioningGrant(session);
     const provisioned = provisioningGrant.allowed
       ? provisionApiKey(session.customer, {
         installId: session.metadata?.installId,
+        customerEmail,
         credits: provisioningGrant.credits,
         orderId: session.id,
         subscriptionId: session.subscription,
@@ -3052,7 +4511,6 @@ async function getCheckoutSessionStatus(sessionId) {
         source: 'local_checkout_lookup'
       })
       : null;
-    const customerEmail = session.customer_details?.email || session.customer_email || '';
     const customerName = session.customer_details?.name || null;
     const trialEndAt = computeTrialEndAt(session);
     const trialEmail = !provisioned || !provisioned.key
@@ -3070,6 +4528,7 @@ async function getCheckoutSessionStatus(sessionId) {
         customerEmail,
         customerName,
         trialEndAt,
+        trialing: isTrialSession(session),
         apiKey: provisioned.key,
         planId: session.metadata?.planId || session.metadata?.packId || null,
         appOrigin: process.env.THUMBGATE_PUBLIC_APP_ORIGIN,
@@ -3082,6 +4541,7 @@ async function getCheckoutSessionStatus(sessionId) {
       paid: true,
       paymentStatus: 'paid',
       status: 'complete',
+      noCharge: session.amount_total === 0,
       customerId: session.customer,
       customerEmail,
       installId: session.metadata?.installId,
@@ -3092,7 +4552,7 @@ async function getCheckoutSessionStatus(sessionId) {
       ctaId: session.metadata?.ctaId || null,
       ctaPlacement: session.metadata?.ctaPlacement || null,
       planId: session.metadata?.planId || session.metadata?.packId || null,
-      offerKind: diagnosticOrder ? 'workflow_hardening_diagnostic' : null,
+      offerKind: diagnosticOrder ? 'workflow_hardening_diagnostic' : (provisioningGrant.kind === 'service_order' ? 'service_order' : null),
       landingPath: session.metadata?.landingPath || null,
       referrerHost: session.metadata?.referrerHost || null,
       apiKey: provisioned ? provisioned.key : null,
@@ -3103,7 +4563,7 @@ async function getCheckoutSessionStatus(sessionId) {
 
   try {
     const stripe = getStripeClient();
-    const session = await stripe.checkout.sessions.retrieve(sessionId);
+    const session = await stripe.checkout.sessions.retrieve(sessionId, { expand: ['subscription'] });
     const diagnosticOrder = isDiagnosticCheckoutSession(session);
     const provisioningGrant = resolveCheckoutProvisioningGrant(session);
     const isPaid = session.payment_status === 'paid'
@@ -3116,19 +4576,22 @@ async function getCheckoutSessionStatus(sessionId) {
 
     const installId = session.metadata?.installId || null;
     const customerEmail = session.customer_details?.email || session.customer_email || '';
-    const customerId = resolveStripeCustomerLedgerId(session, customerEmail);
+    let customerId = resolveStripeCustomerLedgerId(session, customerEmail);
     const provisioned = provisioningGrant.allowed
       ? provisionApiKey(customerId, {
         installId,
+        customerEmail,
         credits: provisioningGrant.credits,
         orderId: session.id,
-        subscriptionId: session.subscription,
+        // The status lookup expands `subscription` to read trial_end, so pass only its id on.
+        subscriptionId: (session.subscription && typeof session.subscription === 'object') ? session.subscription.id : session.subscription,
         orderCreatedAt: session.created,
         enforceCancellationHistory: provisioningGrant.kind === 'subscription',
         entitlementKind: provisioningGrant.kind,
         source: 'stripe_checkout_session_lookup',
       })
       : null;
+    customerId = provisioned?.customerId || customerId; // an order fulfilled earlier keeps the customer its key was issued to
     const customerName = session.customer_details?.name || null;
     const trialEndAt = computeTrialEndAt(session);
     const trialEmail = !provisioned || !provisioned.key
@@ -3146,6 +4609,7 @@ async function getCheckoutSessionStatus(sessionId) {
         customerEmail,
         customerName,
         trialEndAt,
+        trialing: isTrialSession(session),
         apiKey: provisioned.key,
         planId: session.metadata?.planId || session.metadata?.packId || null,
         appOrigin: process.env.THUMBGATE_PUBLIC_APP_ORIGIN,
@@ -3158,6 +4622,7 @@ async function getCheckoutSessionStatus(sessionId) {
       sessionId,
       paid: true,
       paymentStatus: session.payment_status,
+      noCharge: session.amount_total === 0,
       customerId,
       customerEmail,
       installId,
@@ -3168,7 +4633,7 @@ async function getCheckoutSessionStatus(sessionId) {
       ctaId: session.metadata?.ctaId || null,
       ctaPlacement: session.metadata?.ctaPlacement || null,
       planId: session.metadata?.planId || session.metadata?.packId || null,
-      offerKind: diagnosticOrder ? 'workflow_hardening_diagnostic' : null,
+      offerKind: diagnosticOrder ? 'workflow_hardening_diagnostic' : (provisioningGrant.kind === 'service_order' ? 'service_order' : null),
       landingPath: session.metadata?.landingPath || null,
       referrerHost: session.metadata?.referrerHost || null,
       apiKey: provisioned ? provisioned.key : null,
@@ -3178,6 +4643,90 @@ async function getCheckoutSessionStatus(sessionId) {
   } catch {
     return { found: false };
   }
+}
+
+async function createBillingPortalSession({ customerId, apiKey, sessionId, customerEmail, returnUrl } = {}) {
+  let resolvedCustomerId = normalizeText(customerId);
+
+  if (!resolvedCustomerId && apiKey) {
+    const keyInfo = validateApiKey(apiKey);
+    if (keyInfo && keyInfo.valid && keyInfo.customerId) {
+      resolvedCustomerId = normalizeText(keyInfo.customerId);
+    }
+  }
+
+  if (!resolvedCustomerId && sessionId) {
+    if (LOCAL_MODE()) {
+      const store = loadLocalCheckoutSessions();
+      const localSession = store.sessions?.[sessionId] || store[sessionId];
+      if (localSession && localSession.customer) {
+        resolvedCustomerId = normalizeText(localSession.customer);
+      }
+    } else {
+      try {
+        const stripe = getStripeClient();
+        const checkoutSession = await stripe.checkout.sessions.retrieve(sessionId);
+        if (checkoutSession && checkoutSession.customer) {
+          resolvedCustomerId = normalizeText(checkoutSession.customer);
+        }
+      } catch {
+        // Continue to other lookup methods
+      }
+    }
+  }
+
+  if (!resolvedCustomerId && customerEmail) {
+    const normalizedEmail = normalizeEmail(customerEmail);
+    const store = loadKeyStore();
+    for (const meta of Object.values(store.keys || {})) {
+      if (meta && normalizeEmail(meta.customerEmail || meta.email) === normalizedEmail && meta.customerId) {
+        resolvedCustomerId = normalizeText(meta.customerId);
+        break;
+      }
+    }
+  }
+
+  if (resolvedCustomerId && resolvedCustomerId.startsWith('stripe:')) {
+    resolvedCustomerId = resolvedCustomerId.slice(7);
+  }
+
+  const effectiveReturnUrl = returnUrl || `${process.env.THUMBGATE_PUBLIC_APP_ORIGIN || 'https://thumbgate.ai'}/`;
+
+  if (LOCAL_MODE()) {
+    if (!resolvedCustomerId && (apiKey || sessionId || customerEmail)) {
+      resolvedCustomerId = 'cus_mock_local';
+    }
+    if (!resolvedCustomerId) {
+      const err = new Error('A valid license key, session ID, or customer ID is required to access the billing portal.');
+      err.statusCode = 400;
+      throw err;
+    }
+    return {
+      url: `${effectiveReturnUrl}?billing=portal&customer=${encodeURIComponent(resolvedCustomerId)}`,
+      id: `bps_mock_${crypto.randomBytes(8).toString('hex')}`,
+      customerId: resolvedCustomerId,
+      localMode: true,
+    };
+  }
+
+  if (!resolvedCustomerId || !resolvedCustomerId.startsWith('cus_')) {
+    const err = new Error('That license key or checkout session ID was not recognized. Enter the tg_live_... license key or cs_live_... checkout session ID from your activation email.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const stripe = getStripeClient();
+  const portalSession = await stripe.billingPortal.sessions.create({
+    customer: resolvedCustomerId,
+    return_url: effectiveReturnUrl,
+  });
+
+  return {
+    url: portalSession.url,
+    id: portalSession.id,
+    customerId: resolvedCustomerId,
+    localMode: false,
+  };
 }
 
 function provisionApiKey(customerId, opts = {}) {
@@ -3200,7 +4749,7 @@ function provisionApiKey(customerId, opts = {}) {
         const [key, metadata] = fulfilled;
         return {
           key: metadata.active ? key : null,
-          customerId,
+          customerId: metadata.customerId || customerId,
           createdAt: metadata.createdAt,
           installId: metadata.installId || null,
           reused: true,
@@ -3259,13 +4808,19 @@ function provisionApiKey(customerId, opts = {}) {
     }
 
     const creditsToAdd = normalizeInteger(opts.credits);
+    const normalizedCustomerEmail = normalizeEmail(opts.customerEmail);
     if (activeCustomerKey) {
       const key = activeCustomerKey[0];
       const meta = activeCustomerKey[1];
       if (opts.installId && !meta.installId) meta.installId = opts.installId;
+      if (normalizedCustomerEmail && !meta.customerEmail) meta.customerEmail = normalizedCustomerEmail;
+      if (opts.plan) meta.plan = normalizeText(opts.plan);
+      if (opts.tier) meta.tier = normalizeText(opts.tier);
       if (opts.entitlementKind === 'subscription') {
         meta.remainingCredits = null;
         meta.entitlementKind = 'subscription';
+        if (String(meta.plan || '').toLowerCase() === 'free') meta.plan = normalizeText(opts.plan) || 'pro';
+        if (String(meta.tier || '').toLowerCase() === 'free') meta.tier = normalizeText(opts.tier) || 'Pro';
         if (subscriptionId) meta.subscriptionId = subscriptionId;
       } else if (creditsToAdd !== null && meta.remainingCredits !== null) {
         meta.remainingCredits = (meta.remainingCredits || 0) + creditsToAdd;
@@ -3279,15 +4834,22 @@ function provisionApiKey(customerId, opts = {}) {
       return { key, customerId, createdAt: meta.createdAt, installId: meta.installId || null, reused: true, remainingCredits: meta.remainingCredits };
     }
 
-    const key = `tg_${crypto.randomBytes(16).toString('hex')}`;
+    // Marker keys (tg_s_) are Pro only with a signed token, so mint them for new subscriptions once signing is configured.
+    const refreshOff = String(process.env.THUMBGATE_LICENSE_REFRESH || '').trim().toLowerCase() === 'off';
+    const prefix = opts.entitlementKind === 'subscription' && !refreshOff && isSigningConfigured() ? 'tg_s_' : 'tg_';
+    const key = `${prefix}${crypto.randomBytes(16).toString('hex')}`;
     const createdAt = new Date().toISOString();
     store.keys[key] = {
       customerId,
+      customerEmail: normalizedCustomerEmail || null,
       active: true,
       usageCount: 0,
       createdAt,
       installId: opts.installId || null,
       source: opts.source || 'provision',
+      plan: normalizeText(opts.plan) || null,
+      tier: normalizeText(opts.tier) || null,
+      firstBlockAt: normalizeText(opts.firstBlockAt) || null,
       subscriptionId: subscriptionId || null,
       entitlementKind: opts.entitlementKind || null,
       remainingCredits: creditsToAdd, // null means unlimited (standard subscription)
@@ -3307,25 +4869,92 @@ function rotateApiKey(oldKey) {
 
     meta.active = false;
     meta.disabledAt = new Date().toISOString();
-    const fulfilledOrderIds = Array.isArray(meta.fulfilledOrderIds) ? [...meta.fulfilledOrderIds] : [];
-    meta.fulfilledOrderIds = [];
-    const newKey = `tg_${crypto.randomBytes(16).toString('hex')}`;
+    // The orders stay with the replaced key: the page after payment never hands out its replacement.
+    const newKey = `${String(oldKey).startsWith('tg_s_') ? 'tg_s_' : 'tg_'}${crypto.randomBytes(16).toString('hex')}`;
     store.keys[newKey] = {
       customerId: meta.customerId,
+      customerEmail: meta.customerEmail || null,
       active: true,
       usageCount: 0,
       createdAt: new Date().toISOString(),
       installId: meta.installId,
       source: 'rotation',
       replacedKey: oldKey,
+      plan: meta.plan || null,
+      tier: meta.tier || null,
+      firstBlockAt: meta.firstBlockAt || null,
       subscriptionId: meta.subscriptionId || null,
       entitlementKind: meta.entitlementKind || null,
       remainingCredits: meta.remainingCredits,
-      fulfilledOrderIds,
+      fulfilledOrderIds: [],
     };
     saveKeyStore(store);
     return { rotated: true, key: newKey, oldKey };
   });
+}
+
+// The one key a signed-in account opens; no key means none. Replacing a key starts a new record, which ends its links.
+function linkKeyAccount(key, accountHash) {
+  return withKeyStoreLock(() => {
+    const store = loadKeyStore();
+    const target = key && store.keys[key];
+    if (key && !target) return false;
+    const linked = Object.values(store.keys).filter((meta) => meta?.linkedAccounts?.[accountHash]);
+    for (const meta of linked) delete meta.linkedAccounts[accountHash];
+    if (target) target.linkedAccounts = { ...target.linkedAccounts, [accountHash]: new Date().toISOString() };
+    if (target || linked.length) saveKeyStore(store); // never write back a store that could not be read
+    return Boolean(target);
+  });
+}
+
+async function resolvePaidEntitlementForEmail(email) {
+  const normalizedEmail = normalizeEmail(email);
+  if (!normalizedEmail) return { entitled: false, apiKey: null, customerId: null };
+  const store = loadKeyStore();
+  const customerIds = new Set([normalizedEmail]);
+  const orderIds = new Set();
+  for (const ledgerPath of [CONFIG.TRIAL_EMAIL_LEDGER_PATH, CONFIG.ORDER_EMAIL_LEDGER_PATH]) {
+    for (const row of loadJsonlRecords(ledgerPath)) {
+      if (row && normalizeEmail(row.customerEmail) === normalizedEmail) {
+        if (row.customerId) customerIds.add(String(row.customerId).trim());
+        if (row.sessionId) orderIds.add(String(row.sessionId).trim());
+      }
+    }
+  }
+  for (const sess of Object.values(store.sessions || {})) {
+    if (normalizeEmail(sess && (sess.customer_details?.email || sess.customer_email)) === normalizedEmail) {
+      if (sess.customer) customerIds.add(String(sess.customer).trim());
+      if (sess.id) orderIds.add(String(sess.id).trim());
+    }
+  }
+  for (const [key, meta] of Object.entries(store.keys || {})) {
+    if (!meta || !meta.active || (meta.remainingCredits != null && meta.remainingCredits <= 0)) continue;
+    const match = normalizeEmail(meta.customerEmail) === normalizedEmail
+      || (meta.customerId && customerIds.has(String(meta.customerId).trim()))
+      || (Array.isArray(meta.fulfilledOrderIds) && meta.fulfilledOrderIds.some((id) => orderIds.has(String(id).trim())));
+    if (match) return { entitled: true, apiKey: key, customerId: meta.customerId };
+  }
+  try {
+    const stripe = getStripeClient();
+    if (stripe) {
+      const listed = await withTimeout(stripe.customers.list({ email: normalizedEmail, limit: 5 }), 3000);
+      for (const customer of listed?.data || []) {
+        if (!customer?.id) continue;
+        const subs = await withTimeout(stripe.subscriptions.list({ customer: customer.id, status: 'all', limit: 10 }), 3000);
+        const activeSub = (subs?.data || []).find((s) => s && (s.status === 'active' || s.status === 'trialing'));
+        if (activeSub) {
+          const p = provisionApiKey(customer.id, {
+            customerEmail: normalizedEmail,
+            entitlementKind: 'subscription',
+            subscriptionId: activeSub.id,
+            source: 'google_sso_stripe_entitlement',
+          });
+          if (p?.key) return { entitled: true, apiKey: p.key, customerId: customer.id };
+        }
+      }
+    }
+  } catch {}
+  return { entitled: false, apiKey: null, customerId: null };
 }
 
 function validateApiKey(key) {
@@ -3341,13 +4970,68 @@ function validateApiKey(key) {
   return {
     valid: true,
     customerId: meta.customerId,
+    customerEmail: meta.customerEmail || null,
     usageCount: meta.usageCount || 0,
     installId: meta.installId || null,
+    plan: meta.plan || null,
+    tier: meta.tier || null,
+    firstBlockAt: meta.firstBlockAt || null,
     createdAt: meta.createdAt,
     metadata: meta,
   };
 }
 
+function pickEarlierIso(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isFinite(ta)) return b;
+  if (!Number.isFinite(tb)) return a;
+  return ta <= tb ? a : b;
+}
+
+function recordAccountFirstBlock(selector = {}, options = {}) {
+  const stamp = normalizeText(options.firstBlockAt) || new Date().toISOString();
+  const targetEmail = normalizeEmail(selector.email);
+  const targetCustomerId = normalizeText(selector.customerId);
+  const targetInstallId = selector.allowInstallIdOnly === true ? normalizeText(selector.installId) : null;
+  const targetKey = normalizeText(selector.apiKey);
+  return withKeyStoreLock(() => {
+    const store = loadKeyStore();
+    let updatedCount = 0;
+    let resolvedFirstBlockAt = stamp;
+    const customerIds = [];
+    const customerEmails = [];
+    for (const [key, meta] of Object.entries(store.keys || {})) {
+      if (!meta) continue;
+      const planLower = String(meta.plan || '').toLowerCase();
+      const tierLower = String(meta.tier || '').toLowerCase();
+      const matches = (targetKey && key === targetKey)
+        || (targetCustomerId && meta.customerId === targetCustomerId)
+        || (targetEmail && normalizeEmail(meta.customerEmail) === targetEmail)
+        || (targetInstallId && meta.installId === targetInstallId)
+        || (selector.allActivePaid === true && meta.active && planLower !== 'free' && tierLower !== 'free');
+      if (!matches) continue;
+      const createdMs = meta.createdAt ? Date.parse(meta.createdAt) : NaN;
+      const stampMs = Date.parse(stamp);
+      const boundedStamp = (Number.isFinite(createdMs) && Number.isFinite(stampMs) && stampMs < createdMs)
+        ? meta.createdAt
+        : stamp;
+      const nextAt = pickEarlierIso(meta.firstBlockAt, boundedStamp);
+      if (meta.firstBlockAt !== nextAt || (options.installId && !meta.installId)) {
+        meta.firstBlockAt = nextAt;
+        if (options.installId && !meta.installId) meta.installId = normalizeText(options.installId);
+        updatedCount += 1;
+      }
+      resolvedFirstBlockAt = pickEarlierIso(resolvedFirstBlockAt, meta.firstBlockAt);
+      if (meta.customerId) customerIds.push(meta.customerId);
+      if (meta.customerEmail) customerEmails.push(normalizeEmail(meta.customerEmail));
+    }
+    if (updatedCount > 0) saveKeyStore(store);
+    return { updatedCount, firstBlockAt: resolvedFirstBlockAt, customerIds, customerEmails };
+  });
+}
 function recordUsage(key) {
   return withKeyStoreLock(() => {
     const store = loadKeyStore();
@@ -3419,6 +5103,52 @@ function verifyWebhookSignature(rawBody, signature) {
   return parts.v1.some((candidate) => safeCompareHex(expected, candidate));
 }
 
+// Checkout IDs can unlock receipts. Use separate, stable one-way identifiers for
+// the session and event. PostHog drops events with non-UUID event IDs.
+async function reportPosthogPayment(session, customerEmail, source, live) {
+  try {
+    const key = resolvePosthogKey();
+    if (!key || !CONFIG.STRIPE_WEBHOOK_SECRET || live !== true || session.livemode !== true
+      || session.payment_status !== 'paid' || !Number.isSafeInteger(session.amount_total) || session.amount_total <= 0
+      || !/^cs_[a-zA-Z0-9_]+$/.test(session.id) || !/^[a-z]{3}$/.test(session.currency)
+      || classifyRevenueRecord({ ...session, customerEmail }) !== 'external') return;
+
+    // RFC 4122 URL namespace, version 5.
+    const digest = crypto.createHash('sha1').update(Buffer.from('6ba7b8119dad11d180b400c04fd430c8', 'hex'))
+      .update('https://thumbgate.ai/stripe_paid/' + session.id).digest();
+    digest[6] = (digest[6] & 15) | 80;
+    digest[8] = (digest[8] & 63) | 128;
+    const hex = digest.subarray(0, 16).toString('hex');
+    const uuid = [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+    const label = session.metadata?.planId || session.metadata?.plan || session.metadata?.packId;
+    const plan = label === 'annual' || (label === 'pro' && session.metadata?.billingCycle === 'annual') ? 'pro_annual' : label;
+    const properties = {
+      distinct_id: crypto.createHash('sha256').update('thumbgate:checkout:' + session.id).digest('hex'),
+      plan: ['pro', 'team', 'pro_annual', 'diagnostic', 'sprint'].includes(plan) ? plan : 'other',
+      amount: session.amount_total, // Stripe minor units
+      currency: session.currency,
+      source: ['website', 'pricing', 'homepage', 'install', 'cli', 'github', 'google', 'chatgpt', 'direct'].includes(source) ? source : 'other',
+      is_test: false,
+      $process_person_profile: false, $geoip_disable: true,
+    };
+    const sendPosthog = (event, id) => Promise.resolve().then(() => fetch('https://us.i.posthog.com/capture/', {
+      method: 'POST', redirect: 'error', signal: AbortSignal.timeout(2500),
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ api_key: key, event, uuid: id, properties }),
+    }));
+    // Funnel completion step under its own name, same verified-payment gate and same redacted
+    // properties. A separate UUIDv5 keeps it distinct from the stripe_paid event.
+    const doneDigest = crypto.createHash('sha1').update(Buffer.from('6ba7b8119dad11d180b400c04fd430c8', 'hex'))
+      .update('https://thumbgate.ai/checkout_completed/' + session.id).digest();
+    doneDigest[6] = (doneDigest[6] & 15) | 80;
+    doneDigest[8] = (doneDigest[8] & 63) | 128;
+    const doneHex = doneDigest.subarray(0, 16).toString('hex');
+    const doneUuid = [doneHex.slice(0, 8), doneHex.slice(8, 12), doneHex.slice(12, 16), doneHex.slice(16, 20), doneHex.slice(20)].join('-');
+    // Sent together: a stalled stripe_paid request must not hold back the completion step.
+    await Promise.allSettled([sendPosthog('stripe_paid', uuid), sendPosthog('checkout_completed', doneUuid)]);
+  } catch { /* Best effort only. Never fail fulfillment or log the payload. */ }
+}
+
 async function handleWebhook(rawBody, signature) {
   if (LOCAL_MODE()) return { handled: false, reason: 'local_mode' };
   if (!CONFIG.STRIPE_WEBHOOK_SECRET && !allowUnsignedStripeWebhooks()) {
@@ -3459,12 +5189,14 @@ async function handleWebhook(rawBody, signature) {
         };
       }
       const customerEmail = session.customer_details?.email || session.customer_email || '';
-      const customerId = resolveStripeCustomerLedgerId(session, customerEmail);
+      let customerId = resolveStripeCustomerLedgerId(session, customerEmail);
       const installId = session.metadata?.installId;
       const traceId = session.metadata?.traceId || null;
       const packId = session.metadata?.packId || null;
       const customerName = session.customer_details?.name || null;
-      const trialEndAt = computeTrialEndAt(session);
+      const trialEndAt = await resolveWebhookTrialEndAt(session);
+      // OpenAI Ads measurement: no-op without its env vars, live mode only, never blocks the webhook.
+      void reportCompletedCheckout(session);
 
       const attribution = extractAttribution(session.metadata);
       if (!attribution.source) {
@@ -3495,6 +5227,7 @@ async function handleWebhook(rawBody, signature) {
       const result = provisioningGrant.allowed
         ? provisionApiKey(customerId, {
           installId,
+          customerEmail,
           credits: provisioningGrant.credits,
           orderId: session.id,
           subscriptionId: session.subscription,
@@ -3504,6 +5237,7 @@ async function handleWebhook(rawBody, signature) {
           source: 'stripe_webhook_checkout_completed'
         })
         : null;
+      customerId = result?.customerId || customerId;
       const trialEmail = !result || !result.key
         ? {
           status: 'skipped',
@@ -3519,6 +5253,7 @@ async function handleWebhook(rawBody, signature) {
           customerEmail,
           customerName,
           trialEndAt,
+          trialing: isTrialSession(session),
           apiKey: result.key,
           planId: session.metadata?.planId || packId || null,
           appOrigin: process.env.THUMBGATE_PUBLIC_APP_ORIGIN,
@@ -3580,6 +5315,8 @@ async function handleWebhook(rawBody, signature) {
           sessionId: session.id,
           mode: session.mode || null,
           paymentStatus: session.payment_status || null,
+          subscriptionId: typeof session.subscription === 'string' ? session.subscription : (session.subscription && session.subscription.id) || null,
+          seatCount: Number(session.metadata?.seatCount) > 0 ? Number(session.metadata.seatCount) : null,
           packId,
           offerKind: diagnosticOrder
             ? 'workflow_hardening_diagnostic'
@@ -3639,9 +5376,10 @@ async function handleWebhook(rawBody, signature) {
         },
       };
       if (isNewRevenueRecord) {
+        void reportPosthogPayment(session, customerEmail, attribution.source, event.livemode);
         if (diagnosticOrder) {
           void plausibleEvent('Workflow Diagnostic Purchase Completed', purchaseEventOptions);
-        } else {
+        } else if (session.amount_total !== 0) {
           void recordCheckoutFunnelEvent('purchase', purchaseEventOptions);
         }
       }
@@ -3807,6 +5545,50 @@ async function readPayPalJsonResponse(response) {
   }
 }
 
+function parseAndValidatePayPalWebhookEvent(rawBody) {
+  const body = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody || '');
+  if (body.length === 0) return { ok: false, reason: 'missing_paypal_webhook_body' };
+  if (body.length > PAYPAL_WEBHOOK_MAX_BYTES) return { ok: false, reason: 'paypal_webhook_body_too_large' };
+
+  let event;
+  try {
+    event = JSON.parse(body.toString('utf8'));
+  } catch {
+    return { ok: false, reason: 'invalid_paypal_webhook_json' };
+  }
+  const eventId = normalizeText(event?.id);
+  const eventType = normalizeText(event?.event_type);
+  const eventCreatedAt = normalizeText(event?.create_time);
+  const eventCreatedMs = new Date(eventCreatedAt || '').getTime();
+  const resourceValid = Boolean(event?.resource && typeof event.resource === 'object' && !Array.isArray(event.resource));
+  if (!eventId || eventId.length > 128 || !Number.isFinite(eventCreatedMs) || !resourceValid || !PAYPAL_REVENUE_WEBHOOK_EVENT_TYPES.has(eventType)) {
+    return { ok: false, reason: 'invalid_or_unsupported_paypal_webhook_event' };
+  }
+  return { ok: true, event, eventId, eventType, eventCreatedAt };
+}
+
+function validatePayPalTransmission(headers, now) {
+  const transmission = normalizePayPalTransmissionHeaders(headers);
+  if (Object.values(transmission).some((value) => !value)) {
+    return { ok: false, reason: 'missing_paypal_transmission_headers' };
+  }
+  let certUrl;
+  try {
+    certUrl = new URL(transmission.certUrl);
+  } catch {
+    return { ok: false, reason: 'invalid_paypal_cert_url' };
+  }
+  if (certUrl.protocol !== 'https:') return { ok: false, reason: 'invalid_paypal_cert_url' };
+  const nowMs = new Date(now).getTime();
+  const transmissionMs = new Date(transmission.transmissionTime).getTime();
+  if (!Number.isFinite(nowMs) || !Number.isFinite(transmissionMs) ||
+      transmissionMs > nowMs + PAYPAL_WEBHOOK_FUTURE_SKEW_MS ||
+      nowMs - transmissionMs > PAYPAL_WEBHOOK_REPLAY_WINDOW_MS) {
+    return { ok: false, reason: 'stale_or_future_paypal_transmission' };
+  }
+  return { ok: true, transmission };
+}
+
 async function verifyPayPalWebhookSignature({
   rawBody,
   headers,
@@ -3817,51 +5599,22 @@ async function verifyPayPalWebhookSignature({
   const config = resolvePayPalWebhookVerifierConfig(configOverrides);
   if (!config.configured) return { verified: false, reason: config.reason };
   if (typeof fetchImpl !== 'function') return { verified: false, reason: 'paypal_verification_fetch_unavailable' };
-  const body = Buffer.isBuffer(rawBody) ? rawBody : Buffer.from(rawBody || '');
-  if (body.length === 0) return { verified: false, reason: 'missing_paypal_webhook_body' };
-  if (body.length > PAYPAL_WEBHOOK_MAX_BYTES) return { verified: false, reason: 'paypal_webhook_body_too_large' };
 
-  let event;
-  try {
-    event = JSON.parse(body.toString('utf8'));
-  } catch {
-    return { verified: false, reason: 'invalid_paypal_webhook_json' };
-  }
-  const eventId = normalizeText(event && event.id);
-  const eventType = normalizeText(event && event.event_type);
-  const eventCreatedAt = normalizeText(event && event.create_time);
-  const eventCreatedMs = new Date(eventCreatedAt || '').getTime();
-  if (!eventId || eventId.length > 128 || !Number.isFinite(eventCreatedMs) ||
-      !event.resource || typeof event.resource !== 'object' || Array.isArray(event.resource) ||
-      !PAYPAL_REVENUE_WEBHOOK_EVENT_TYPES.has(eventType)) {
-    return { verified: false, reason: 'invalid_or_unsupported_paypal_webhook_event' };
-  }
+  const parsedEvent = parseAndValidatePayPalWebhookEvent(rawBody);
+  if (!parsedEvent.ok) return { verified: false, reason: parsedEvent.reason };
+  const { event, eventId, eventType, eventCreatedAt } = parsedEvent;
 
-  const transmission = normalizePayPalTransmissionHeaders(headers);
-  if (Object.values(transmission).some((value) => !value)) {
-    return { verified: false, reason: 'missing_paypal_transmission_headers' };
-  }
-  let certUrl;
-  try {
-    certUrl = new URL(transmission.certUrl);
-  } catch {
-    return { verified: false, reason: 'invalid_paypal_cert_url' };
-  }
-  if (certUrl.protocol !== 'https:') return { verified: false, reason: 'invalid_paypal_cert_url' };
-  const nowMs = new Date(now).getTime();
-  const transmissionMs = new Date(transmission.transmissionTime).getTime();
-  if (!Number.isFinite(nowMs) || !Number.isFinite(transmissionMs) ||
-      transmissionMs > nowMs + PAYPAL_WEBHOOK_FUTURE_SKEW_MS ||
-      nowMs - transmissionMs > PAYPAL_WEBHOOK_REPLAY_WINDOW_MS) {
-    return { verified: false, reason: 'stale_or_future_paypal_transmission' };
-  }
+  const parsedTransmission = validatePayPalTransmission(headers, now);
+  if (!parsedTransmission.ok) return { verified: false, reason: parsedTransmission.reason };
+  const { transmission } = parsedTransmission;
 
+  const basicCredentials = Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64');
   let tokenResponse;
   try {
     tokenResponse = await withTimeout(fetchImpl(new URL('/v1/oauth2/token', config.apiBaseUrl), {
       method: 'POST',
       headers: {
-        Authorization: `Basic ${Buffer.from(`${config.clientId}:${config.clientSecret}`).toString('base64')}`,
+        Authorization: `Basic ${basicCredentials}`,
         Accept: 'application/json',
         'Content-Type': 'application/x-www-form-urlencoded',
       },
@@ -3871,7 +5624,7 @@ async function verifyPayPalWebhookSignature({
     return { verified: false, reason: 'paypal_oauth_request_failed' };
   }
   const tokenPayload = await readPayPalJsonResponse(tokenResponse);
-  if (!tokenResponse.ok || !normalizeText(tokenPayload && tokenPayload.access_token)) {
+  if (!tokenResponse.ok || !normalizeText(tokenPayload?.access_token)) {
     return { verified: false, reason: 'paypal_oauth_rejected' };
   }
 
@@ -3898,13 +5651,11 @@ async function verifyPayPalWebhookSignature({
     return { verified: false, reason: 'paypal_signature_verification_request_failed' };
   }
   const verificationPayload = await readPayPalJsonResponse(verificationResponse);
-  const verificationStatus = (normalizeText(verificationPayload && verificationPayload.verification_status) || '').toUpperCase();
+  const verificationStatus = (normalizeText(verificationPayload?.verification_status) || '').toUpperCase();
   if (!verificationResponse.ok || verificationStatus !== 'SUCCESS') {
     return { verified: false, reason: 'invalid_paypal_webhook_signature' };
   }
-  const paypalDebugId = normalizeText(verificationResponse.headers && verificationResponse.headers.get
-    ? verificationResponse.headers.get('paypal-debug-id')
-    : null);
+  const paypalDebugId = normalizeText(verificationResponse.headers?.get?.('paypal-debug-id') || null);
   return {
     verified: true,
     reason: null,
@@ -3916,6 +5667,7 @@ async function verifyPayPalWebhookSignature({
     verificationStatus,
     paypalDebugId: paypalDebugId || null,
     webhookId: config.webhookId,
+    apiBaseUrl: config.apiBaseUrl,
   };
 }
 
@@ -4051,7 +5803,7 @@ function recordGithubMarketplaceWebhookDelivery({
   } catch {
     return { verified: false, recorded: false, reason: 'invalid_github_webhook_json' };
   }
-  if (!event || !event.action || !event.marketplace_purchase) {
+  if (!event?.action || !event?.marketplace_purchase) {
     return { verified: false, recorded: false, reason: 'invalid_github_marketplace_payload' };
   }
 
@@ -4094,18 +5846,19 @@ function recordGithubMarketplaceWebhookDelivery({
   };
 }
 
-function buildGithubMarketplaceRevenueMetadata(marketplacePurchase = {}, marketplaceOrderId, planPricing = {}, provenance = {}) {
-  const plan = marketplacePurchase && typeof marketplacePurchase.plan === 'object'
-    ? marketplacePurchase.plan
+function buildGithubMarketplaceRevenueMetadata(marketplacePurchase, marketplaceOrderId, planPricing = {}, provenance = {}) {
+  const purchase = marketplacePurchase || {};
+  const plan = purchase && typeof purchase.plan === 'object'
+    ? purchase.plan
     : {};
   return {
-    accountId: normalizeText(marketplacePurchase.account && marketplacePurchase.account.id),
-    accountType: normalizeText(marketplacePurchase.account && marketplacePurchase.account.type),
+    accountId: normalizeText(purchase.account?.id),
+    accountType: normalizeText(purchase.account?.type),
     planId: normalizeText(plan.id),
     planName: normalizeText(plan.name),
     marketplaceOrderId: normalizeText(marketplaceOrderId),
-    billingCycle: normalizeText(marketplacePurchase.billing_cycle ?? marketplacePurchase.billingCycle),
-    unitCount: normalizeInteger(marketplacePurchase.unit_count ?? marketplacePurchase.unitCount),
+    billingCycle: normalizeText(purchase.billing_cycle ?? purchase.billingCycle),
+    unitCount: normalizeInteger(purchase.unit_count ?? purchase.unitCount),
     priceModel: normalizeText(plan.price_model ?? plan.priceModel),
     monthlyPriceInCents: normalizeInteger(plan.monthly_price_in_cents ?? plan.monthlyPriceInCents),
     yearlyPriceInCents: normalizeInteger(plan.yearly_price_in_cents ?? plan.yearlyPriceInCents),
@@ -4124,10 +5877,16 @@ function handleGithubWebhook(event, provenance = {}) {
   const customerId = `github_${String(mp.account.type).toLowerCase()}_${mp.account.id}`;
   const marketplaceOrderId = normalizeText(mp.id) || `github_marketplace_${String(mp.account.id)}_${String(mp.plan?.id || 'unknown')}`;
   const planPricing = resolveGithubPlanPricing(mp.plan?.id, mp);
+  const isFreeGithubPlan = String(mp.plan?.price_model || '').toUpperCase() === 'FREE'
+    || (planPricing.amountKnown && planPricing.amountCents === 0)
+    || /\bfree\b/i.test(String(mp.plan?.name || ''));
+  const githubTierOpts = isFreeGithubPlan
+    ? { tier: 'free', plan: 'free' }
+    : { tier: 'pro', plan: 'pro', entitlementKind: 'subscription' };
   const githubMetadata = buildGithubMarketplaceRevenueMetadata(mp, marketplaceOrderId, planPricing, provenance);
   switch (action) {
     case 'purchased': {
-      const result = provisionApiKey(customerId, { source: 'github_marketplace_purchased' });
+      const result = provisionApiKey(customerId, { source: 'github_marketplace_purchased', ...githubTierOpts });
       const funnelRecord = {
         stage: 'paid',
         event: 'github_marketplace_purchased',
@@ -4213,19 +5972,113 @@ function handleGithubWebhook(event, provenance = {}) {
           metadata: githubMetadata,
         });
       }
-      return { handled: true, action: 'plan_changed', result: provisionApiKey(customerId, { source: 'github_marketplace_changed' }) };
+      return { handled: true, action: 'plan_changed', result: provisionApiKey(customerId, { source: 'github_marketplace_changed', ...githubTierOpts }) };
     }
     default: return { handled: false, reason: `unhandled_action:${action}` };
   }
 }
 
+// The price ids this deployment will use, checked against Stripe. Reads only; never throws.
+function configuredCheckoutPrices() {
+  return [
+    { name: 'pro_monthly', id: CONFIG.STRIPE_PRICE_ID_PRO_MONTHLY || CONFIG.STRIPE_PRICE_ID },
+    { name: 'pro_annual', id: CONFIG.STRIPE_PRICE_ID_PRO_ANNUAL },
+    { name: 'team_monthly', id: CONFIG.STRIPE_PRICE_ID_TEAM_MONTHLY },
+  ];
+}
+
+async function refreshCheckoutPriceStatus() {
+  if (!CONFIG.STRIPE_SECRET_KEY) return null;
+  try {
+    const stripe = getStripeClient();
+    const result = await priceGuard.verifyCheckoutPrices({ stripe, configured: configuredCheckoutPrices() });
+    await refreshSeasonalOfferStatus({ stripe }).catch(() => {});
+    return result;
+  } catch {
+    return null;
+  }
+}
+
+// While a seasonal offer runs, create its coupon ahead of the first buyer and prove the discounted
+// first-year price with a Stripe invoice preview (no checkout session, no customer). /health reports it.
+let seasonalOfferStatus = null;
+
+async function refreshSeasonalOfferStatus({ stripe, nowMs = Date.now(), annualPriceId = CONFIG.STRIPE_PRICE_ID_PRO_ANNUAL } = {}) {
+  const checkedAt = new Date(nowMs).toISOString();
+  const offer = activeOffer(nowMs);
+  if (!offer) {
+    seasonalOfferStatus = { active: false, checkedAt };
+    return seasonalOfferStatus;
+  }
+  const status = { active: true, code: offer.code, endsAt: offer.endsAt, checkedAt, ok: false };
+  const couponId = await ensureOfferCoupon(stripe, offer);
+  status.couponId = couponId;
+  if (couponId) {
+    try {
+      const coupon = await stripe.coupons.retrieve(couponId);
+      status.coupon = {
+        valid: coupon.valid === true,
+        percentOff: coupon.percent_off ?? null,
+        duration: coupon.duration || null,
+        durationInMonths: coupon.duration_in_months ?? null,
+        redeemBy: coupon.redeem_by ? new Date(coupon.redeem_by * 1000).toISOString() : null,
+      };
+      status.ok = status.coupon.valid;
+    } catch (err) {
+      status.error = `coupon_lookup_failed:${(err && err.code) || 'error'}`;
+    }
+  }
+  if (status.ok && annualPriceId && stripe.invoices && typeof stripe.invoices.createPreview === 'function') {
+    try {
+      const preview = await stripe.invoices.createPreview({
+        customer_details: { address: { country: 'US' } },
+        subscription_details: { items: [{ price: annualPriceId, quantity: 1 }] },
+        discounts: [{ coupon: couponId }],
+      });
+      status.annualPreview = {
+        priceId: annualPriceId,
+        subtotal: preview.subtotal ?? null,
+        totalExcludingTax: preview.total_excluding_tax ?? null,
+        currency: preview.currency || null,
+      };
+    } catch (err) {
+      status.annualPreview = { priceId: annualPriceId, error: (err && (err.code || err.type)) || 'error', message: String((err && err.message) || '').slice(0, 160) };
+      // A ready coupon without a working discounted-price preview is not a verified offer.
+      status.ok = false;
+    }
+  }
+  seasonalOfferStatus = status;
+  return status;
+}
+
+function getSeasonalOfferStatus() {
+  return seasonalOfferStatus;
+}
+
 module.exports = {
-  CONFIG, createCheckoutSession, getCheckoutSessionStatus, provisionApiKey, rotateApiKey, validateApiKey, recordUsage, disableCustomerKeys, handleWebhook, verifyWebhookSignature, verifyGithubWebhookSignature, verifyPayPalWebhookSignature, recordGithubMarketplaceWebhookDelivery, recordPayPalWebhookDelivery, handleGithubWebhook, loadKeyStore, appendFunnelEvent, appendRevenueEvent, loadFunnelLedger, loadRevenueLedger, loadGithubMarketplaceWebhookLedger, loadPayPalWebhookLedger, loadNewsletterSubscribers, loadResolvedRevenueEvents, getFunnelAnalytics, getBusinessAnalytics, getBillingSummary, getBillingSummaryLive, getBillingSummariesLive, listStripeReconciledRevenueEvents, repairGithubMarketplaceRevenueLedger,
-  _buildCheckoutSessionPayload: buildCheckoutSessionPayload,
+  configuredCheckoutPrices, refreshCheckoutPriceStatus, refreshSeasonalOfferStatus, getSeasonalOfferStatus,
+  getStripeClient, classifyRevenueRecord, summarizeExternalRevenue, countStripeVerifiedPaidOrders, countStripeVerifiedPaidOrdersLive, resetPublicPaidOrdersCache, listStripeCompletedCheckoutOrders, buildBillingSourceDiagnostics, keyStoreHasPaidKeys, funnelHasPaidEvents,
+  withStripeReadSlot, getBillingAnalyticsReadPaths,
+  _mergeRevenueEvents: mergeRevenueEvents,
+  _buildStripeReconciledRevenueEvent: buildStripeReconciledRevenueEvent,
+  CONFIG, createCheckoutSession, isAutomatedCheckoutRequest, isSyntheticOrOwnerCheckoutEmail, createBillingPortalSession, getCheckoutSessionStatus, provisionApiKey, loadKeyStoreChecked, getRefreshDecision, resolvePaidEntitlementForEmail, linkKeyAccount, rotateApiKey, validateApiKey, recordUsage, recordAccountFirstBlock, disableCustomerKeys, handleWebhook, verifyWebhookSignature, verifyGithubWebhookSignature, verifyPayPalWebhookSignature, recordGithubMarketplaceWebhookDelivery, recordPayPalWebhookDelivery, handleGithubWebhook, loadKeyStore, appendFunnelEvent, appendRevenueEvent, loadFunnelLedger, loadRevenueLedger, loadGithubMarketplaceWebhookLedger, loadPayPalWebhookLedger, loadNewsletterSubscribers, loadResolvedRevenueEvents, getFunnelAnalytics, getBusinessAnalytics, getBillingSummary, getBillingSummaryLive, getBillingSummariesLive, listStripeReconciledRevenueEvents, listStripeCheckoutSessionDepth, classifyCheckoutSessionDepth, summarizeCheckoutSessionDepth, verifyPaidCheckoutSession, repairGithubMarketplaceRevenueLedger,
+  _buildCheckoutSessionPayload: buildCheckoutSessionPayload, _buildSubscriptionPriceData: buildSubscriptionPriceData, _assertPositiveCheckoutAmount: assertPositiveCheckoutAmount,
+  _SEASONAL_OFFERS: SEASONAL_OFFERS,
+  _activeOffer: activeOffer,
+  _ensureOfferCoupon: ensureOfferCoupon,
+  _resetSeasonalOfferForTests: resetSeasonalOfferForTests,
+  _resolveActiveStripePriceId: resolveActiveStripePriceId,
+  _ensureTeamSeatPrice: ensureTeamSeatPrice,
+  _resetTeamSeatPriceCache: () => { cachedTeamSeatPriceId = null; cachedTeamSeatPriceAt = 0; teamSeatPriceInFlight = null; },
+  warmTeamSeatPrice,
+  _setStripeClient: setStripeClientForTests,
+  _filterQualifiedCheckoutFunnelEvents: filterQualifiedCheckoutFunnelEvents,
+  _createSessionDroppingRejectedOptionals: createSessionDroppingRejectedOptionals,
   _buildTrialActivationEmail: buildTrialActivationEmail,
   _sendTrialActivationEmail: sendTrialActivationEmail,
   _isDiagnosticCheckoutSession: isDiagnosticCheckoutSession,
   _resolveCheckoutProvisioningGrant: resolveCheckoutProvisioningGrant,
+  _resolveStripeCustomerLedgerId: resolveStripeCustomerLedgerId,
   _sendDiagnosticOrderEmails: sendDiagnosticOrderEmails,
   _resolveSubscriptionCheckoutSelection: resolveSubscriptionCheckoutSelection,
   _verifyActiveProductForPlan: verifyActiveProductForPlan,

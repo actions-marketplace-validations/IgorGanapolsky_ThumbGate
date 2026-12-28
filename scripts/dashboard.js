@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 'use strict';
 
+const { tenantDataScope } = require('./feedback-scope');
+
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const { aggregateFailureDiagnostics } = require('./failure-diagnostics');
 const { AUDIT_LOG_FILENAME } = require('./audit-trail');
+const { buildAgentRegister } = require('./agent-action-inventory');
 const { getBillingSummary, loadFunnelLedger, loadResolvedRevenueEvents } = require('./billing');
 const {
   createUnavailableReport,
@@ -98,16 +102,6 @@ function buildUnavailableOrgDashboard(windowHours) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Data readers
-// ---------------------------------------------------------------------------
-
-// Prod feedback/memory logs can grow past V8's max string size (~512MB–1GB).
-// Full-file readFileSync/stringify then throws:
-//   "Cannot create a string longer than 0x1fffffe8 characters"
-// Cap dashboard JSONL ingestion to a recent tail so /v1/dashboard stays live.
-// A 32 MiB default is still too large: generateDashboard reads several logs
-// and aggregation/analyze used to full-scan the same files again.
 const DEFAULT_JSONL_MAX_BYTES = DEFAULT_JSONL_TAIL_BYTES;
 const DEFAULT_JSONL_MAX_ENTRIES = DEFAULT_JSONL_TAIL_ENTRIES;
 
@@ -121,7 +115,6 @@ function readJSONL(filePath, options = {}) {
   try {
     text = readTextTail(filePath, maxBytes).text;
   } catch (err) {
-    // Never let a single bloated/unreadable log take down the whole dashboard.
     return [];
   }
   if (!text?.trim()) return [];
@@ -134,7 +127,7 @@ function readJSONL(filePath, options = {}) {
     try {
       const parsed = JSON.parse(line);
       if (parsed) entries.push(parsed);
-    } catch { /* skip bad line */ }
+    } catch {  }
   }
   return entries;
 }
@@ -186,8 +179,6 @@ function resolveGitDir(projectRoot) {
   if (!fs.existsSync(gitPath)) return null;
   const stat = fs.statSync(gitPath);
   if (stat.isDirectory()) return gitPath;
-  // Worktree / submodule: .git is a file like "gitdir: /path/to/real/gitdir".
-  // Parse with startsWith+slice — no regex, so no ReDoS surface (S5852).
   if (stat.isFile()) {
     const contents = fs.readFileSync(gitPath, 'utf8').trim();
     const prefix = 'gitdir:';
@@ -207,20 +198,13 @@ function readGitHead(projectRoot) {
   const gitDir = resolveGitDir(projectRoot);
   if (!gitDir) return null;
   try {
-    // Read .git/HEAD directly instead of spawning `git rev-parse HEAD`.
-    // Avoids S4036 (PATH-resolved binary) and is faster: no subprocess.
     const head = fs.readFileSync(path.join(gitDir, 'HEAD'), 'utf8').trim();
     if (!head) return null;
-    // Detached HEAD: the file contains the raw SHA.
     if (/^[0-9a-f]{40}$/i.test(head)) return head;
-    // Symbolic ref: "ref: refs/heads/<branch>" — resolve the ref file.
-    // Parse with startsWith+slice — no regex, so no ReDoS surface (S5852).
     const refPrefix = 'ref:';
     if (!head.startsWith(refPrefix)) return null;
     const refName = head.slice(refPrefix.length).trim();
     if (!refName) return null;
-    // For worktrees, the commondir points to the main .git. Refs may live
-    // there rather than in the per-worktree gitdir.
     const commonDirFile = path.join(gitDir, 'commondir');
     let commonDir = gitDir;
     if (fs.existsSync(commonDirFile)) {
@@ -234,7 +218,6 @@ function readGitHead(projectRoot) {
         if (/^[0-9a-f]{40}$/i.test(sha)) return sha;
       }
     }
-    // Packed refs fallback.
     const packed = path.join(commonDir, 'packed-refs');
     if (!fs.existsSync(packed)) return null;
     const lines = fs.readFileSync(packed, 'utf8').split(/\r?\n/);
@@ -258,10 +241,29 @@ function findLatestTimestamp(entries) {
   }, null);
 }
 
+function normalizeDashboardFeedback(entries) {
+  return entries.map((entry) => {
+    const signal = String(entry.signal || entry.feedback || '').toLowerCase();
+    return { ...entry, signal: ['up', 'positive', 'thumbs_up'].includes(signal) ? 'positive' : ['down', 'negative', 'thumbs_down'].includes(signal) ? 'negative' : entry.signal };
+  });
+}
+
+function selectDashboardFeedback(entries, humanOnly) {
+  // A person's thumbs only: rows guessed from prompt history (auto-capture-fallback) are stored as human but were
+  // never typed as a thumb, so they stay out of the approval rate.
+  const { isCountedHumanFeedback, isCountedPersonFeedback } = require('./human-feedback');
+  return humanOnly
+    ? entries.filter((entry) => ['positive', 'negative'].includes(entry.signal) && (isCountedPersonFeedback(entry, { includeLegacyHostedMcp: true }) || (entry.reviewOrigin === 'human' && isCountedHumanFeedback(entry))))
+    : entries;
+}
+
 function buildReviewSnapshot(feedbackDir, options = {}) {
-  const feedbackEntries = Array.isArray(options.feedbackEntries)
-    ? options.feedbackEntries
-    : readJSONL(path.join(feedbackDir, 'feedback-log.jsonl'));
+  const feedbackEntries = selectDashboardFeedback(
+    Array.isArray(options.feedbackEntries)
+      ? (options.humanOnly && shouldAggregateFeedback() ? normalizeDashboardFeedback(options.feedbackEntries) : options.feedbackEntries)
+      : (options.humanOnly ? collectAllFeedbackEntries(feedbackDir) : readJSONL(path.join(feedbackDir, 'feedback-log.jsonl'))),
+    options.humanOnly,
+  );
   const memoryEntries = Array.isArray(options.memoryEntries)
     ? options.memoryEntries
     : readJSONL(path.join(feedbackDir, 'memory-log.jsonl'));
@@ -286,13 +288,17 @@ function buildReviewSnapshot(feedbackDir, options = {}) {
   };
 }
 
-function readDashboardReviewState(feedbackDir) {
-  return readJsonFile(getDashboardReviewStatePath(feedbackDir));
+function readDashboardReviewState(feedbackDir, options = {}) {
+  const state = readJsonFile(getDashboardReviewStatePath(feedbackDir));
+  return state?.version === 2 ? state.byProject?.[options.projectKey || 'all'] || null : options.projectKey ? null : state;
 }
 
-function writeDashboardReviewState(feedbackDir, snapshot) {
+function writeDashboardReviewState(feedbackDir, snapshot, options = {}) {
+  const old = readJsonFile(getDashboardReviewStatePath(feedbackDir));
+  const state = old?.version === 2 ? old : { version: 2, byProject: old ? { all: old } : {} };
+  state.byProject[options.projectKey || 'all'] = snapshot;
   fs.mkdirSync(feedbackDir, { recursive: true });
-  fs.writeFileSync(getDashboardReviewStatePath(feedbackDir), `${JSON.stringify(snapshot, null, 2)}\n`);
+  fs.writeFileSync(getDashboardReviewStatePath(feedbackDir), `${JSON.stringify(state, null, 2)}\n`);
   return snapshot;
 }
 
@@ -390,17 +396,12 @@ function summarizeReviewDelta(feedbackEntries, memoryEntries, auditEntries, base
   };
 }
 
-// ---------------------------------------------------------------------------
-// Approval rate + trend
-// ---------------------------------------------------------------------------
-
 function computeApprovalStats(entries) {
   const total = entries.length;
   const positive = entries.filter((e) => e.signal === 'positive').length;
   const negative = entries.filter((e) => e.signal === 'negative').length;
   const approvalRate = total > 0 ? Math.round((positive / total) * 100) : 0;
 
-  // 7-day trend
   const now = Date.now();
   const sevenDaysAgo = now - 7 * 24 * 60 * 60 * 1000;
   const recentEntries = entries.filter((e) => {
@@ -427,27 +428,44 @@ function computeApprovalStats(entries) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Gate enforcement stats
-// ---------------------------------------------------------------------------
-
-function computeGateStats() {
-  const autoGatesPath = getAutoGatesPath();
-  const statsPath = path.join(
-    process.env.HOME || '/tmp',
-    '.thumbgate',
-    'gate-stats.json'
+function resolveScopedGateStatsPath(feedbackDir) {
+  const stateDir = process.env.THUMBGATE_STATE_DIR
+    || path.join(process.env.HOME || '/tmp', '.thumbgate');
+  const defaultStatsPath = path.join(stateDir, 'gate-stats.json');
+  if (!feedbackDir) return defaultStatsPath;
+  const localStatsPath = path.join(feedbackDir, 'gate-stats.json');
+  if (fs.existsSync(localStatsPath)) return localStatsPath;
+  const resolved = path.resolve(feedbackDir);
+  const homeTg = path.resolve(stateDir);
+  const projRoot = path.resolve(PROJECT_ROOT);
+  const tmpRoot = path.resolve(require('node:os').tmpdir());
+  const explicitFeedbackDir = Boolean(String(process.env.THUMBGATE_FEEDBACK_DIR || '').trim());
+  const isProjectFeedbackSubdir = !explicitFeedbackDir && (
+    resolved.endsWith(`${path.sep}.thumbgate`)
+    || resolved.endsWith(`${path.sep}.thumbgate-compat`)
+    || resolved.endsWith(`${path.sep}.claude${path.sep}memory${path.sep}feedback`)
   );
-  const stats = readJsonFile(statsPath) || { blocked: 0, warned: 0, passed: 0, byGate: {} };
+  const inDefaultScope = (
+    resolved === homeTg
+    || resolved.startsWith(`${homeTg}${path.sep}`)
+    || resolved === projRoot
+    || resolved.startsWith(`${projRoot}${path.sep}`)
+    || isProjectFeedbackSubdir
+  ) && !resolved.includes(`${path.sep}tenants${path.sep}`) && !resolved.startsWith(`${tmpRoot}${path.sep}`);
+  return inDefaultScope ? defaultStatsPath : localStatsPath;
+}
 
-  // Count manual vs auto-promoted gates
+function computeGateStats(feedbackDir, options = {}) {
+  if (options.projectKey != null) return require('./project-dashboard').generateProjectDashboard(feedbackDir, options).gateStats;
+  const autoGatesPath = getAutoGatesPath({ feedbackDir });
+  const statsPath = resolveScopedGateStatsPath(feedbackDir);
+  const stats = readJsonFile(statsPath) || { blocked: 0, warned: 0, passed: 0, byGate: {} };
   const defaultGates = readJsonFile(DEFAULT_GATES_PATH);
   const autoGates = readJsonFile(autoGatesPath);
   const manualCount = defaultGates && Array.isArray(defaultGates.gates) ? defaultGates.gates.length : 0;
   const autoCount = autoGates && Array.isArray(autoGates.gates) ? autoGates.gates.length : 0;
   const totalGates = manualCount + autoCount;
 
-  // Top blocked gate
   let topBlocked = null;
   let topBlockedCount = 0;
   if (stats.byGate) {
@@ -471,6 +489,45 @@ function computeGateStats() {
     topBlockedCount,
     byGate: stats.byGate || {},
   };
+}
+
+// Only expose IDs with public guidance. A custom rule's ID can itself contain private text.
+const INTERVENTION_GATES = new Set([
+  'force-push', 'git-reset-hard', 'git-clean-force', 'protected-branch-push',
+  'rm-rf-home-or-root', 'find-delete-broad', 'windows-rd-home-or-root', 'windows-rd-recursive',
+  'secret-egress', 'secret-exfiltration', 'env-file-edit', 'db-drop-database-or-schema',
+  'db-drop-table-production', 'tg-sec-sql-delete-all', 'tg-sec-sql-truncate',
+  'cloud-bulk-delete', 'terraform-destroy', 'kubectl-bulk-delete', 'outbound-email-send',
+  'outbound-message-as-user', 'outbound-chat-send', 'production-deploy-approval',
+  'schema-migration-approval', 'thumbs-down-hold',
+]);
+const OVERRIDE_SOURCES = new Set(['admin-override', 'gates-engine-admin-override', 'override-audit', 'secret-approve-once']);
+
+// Use already scoped rows. These are decisions at check time, not proof of execution.
+function recentInterventions(entries, now = Date.now()) {
+  const end = new Date(now);
+  if (!Number.isFinite(end.getTime())) return [];
+  const start = new Date(end);
+  start.setDate(start.getDate() - 29);
+  start.setHours(0, 0, 0, 0);
+  const recent = [];
+  for (const row of entries) {
+    if (!row || typeof row.timestamp !== 'string' || row._sandbox || row.dryRun || row.test) continue;
+    const decision = row.decision === 'block' ? 'deny' : row.decision;
+    if (decision !== 'deny' && decision !== 'warn') continue;
+    if (row.override || row.overridden || OVERRIDE_SOURCES.has(row.source)) continue;
+    // A suspended rule logs a warning under the name of whoever suspended it.
+    if (decision === 'warn' && (row.source === 'person-browser'
+      || (typeof row.message === 'string' && row.message.includes(' is overridden') && row.message.endsWith('; logged, not blocked')))) continue;
+    const time = Date.parse(row.timestamp);
+    if (!Number.isFinite(time) || time < start.getTime() || time > end.getTime()) continue;
+    recent.push({
+      timestamp: new Date(time).toISOString(),
+      decision,
+      gateId: INTERVENTION_GATES.has(row.gateId) ? row.gateId : 'other',
+    });
+  }
+  return recent.sort((a, b) => b.timestamp.localeCompare(a.timestamp)).slice(0, 20);
 }
 
 function computeGateAuditSeries(feedbackDir, options = {}) {
@@ -530,23 +587,414 @@ function listActiveGates() {
     const config = loadGatesConfig();
     return (config.gates || []).map((gate) => ({
       id: gate.id || null,
-      name: gate.id || gate.pattern || 'gate',
+      name: gate.id || 'Gate',
       pattern: gate.pattern || '',
       action: gate.action || 'warn',
       severity: gate.severity || 'medium',
       layer: gate.layer || null,
+      message: gate.message || null,
+      source: gate.source || null,
+      sourceLessonId: gate.sourceLessonId || null,
+      sourceFeedbackId: gate.sourceFeedbackId || null,
+      createdAt: gate.createdAt || null,
+      promotedAt: gate.promotedAt || null,
     }));
   } catch {
     return [];
   }
 }
 
-// ---------------------------------------------------------------------------
-// Prevention impact
-// ---------------------------------------------------------------------------
+function formatStorageBytes(bytes) {
+  const n = Number.isFinite(bytes) && bytes > 0 ? Math.trunc(bytes) : 0;
+  if (n === 0) return '0 B';
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(2)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function measureDirBytesBounded(targetPath, depth = 0) {
+  if (depth > 3 || !targetPath || !fs.existsSync(targetPath)) return 0;
+  try {
+    const st = fs.lstatSync(targetPath);
+    if (st.isSymbolicLink()) return 0;
+    if (st.isFile()) return st.size;
+    if (!st.isDirectory()) return 0;
+    let total = 0;
+    for (const entry of fs.readdirSync(targetPath).slice(0, 128)) {
+      total += measureDirBytesBounded(path.join(targetPath, entry), depth + 1);
+    }
+    return total;
+  } catch {
+    return 0;
+  }
+}
+
+function formatDisplayStoragePath(rawDir) {
+  const resolved = path.resolve(String(rawDir || ''));
+  const home = process.env.HOME ? path.resolve(process.env.HOME) : '';
+  if (home && (resolved === home || resolved.startsWith(`${home}${path.sep}`))) {
+    return `~${resolved.slice(home.length)}`;
+  }
+  return path.basename(path.dirname(resolved))
+    ? `${path.basename(path.dirname(resolved))}/${path.basename(resolved)}`
+    : path.basename(resolved) || '.thumbgate';
+}
+
+function computeLessonStorageSummary(feedbackDir, memoryCount = 0) {
+  const memoryLogPath = path.join(feedbackDir, 'memory-log.jsonl');
+  const trackedNames = ['memory-log.jsonl', 'prevention-rules.md', 'auto-promoted-gates.json', 'lancedb', 'vectors'];
+  let lessonDbBytes = 0;
+  for (const name of trackedNames) {
+    lessonDbBytes += measureDirBytesBounded(path.join(feedbackDir, name), 0);
+  }
+  const dirDisplay = formatDisplayStoragePath(feedbackDir);
+  return {
+    label: '100% On-Device Private Memory',
+    location: `${dirDisplay}/memory-log.jsonl`,
+    exists: fs.existsSync(memoryLogPath),
+    lessonCount: Number.isFinite(memoryCount) && memoryCount > 0 ? Math.trunc(memoryCount) : 0,
+    lessonDbBytes,
+    lessonDbSizeDisplay: formatStorageBytes(lessonDbBytes),
+  };
+}
+
+// Thumbs on lessons (verified-lessons.js voteOnLesson keeps upVotes/downVotes on each memory record).
+function summarizeLessonVotes(memoryEntries) {
+  let up = 0;
+  let down = 0;
+  let voted = 0;
+  for (const entry of Array.isArray(memoryEntries) ? memoryEntries : []) {
+    const u = Number(entry && entry.upVotes) || 0;
+    const d = Number(entry && entry.downVotes) || 0;
+    if (u + d > 0) voted += 1;
+    up += u;
+    down += d;
+  }
+  return { up, down, votedLessons: voted, helpfulRate: up + down > 0 ? Math.round((up / (up + down)) * 100) : null };
+}
+
+const FINISH_SETUP_COMMAND = 'thumbgate quickstart';
+const FINISH_SETUP_HREF = '/install';
+const FINISH_SETUP_DETAIL = 'Install ThumbGate for your agent, then run thumbgate quickstart to fire your first PreToolUse block and unlock the built-in safety rule pack + 3 custom block rules on the Free tier (7-day local Pro trial included).';
+const ACCOUNT_ACTIVATIONS_FILENAME = 'account-activations.json';
+const PAID_SETUP_TIERS = new Set(['pro', 'team', 'enterprise']);
+const CLI_ACTIVATION_EVENTS = new Set([
+  'first_block',
+  'first_blocked_tool_call',
+  'activation_first_rule_promoted',
+  'cli_quickstart_activated',
+  'cli_heartbeat',
+  'cli_capture',
+  'cli_recall',
+  'cli_stats',
+  'cli_init',
+]);
+const _backfillMtimeCache = new Map();
+
+function isPaidSetupTier(tier) {
+  return PAID_SETUP_TIERS.has(String(tier || '').trim().toLowerCase());
+}
+
+function pickEarliestStamp(a, b) {
+  if (!a) return b || null;
+  if (!b) return a;
+  const ta = Date.parse(a);
+  const tb = Date.parse(b);
+  if (!Number.isFinite(ta)) return b;
+  if (!Number.isFinite(tb)) return a;
+  return ta <= tb ? a : b;
+}
+
+function isBlockActivationMarker(parsed) {
+  if (!parsed || typeof parsed !== 'object') return false;
+  return Boolean(parsed.firstBlockAt || parsed.blockedAt || parsed.event === 'first_block');
+}
+
+function readActivationMarker(feedbackDir) {
+  if (!feedbackDir) return null;
+  const candidates = [
+    path.join(feedbackDir, 'activation-recorded.json'),
+    path.join(feedbackDir, 'activation', 'first-blocked-call.json'),
+  ];
+  if (path.basename(feedbackDir) === 'feedback') {
+    const parentDir = path.dirname(feedbackDir);
+    if (path.resolve(parentDir) !== path.resolve(os.tmpdir())) {
+      candidates.push(
+        path.join(parentDir, 'activation-recorded.json'),
+        path.join(parentDir, 'activation', 'first-blocked-call.json'),
+      );
+    }
+  }
+  for (const candidate of candidates) {
+    const parsed = readJsonFile(candidate);
+    if (isBlockActivationMarker(parsed)) return parsed;
+  }
+  return null;
+}
+function writeActivationMarkerFile(targetDir, firstBlockAt, source = 'first_block') {
+  if (!targetDir) return;
+  try {
+    fs.mkdirSync(targetDir, { recursive: true });
+    const markerPath = path.join(targetDir, 'activation-recorded.json');
+    const existing = readJsonFile(markerPath) || {};
+    const stamp = pickEarliestStamp(existing.firstBlockAt || existing.at, firstBlockAt) || new Date().toISOString();
+    if (existing.firstBlockAt === stamp && existing.event) return;
+    fs.writeFileSync(markerPath, JSON.stringify({
+      ...existing,
+      at: existing.at || stamp,
+      firstBlockAt: stamp,
+      event: existing.event || 'first_block',
+      source: existing.source || source,
+    }), 'utf8');
+  } catch {  }
+}
+
+function loadAccountActivations(baseFeedbackDir) {
+  const empty = { version: 1, adminFirstBlockAt: null, byCustomerId: {}, byEmailHash: {}, byInstallId: {} };
+  if (!baseFeedbackDir) return empty;
+  const raw = readJsonFile(path.join(baseFeedbackDir, ACCOUNT_ACTIVATIONS_FILENAME));
+  if (!raw || typeof raw !== 'object') return empty;
+  return {
+    version: 1,
+    adminFirstBlockAt: raw.adminFirstBlockAt || null,
+    byCustomerId: raw.byCustomerId && typeof raw.byCustomerId === 'object' ? raw.byCustomerId : {},
+    byEmailHash: raw.byEmailHash && typeof raw.byEmailHash === 'object' ? raw.byEmailHash : {},
+    byInstallId: raw.byInstallId && typeof raw.byInstallId === 'object' ? raw.byInstallId : {},
+  };
+}
+
+function saveAccountActivations(baseFeedbackDir, store) {
+  if (!baseFeedbackDir) return;
+  try {
+    fs.mkdirSync(baseFeedbackDir, { recursive: true });
+    fs.writeFileSync(path.join(baseFeedbackDir, ACCOUNT_ACTIVATIONS_FILENAME), JSON.stringify(store), 'utf8');
+  } catch {  }
+}
+
+function upsertActivationEntry(map, key, firstBlockAt, source, maxKeys = 0) {
+  if (!key) return false;
+  const prev = map[key];
+  if (!prev && maxKeys > 0 && Object.keys(map).length >= maxKeys) return false;
+  const nextAt = pickEarliestStamp(prev && prev.firstBlockAt, firstBlockAt);
+  if (prev && prev.firstBlockAt === nextAt) return false;
+  map[key] = { firstBlockAt: nextAt, source: (prev && prev.source) || source || 'first_block' };
+  return true;
+}
+
+function recordHostedFirstBlock(baseFeedbackDir, params = {}) {
+  const stamp = params.firstBlockAt || new Date().toISOString();
+  const source = params.source || 'first_block';
+  const store = loadAccountActivations(baseFeedbackDir);
+  let changed = false;
+  if (params.isAdmin) {
+    const nextAdmin = pickEarliestStamp(store.adminFirstBlockAt, stamp);
+    if (store.adminFirstBlockAt !== nextAdmin) {
+      store.adminFirstBlockAt = nextAdmin;
+      changed = true;
+    }
+    writeActivationMarkerFile(baseFeedbackDir, nextAdmin, source);
+  }
+  if (upsertActivationEntry(store.byCustomerId, params.customerId, stamp, source)) changed = true;
+  if (upsertActivationEntry(store.byEmailHash, params.emailHash, stamp, source)) changed = true;
+  if (upsertActivationEntry(store.byInstallId, params.installId, stamp, source, 4096)) changed = true;
+  if (changed) saveAccountActivations(baseFeedbackDir, store);
+  if (params.tenantDir) writeActivationMarkerFile(params.tenantDir, stamp, source);
+  const resolved = (params.customerId && store.byCustomerId[params.customerId]?.firstBlockAt)
+    || (params.emailHash && store.byEmailHash[params.emailHash]?.firstBlockAt)
+    || (params.installId && store.byInstallId[params.installId]?.firstBlockAt)
+    || (params.isAdmin && store.adminFirstBlockAt)
+    || stamp;
+  return { firstBlockAt: resolved, store };
+}
+
+function statMtimeSafe(filePath) {
+  try { return fs.statSync(filePath).mtimeMs; } catch { return 0; }
+}
+
+function resolveFunnelPathForBackfill(baseFeedbackDir) {
+  return process.env._TEST_FUNNEL_LEDGER_PATH
+    || process.env.THUMBGATE_FUNNEL_LEDGER_PATH
+    || path.join(baseFeedbackDir, 'funnel-events.jsonl');
+}
+
+function collectTelemetryCliInstalls(baseFeedbackDir) {
+  const installs = new Map();
+  let earliestOwnerOrCli = null;
+  const telemetryRows = readJSONL(path.join(baseFeedbackDir, 'telemetry-pings.jsonl'), {
+    maxEntries: 100000,
+    maxBytes: 64 * 1024 * 1024,
+  });
+  for (const row of telemetryRows) {
+    if (!row || row.visitorType === 'bot' || row.visitorType === 'ci') continue;
+    const ev = String(row.eventType || row.event || '');
+    if (!CLI_ACTIVATION_EVENTS.has(ev) && row.clientType !== 'cli') continue;
+    const ts = row.firstBlockAt || row.timestamp || row.receivedAt || new Date().toISOString();
+    earliestOwnerOrCli = pickEarliestStamp(earliestOwnerOrCli, ts);
+    if (row.installId && installs.size < 4096) {
+      installs.set(row.installId, pickEarliestStamp(installs.get(row.installId), ts));
+    }
+  }
+  const funnelRows = readJSONL(resolveFunnelPathForBackfill(baseFeedbackDir), {
+    maxEntries: 50000,
+    maxBytes: 16 * 1024 * 1024,
+  });
+  const customerStamps = new Map();
+  for (const row of funnelRows) {
+    if (!row || row.stage !== 'activation' || row.event === 'api_key_first_usage') continue;
+    const ts = row.timestamp || row.createdAt || new Date().toISOString();
+    earliestOwnerOrCli = pickEarliestStamp(earliestOwnerOrCli, ts);
+    if (row.installId && installs.size < 4096) installs.set(row.installId, pickEarliestStamp(installs.get(row.installId), ts));
+    const cid = row.metadata && row.metadata.customerId;
+    if (cid) customerStamps.set(String(cid), pickEarliestStamp(customerStamps.get(String(cid)), ts));
+  }
+  return { installs, customerStamps, earliestOwnerOrCli };
+}
+
+function backfillHostedAccountActivations(baseFeedbackDir, opts = {}) {
+  if (!baseFeedbackDir) return { backfilled: 0 };
+  const keySig = Object.values((opts.keyStore && opts.keyStore.keys) || {})
+    .map((m) => `${m?.customerId || ''}|${m?.installId || ''}|${m?.active ? 1 : 0}|${m?.firstBlockAt ? 1 : 0}`).join(';');
+  const sig = [
+    statMtimeSafe(path.join(baseFeedbackDir, 'telemetry-pings.jsonl')),
+    statMtimeSafe(resolveFunnelPathForBackfill(baseFeedbackDir)),
+    statMtimeSafe(path.join(baseFeedbackDir, 'marketing-install-emails.jsonl')),
+    statMtimeSafe(path.join(baseFeedbackDir, 'account-activations.json')),
+    Boolean(opts.includeAdmin),
+    Boolean(opts.includeActivePaidKeys),
+    (opts.ownerEmails || []).join(','),
+    keySig,
+  ].join(':');
+  if (!opts.force && _backfillMtimeCache.get(baseFeedbackDir) === sig) {
+    return { backfilled: 0, cached: true };
+  }
+  const store = loadAccountActivations(baseFeedbackDir);
+  const { installs, customerStamps, earliestOwnerOrCli } = collectTelemetryCliInstalls(baseFeedbackDir);
+  let backfilled = 0;
+  for (const [installId, ts] of installs.entries()) {
+    if (upsertActivationEntry(store.byInstallId, installId, ts, 'telemetry_backfill')) backfilled += 1;
+  }
+  for (const [cid, ts] of customerStamps.entries()) {
+    if (upsertActivationEntry(store.byCustomerId, cid, ts, 'funnel_backfill')) backfilled += 1;
+  }
+  const hashEmail = typeof opts.hashEmail === 'function' ? opts.hashEmail : null;
+  const hashTenant = typeof opts.hashCustomerTenant === 'function' ? opts.hashCustomerTenant : null;
+  const emailRows = readJSONL(path.join(baseFeedbackDir, 'marketing-install-emails.jsonl'));
+  for (const row of emailRows) {
+    const email = String(row?.email || '').trim().toLowerCase();
+    const matchedAt = row?.installId && store.byInstallId[row.installId]?.firstBlockAt;
+    if (email && matchedAt && hashEmail) {
+      const emailHash = hashEmail(email);
+      if (upsertActivationEntry(store.byEmailHash, emailHash, matchedAt, 'install_email_backfill')) backfilled += 1;
+      writeActivationMarkerFile(path.join(baseFeedbackDir, 'tenants', emailHash), matchedAt, 'install_email_backfill');
+    }
+  }
+  const ownerStamp = earliestOwnerOrCli || new Date().toISOString();
+  for (const rawOwner of opts.ownerEmails || []) {
+    const ownerEmail = String(rawOwner || '').trim().toLowerCase();
+    if (ownerEmail && hashEmail) {
+      const emailHash = hashEmail(ownerEmail);
+      if (upsertActivationEntry(store.byEmailHash, emailHash, ownerStamp, 'owner_backfill')) backfilled += 1;
+      writeActivationMarkerFile(path.join(baseFeedbackDir, 'tenants', emailHash), ownerStamp, 'owner_backfill');
+    }
+  }
+  if (opts.includeAdmin || earliestOwnerOrCli) {
+    const nextAdmin = pickEarliestStamp(store.adminFirstBlockAt, ownerStamp);
+    if (store.adminFirstBlockAt !== nextAdmin) {
+      store.adminFirstBlockAt = nextAdmin;
+      backfilled += 1;
+    }
+    writeActivationMarkerFile(baseFeedbackDir, nextAdmin, 'owner_backfill');
+  }
+  const keys = (opts.keyStore && opts.keyStore.keys) || {};
+  for (const [key, meta] of Object.entries(keys)) {
+    if (!meta || !meta.active) continue;
+    const normEmail = String(meta.customerEmail || '').trim().toLowerCase();
+    const emailHash = normEmail && hashEmail ? hashEmail(normEmail) : null;
+    const isFree = String(meta.plan || '').toLowerCase() === 'free' || String(meta.tier || '').toLowerCase() === 'free';
+    const matchedStamp = meta.firstBlockAt
+      || (meta.installId && store.byInstallId[meta.installId]?.firstBlockAt)
+      || (meta.customerId && store.byCustomerId[meta.customerId]?.firstBlockAt)
+      || (emailHash && store.byEmailHash[emailHash]?.firstBlockAt)
+      || (!isFree && Number(meta.usageCount) > 0 ? (meta.createdAt || ownerStamp) : null)
+      || (opts.includeActivePaidKeys && !isFree ? (meta.createdAt || ownerStamp) : null);
+    if (!matchedStamp) continue;
+    if (meta.customerId && upsertActivationEntry(store.byCustomerId, meta.customerId, matchedStamp, 'account_backfill')) backfilled += 1;
+    if (emailHash && upsertActivationEntry(store.byEmailHash, emailHash, matchedStamp, 'account_backfill')) backfilled += 1;
+    if (!meta.firstBlockAt && typeof opts.recordKeyFirstBlock === 'function') {
+      opts.recordKeyFirstBlock({ apiKey: key }, { firstBlockAt: matchedStamp });
+      backfilled += 1;
+    }
+    if (meta.customerId && hashTenant) {
+      writeActivationMarkerFile(path.join(baseFeedbackDir, 'tenants', hashTenant(meta.customerId)), matchedStamp, 'account_backfill');
+    }
+  }
+  if (backfilled > 0) saveAccountActivations(baseFeedbackDir, store);
+  _backfillMtimeCache.set(baseFeedbackDir, sig);
+  return { backfilled, activatedInstalls: Object.keys(store.byInstallId).length };
+}
+
+function countRecordedGateBlocks(auditEntries, gateAudit, gateStats) {
+  let auditDenies = 0;
+  for (const ev of auditEntries) {
+    if (ev?.decision === 'deny' || ev?.decision === 'block') {
+      auditDenies += 1;
+    }
+  }
+  const seriesDenies = Number(gateAudit?.totals?.deny) || 0;
+  const statsBlocked = Number(gateStats?.blocked) || 0;
+  const topBlocked = Number(gateStats?.topBlockedCount) || 0;
+  return Math.max(auditDenies, seriesDenies, statsBlocked, topBlocked);
+}
+
+function computeTodayOverview(feedbackDir, options = {}) {
+  const memoryEntries = Array.isArray(options.memoryEntries) ? options.memoryEntries : readJSONL(path.join(feedbackDir, 'memory-log.jsonl'));
+  const auditEntries = Array.isArray(options.auditEntries) ? options.auditEntries : readJSONL(path.join(feedbackDir, AUDIT_LOG_FILENAME));
+  const gateStats = options.gateStats || computeGateStats(feedbackDir);
+  const gateAudit = options.gateAudit || computeGateAuditSeries(feedbackDir);
+
+  const todayBucket = Array.isArray(gateAudit.days) && gateAudit.days.length > 0
+    ? gateAudit.days[gateAudit.days.length - 1]
+    : { deny: 0, warn: 0, allow: 0 };
+  const gateStatusChips = {
+    blockedToday: Number(todayBucket.deny) || 0,
+    warnedToday: Number(todayBucket.warn) || 0,
+    activeGates: Number(gateStats.totalGates) || 0,
+  };
+
+  const totalGateBlocks = countRecordedGateBlocks(auditEntries, gateAudit, gateStats);
+  const marker = readActivationMarker(feedbackDir);
+  const firstBlockAt = options.firstBlockAt || marker?.firstBlockAt || marker?.blockedAt || null;
+  const paidAccount = isPaidSetupTier(options.tier);
+  const hasActivationOrHeartbeat = Boolean(firstBlockAt || marker || options.activationRecorded || options.cliHeartbeat);
+  const setupSignalKnown = options.setupSignalKnown !== false;
+  const firstBlockRecorded = totalGateBlocks > 0 || paidAccount || hasActivationOrHeartbeat;
+  const upNext = (!setupSignalKnown || firstBlockRecorded)
+    ? null
+    : {
+      kind: 'finish_setup',
+      kicker: 'Finish setup',
+      title: 'Finish setup to record your first gate block →',
+      detail: FINISH_SETUP_DETAIL,
+      command: FINISH_SETUP_COMMAND,
+      reward: 'Built-in safety rule pack + 3 custom block rules on Free tier (7-day local Pro trial included)',
+      actionLabel: 'Finish setup →',
+      actionTab: null,
+      actionHref: FINISH_SETUP_HREF,
+    };
+
+  return {
+    firstBlockRecorded,
+    firstBlockAt,
+    totalGateBlocks,
+    upNext,
+    gateStatusChips,
+    lessonStorage: { ...computeLessonStorageSummary(feedbackDir, memoryEntries.length), votes: summarizeLessonVotes(memoryEntries) },
+  };
+}
 
 function computePreventionImpact(feedbackDir, gateStats) {
-  const autoGatesPath = getAutoGatesPath();
+  const autoGatesPath = getAutoGatesPath({ feedbackDir });
   const preventionRulesPath = path.join(feedbackDir, 'prevention-rules.md');
   let ruleCount = 0;
   if (fs.existsSync(preventionRulesPath)) {
@@ -555,17 +1003,12 @@ function computePreventionImpact(feedbackDir, gateStats) {
     ruleCount = headers ? headers.length : 0;
   }
 
-  // Estimate time saved: ~16 min per blocked action (conservative)
-  // Based on: Claude Code review takes ~30 min, guard saves ~14 min
   const estimatedMinutesSaved = gateStats.blocked * 16;
   const estimatedHoursSaved = Number((estimatedMinutesSaved / 60).toFixed(1));
 
-  // Estimate cost savings: $0.004 per blocked action (16 min @ $1.50/hr = 40 cents)
-  // This is the cost of the agent time saved
-  const estimatedCostSavingsCents = gateStats.blocked * (16 / 60) * 1.5 * 100; // 16min * $1.50/hr -> cents
+  const estimatedCostSavingsCents = gateStats.blocked * (16 / 60) * 1.5 * 100; 
   const estimatedCostSavings = `$${(estimatedCostSavingsCents / 100).toFixed(2)}`;
 
-  // Last auto-promotion
   const autoGates = readJsonFile(autoGatesPath);
   let lastPromotion = null;
   if (autoGates && Array.isArray(autoGates.promotionLog) && autoGates.promotionLog.length > 0) {
@@ -579,9 +1022,7 @@ function computePreventionImpact(feedbackDir, gateStats) {
     }
   }
 
-  // Feedback-to-gate conversion rate
-  // How many blocked actions led to prevention rules — rate per blocked event
-  const feedbackCount = gateStats.blocked; // denominator: blocked actions
+  const feedbackCount = gateStats.blocked; 
   const conversionRate = feedbackCount > 0 ? Math.min(gateStats.totalGates / feedbackCount, 1) : 0;
 
   return {
@@ -595,61 +1036,44 @@ function computePreventionImpact(feedbackDir, gateStats) {
 }
 
 function computeRoiSummary(gateStats, prevention, analytics, billing) {
-  // North Star: Earn $100/day after-tax profit
-  // ROI metrics that drive acquisition and retention
 
   const blockedActions = gateStats.blocked || 0;
   const warnedActions = gateStats.warned || 0;
   const passedActions = gateStats.passed || 0;
 
-  // Time saved from blocked actions (16 min per block)
   const hoursSaved = prevention.estimatedHoursSaved || 0;
 
-  // Conversion funnel effectiveness
   const funnel = analytics.funnel || {};
   const visitorToPaidRate = funnel.visitorToPaidRate || 0;
   const ctaToPaidRate = funnel.ctaToPaidRate || 0;
 
-  // Revenue tracking — aligns with billing.js getBillingSummary: revenue.bookedRevenueCents
   const paidOrders = funnel.paidOrders || 0;
   const monthlyRevenueCents = billing.revenue ? billing.revenue.bookedRevenueCents || 0 : 0;
   const monthlyRevenue = monthlyRevenueCents / 100;
 
-  // Prevention effectiveness: blocked actions per attempted action
   const totalActions = blockedActions + warnedActions + passedActions;
   const preventionRate = totalActions > 0 ? (blockedActions / totalActions) : 0;
 
-  // PR merge efficiency (GitHub Label Archiving impact)
   const decisionMetrics = analytics.decisionMetrics || {};
   const prMergeRate = decisionMetrics.mergeRate || 0;
 
   return {
-    // Cost savings from prevention (time-based ROI)
     hoursSaved: Number(hoursSaved.toFixed(1)),
     preventionRate: Number(preventionRate.toFixed(4)),
     blockedActions,
 
-    // Conversion metrics (acquisition ROI)
     visitorToPaidRate: Number((visitorToPaidRate * 100).toFixed(2)),
     ctaToPaidRate: Number((ctaToPaidRate * 100).toFixed(2)),
 
-    // Revenue signals (retention/retention)
     monthlyRevenue: Number(monthlyRevenue.toFixed(2)),
     paidOrders,
 
-    // North Star tracking
-    monthlyRevenueTarget: 3000, // $100/day after tax
+    monthlyRevenueTarget: 3000, 
     revenueProgress: monthlyRevenue > 0 ? (monthlyRevenue / 3000 * 100).toFixed(1) : 0,
 
-    // Process efficiency (GitHub Label Archiving benefits)
     prMergeRate: Number((prMergeRate * 100).toFixed(1)),
-    // Higher merge rate = better process efficiency from archived labels reducing noise
   };
 }
-
-// ---------------------------------------------------------------------------
-// Feedback time series (daily up/down for charts)
-// ---------------------------------------------------------------------------
 
 function computeFeedbackTimeSeries(entries, dayCount = 30) {
   const today = new Date();
@@ -682,10 +1106,6 @@ function isAuditTrailEntry(entry) {
   return Array.isArray(entry.tags) && entry.tags.includes('audit-trail');
 }
 
-// ---------------------------------------------------------------------------
-// Lesson pipeline (feedback → lesson → gate conversion)
-// ---------------------------------------------------------------------------
-
 function computeLessonPipeline(feedbackDir, entries, gateStats) {
   const memoryLogPath = path.join(feedbackDir, 'memory-log.jsonl');
   const memories = readJSONL(memoryLogPath);
@@ -701,7 +1121,7 @@ function computeLessonPipeline(feedbackDir, entries, gateStats) {
   const errorLessons = memories.filter((m) => m.category === 'error').length;
   const learningLessons = memories.filter((m) => m.category === 'learning').length;
 
-  const autoGatesPath = getAutoGatesPath();
+  const autoGatesPath = getAutoGatesPath({ feedbackDir });
   const autoGates = readJsonFile(autoGatesPath);
   const promotedGates = autoGates && Array.isArray(autoGates.gates) ? autoGates.gates.length : 0;
 
@@ -711,7 +1131,6 @@ function computeLessonPipeline(feedbackDir, entries, gateStats) {
     ? Math.min(100, Math.round((promotedGates / totalLessons) * 100)) : 0;
   const totalBlocked = gateStats.blocked || 0;
 
-  // Populate lesson counts onto the time series if available
   const lessonsByDay = new Map();
   for (const m of memories) {
     if (!m.timestamp) continue;
@@ -734,10 +1153,6 @@ function computeLessonPipeline(feedbackDir, entries, gateStats) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Session trend (last N sessions)
-// ---------------------------------------------------------------------------
-
 function computeSessionTrend(entries, windowCount) {
   if (entries.length < 10) return { bars: '', percentage: 0 };
   const windowSize = Math.max(1, Math.floor(entries.length / windowCount));
@@ -754,10 +1169,6 @@ function computeSessionTrend(entries, windowCount) {
   return { bars, percentage: avg };
 }
 
-// ---------------------------------------------------------------------------
-// System health
-// ---------------------------------------------------------------------------
-
 function computeSystemHealth(feedbackDir, gateStats) {
   const feedbackLogPath = path.join(feedbackDir, 'feedback-log.jsonl');
   const memoryLogPath = path.join(feedbackDir, 'memory-log.jsonl');
@@ -770,7 +1181,7 @@ function computeSystemHealth(feedbackDir, gateStats) {
     memoryCount,
     gateConfigLoaded: gateStats.totalGates > 0,
     gateCount: gateStats.totalGates,
-    mcpServerRunning: true, // If dashboard is running, server is available
+    mcpServerRunning: true, 
   };
 }
 
@@ -1029,14 +1440,14 @@ function computeAnalyticsSummary(feedbackDir, options = {}) {
     (entry) => entry && (entry.receivedAt || entry.timestamp)
   );
   const telemetry = getTelemetryAnalytics(feedbackDir, analyticsWindow);
-  const billing = options.billingSummary || getBillingSummary(analyticsWindow);
+  const billing = tenantDataScope() ? {} : (options.billingSummary || getBillingSummary(analyticsWindow));
   const funnelEntries = filterEntriesForWindow(
-    loadFunnelLedger(),
+    tenantDataScope() ? [] : loadFunnelLedger(),
     analyticsWindow,
     (entry) => entry && entry.timestamp
   );
   const paidOrderEntries = filterEntriesForWindow(
-    loadResolvedRevenueEvents(),
+    tenantDataScope() ? [] : loadResolvedRevenueEvents(),
     analyticsWindow,
     (entry) => entry && entry.timestamp
   ).filter((entry) => entry && entry.status === 'paid');
@@ -1052,8 +1463,8 @@ function computeAnalyticsSummary(feedbackDir, options = {}) {
     return eventType === 'checkout_start' || eventType === 'checkout_bootstrap';
   });
   const acquisitionEntries = funnelEntries.filter((entry) => entry && entry.stage === 'acquisition');
-  const checkoutKeys = new Set(checkoutStartEntries.map(resolveJourneyKey).filter(Boolean));
-  const acquisitionKeys = new Set(acquisitionEntries.map(resolveJourneyKey).filter(Boolean));
+  const checkoutKeys = new Set(checkoutStartEntries.map((x) => resolveJourneyKey(x)).filter(Boolean));
+  const acquisitionKeys = new Set(acquisitionEntries.map((x) => resolveJourneyKey(x)).filter(Boolean));
   const matchedAcquisitionKeys = new Set([...checkoutKeys].filter((key) => acquisitionKeys.has(key)));
   const matchedPaidOrders = paidOrderEntries.filter((entry) => {
     const key = resolveJourneyKey(entry);
@@ -1204,8 +1615,25 @@ function computeSecretGuardStats(diagnosticEntries) {
   });
 
   const byConstraint = {};
+  const byType = {};
+  const byService = {};
+  let promptBlocks = 0;
+
   for (const entry of secretEntries) {
-    const violations = entry.diagnosis && Array.isArray(entry.diagnosis.violations)
+    if (entry.step === 'user_prompt_submit') {
+      promptBlocks += 1;
+    }
+    const metaType = entry.metadata?.type ? String(entry.metadata.type) : null;
+    const metaService = entry.metadata?.serviceGuess
+      ? String(entry.metadata.serviceGuess)
+      : null;
+    if (metaType) {
+      byType[metaType] = (byType[metaType] || 0) + 1;
+    }
+    if (metaService) {
+      byService[metaService] = (byService[metaService] || 0) + 1;
+    }
+    const violations = Array.isArray(entry.diagnosis?.violations)
       ? entry.diagnosis.violations
       : [];
     for (const violation of violations) {
@@ -1219,6 +1647,10 @@ function computeSecretGuardStats(diagnosticEntries) {
 
   return {
     blocked: secretEntries.length,
+    preventedLeaks: secretEntries.length,
+    promptBlocks,
+    byType,
+    byService,
     topConstraint: topConstraint ? { key: topConstraint[0], count: topConstraint[1] } : null,
     recent: secretEntries
       .slice(-5)
@@ -1226,6 +1658,8 @@ function computeSecretGuardStats(diagnosticEntries) {
       .map((entry) => ({
         step: entry.step || null,
         source: entry.source || null,
+        type: entry.metadata?.type || null,
+        serviceGuess: entry.metadata?.serviceGuess || null,
         timestamp: entry.timestamp || null,
       })),
   };
@@ -1260,12 +1694,7 @@ function computeObservabilityStats(diagnosticEntries, diagnostics, secretGuard, 
   };
 }
 
-// ---------------------------------------------------------------------------
-// Agent File Audit (high-ROI improvement for agent governance)
-// ---------------------------------------------------------------------------
-
 function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
-  // Audit agent configuration files for governance compliance
   const auditResults = {
     totalAgentFiles: 0,
     auditPassCount: 0,
@@ -1274,7 +1703,6 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
     lastAuditAt: new Date().toISOString(),
   };
 
-  // Find all agent/MCP configuration files
   const agentFilePatterns = [
     '.mcp.json',
     '.cursor/mcp.json',
@@ -1284,7 +1712,6 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
 
   const agentFiles = [];
 
-  // Scan for agent files
   for (const pattern of agentFilePatterns) {
     const fullPath = path.join(projectRoot, pattern);
     if (fs.existsSync(fullPath)) {
@@ -1292,7 +1719,6 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
     }
   }
 
-  // Check adapters directory for MCP configs
   const adaptersDir = path.join(projectRoot, 'adapters');
   if (fs.existsSync(adaptersDir)) {
     const entries = fs.readdirSync(adaptersDir, { withFileTypes: true });
@@ -1306,7 +1732,6 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
     }
   }
 
-  // Check plugins directory
   const pluginsDir = path.join(projectRoot, 'plugins');
   if (fs.existsSync(pluginsDir)) {
     const entries = fs.readdirSync(pluginsDir, { withFileTypes: true });
@@ -1322,7 +1747,6 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
 
   auditResults.totalAgentFiles = agentFiles.length;
 
-  // Audit each file for basic governance
   for (const file of agentFiles) {
     try {
       const content = fs.readFileSync(file.fullPath, 'utf-8');
@@ -1331,12 +1755,9 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
       let auditPass = true;
       const issues = [];
 
-      // Check for required safety fields
       if (!config.permissions && !config.allowAllPermissions) {
-        // Not all configs require permissions, so this is optional
       }
 
-      // Check for proper command structure
       if (config.mcpServers) {
         for (const [name, server] of Object.entries(config.mcpServers)) {
           if (!server.command) {
@@ -1369,7 +1790,6 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
     }
   }
 
-  // Check for server-card.json (MCP registry compatibility)
   const serverCardPath = path.join(projectRoot, '.well-known', 'mcp', 'server-card.json');
   if (fs.existsSync(serverCardPath)) {
     auditResults.serverCard = {
@@ -1381,13 +1801,9 @@ function computeAgentFileAudit(projectRoot = PROJECT_ROOT) {
   return auditResults;
 }
 
-// ---------------------------------------------------------------------------
-// Agent Surface Inventory for Pro Dashboard
-// ---------------------------------------------------------------------------
-
 function computeAgentFileAuditFromFeedback(feedbackDir, options = {}) {
-  const readiness = options.readiness || generateAgentReadinessReport({ projectRoot: PROJECT_ROOT });
-  const auditResults = computeAgentFileAudit();
+  const readiness = options.readiness || generateAgentReadinessReport({ projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT });
+  const auditResults = computeAgentFileAudit(tenantDataScope()?.feedbackDir || PROJECT_ROOT);
 
   return {
     totalAgentFiles: auditResults.totalAgentFiles,
@@ -1429,8 +1845,8 @@ function computeInstrumentationReadiness(analytics, billing) {
     plausibleConfigured: /plausible\.io\/js\/script(?:\.tagged-events)?\.js|\/js\/analytics\.js/.test(landingPage),
     ga4Configured: Boolean(runtimeConfig.gaMeasurementId),
     googleSearchConsoleConfigured: Boolean(runtimeConfig.googleSiteVerification),
-    softwareApplicationSchemaPresent: /"@type": "SoftwareApplication"/.test(landingPage),
-    faqSchemaPresent: /"@type": "FAQPage"/.test(landingPage),
+    softwareApplicationSchemaPresent: /"@type"\s*:\s*"SoftwareApplication"/.test(landingPage),
+    faqSchemaPresent: /"@type"\s*:\s*"FAQPage"/.test(landingPage),
     telemetryEventsPresent: (telemetry.totalEvents || 0) > 0,
     uniqueVisitorsTracked: visitors.uniqueVisitors || 0,
     rawTelemetryEvents: quality.rawEvents || telemetry.totalEvents || 0,
@@ -1652,7 +2068,7 @@ function summarizeMcpServerInventory(projectRoot = PROJECT_ROOT) {
 }
 
 function computeAgentSurfaceInventory(feedbackDir, options = {}) {
-  const readiness = options.readiness || generateAgentReadinessReport({ projectRoot: PROJECT_ROOT });
+  const readiness = options.readiness || generateAgentReadinessReport({ projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT });
   const auditEntries = Array.isArray(options.auditEntries)
     ? options.auditEntries
     : readJSONL(path.join(feedbackDir, AUDIT_LOG_FILENAME));
@@ -1711,7 +2127,7 @@ function computeAgentSurfaceInventory(feedbackDir, options = {}) {
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0]))
     .map(([source, count]) => ({ source, count }))
     .slice(0, 6);
-  const mcpInventory = summarizeMcpServerInventory(PROJECT_ROOT);
+  const mcpInventory = summarizeMcpServerInventory(tenantDataScope()?.feedbackDir || PROJECT_ROOT);
 
   return {
     profile: readiness.permissions.profile,
@@ -1724,7 +2140,6 @@ function computeAgentSurfaceInventory(feedbackDir, options = {}) {
     writeCapableTools: readiness.permissions.writeCapableTools.slice(0, 8),
     activeBootstrapFiles: readiness.bootstrap.requiredPresent,
     requiredBootstrapFiles: readiness.bootstrap.requiredCount,
-    // Merged from computeAgentFileAuditFromFeedback — audit pass/fail for dashboard
     ...(() => {
       const audit = computeAgentFileAuditFromFeedback(feedbackDir, options);
       return {
@@ -1797,11 +2212,7 @@ function resolveTeamWindowHours(analyticsWindow) {
   return 24;
 }
 
-// ---------------------------------------------------------------------------
-// Full dashboard data
-// ---------------------------------------------------------------------------
-
-function collectAllFeedbackEntries(feedbackDir) {
+function collectLegacyFeedbackEntries(feedbackDir) {
   if (shouldAggregateFeedback()) {
     return collectAggregateLogEntries('feedback-log.jsonl', {
       feedbackDir,
@@ -1823,23 +2234,19 @@ function collectAllFeedbackEntries(feedbackDir) {
     }
   }
 
-  // Primary: the passed feedbackDir (global ~/.thumbgate)
   mergeFrom(path.join(feedbackDir, 'feedback-log.jsonl'));
 
-  // Project-local .thumbgate directories (e.g. repo/.thumbgate/feedback-log.jsonl)
-  // The MCP server may write to a project-scoped dir that differs from the global one.
   const projectsDir = path.join(feedbackDir, 'projects');
   if (fs.existsSync(projectsDir)) {
     try {
+      const { isExcludedStore } = require('./feedback-store-registry');
       for (const project of fs.readdirSync(projectsDir)) {
+        if (isExcludedStore(path.join(projectsDir, project))) continue;
         mergeFrom(path.join(projectsDir, project, 'feedback-log.jsonl'));
       }
-    } catch { /* ignore read errors */ }
+    } catch {  }
   }
 
-  // Also check the project root's .thumbgate if feedbackDir is global
-  // The MCP server often resolves to PROJECT_ROOT/.thumbgate for project-scoped feedback
-  // Skip this merge when feedbackDir is a temp/test directory (not ~/.thumbgate)
   const homeThumbgate = path.join(process.env.HOME || '/tmp', '.thumbgate');
   const projectLocalDir = path.join(PROJECT_ROOT, '.thumbgate');
   if (
@@ -1850,7 +2257,6 @@ function collectAllFeedbackEntries(feedbackDir) {
     mergeFrom(path.join(projectLocalDir, 'feedback-log.jsonl'));
   }
 
-  // Sort by timestamp for consistent ordering
   entries.sort((a, b) => {
     const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
     const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
@@ -1860,13 +2266,24 @@ function collectAllFeedbackEntries(feedbackDir) {
   return entries;
 }
 
+function collectAllFeedbackEntries(feedbackDir, options = {}) {
+  // Without a project selection keep reading every aggregate root, home store and legacy store.
+  if (options.projectKey == null) return collectLegacyFeedbackEntries(feedbackDir);
+  const rows = require('./project-catalog').readProjectRows(feedbackDir, 'feedback-log.jsonl', options);
+  return shouldAggregateFeedback() ? normalizeDashboardFeedback(rows) : rows;
+}
+
 function generateDashboard(feedbackDir, options = {}) {
+  if (options.projectKey != null) return require('./project-dashboard').generateProjectDashboard(feedbackDir, options);
   const analyticsWindow = resolveAnalyticsWindow(options.analyticsWindow || options);
   const diagnosticLogPath = path.join(feedbackDir, 'diagnostic-log.jsonl');
-  const entries = collectAllFeedbackEntries(feedbackDir);
-  const diagnosticEntries = readJSONL(diagnosticLogPath);
-  const memoryEntries = readJSONL(path.join(feedbackDir, 'memory-log.jsonl'));
-  const auditEntries = readJSONL(path.join(feedbackDir, AUDIT_LOG_FILENAME));
+  // Rows the shared store keeps for a project in an excluded folder are not shown (scripts/feedback-store-registry.js).
+  const skipKey = require('./feedback-store-registry').projectKeyFilter();
+  const keep = (row) => !(row && row.projectKey && skipKey(row.projectKey));
+  const entries = selectDashboardFeedback(collectAllFeedbackEntries(feedbackDir), options.humanOnly).filter(keep);
+  const diagnosticEntries = readJSONL(diagnosticLogPath).filter(keep);
+  const memoryEntries = readJSONL(path.join(feedbackDir, 'memory-log.jsonl')).filter(keep);
+  const auditEntries = readJSONL(path.join(feedbackDir, AUDIT_LOG_FILENAME)).filter(keep);
   const reviewBaseline = options.reviewBaseline === undefined
     ? readDashboardReviewState(feedbackDir)
     : options.reviewBaseline;
@@ -1876,28 +2293,64 @@ function generateDashboard(feedbackDir, options = {}) {
     auditEntries,
     reviewedAt: options.now || new Date().toISOString(),
   });
-  const billingSummary = options.billingSummary || getBillingSummary(analyticsWindow);
+  const billingSummary = tenantDataScope() ? {} : (options.billingSummary || getBillingSummary(analyticsWindow));
 
   const approval = computeApprovalStats(entries);
-  // Surface the "repeat-attempts blocked before execution" metric on the
-  // dashboard JSON and the /v1/dashboard HTTP route. Use the non-mutating
-  // helper (mirrors server-stdio.js) instead of mutating computeGateStats()'s
-  // return value. (mergeRepeatMetricIntoGateStats is imported at top of file.)
-  const gateStats = mergeRepeatMetricIntoGateStats(computeGateStats());
+  const gateStats = mergeRepeatMetricIntoGateStats(computeGateStats(feedbackDir));
   const prevention = computePreventionImpact(feedbackDir, gateStats);
   const trend = computeSessionTrend(entries, 10);
   const health = computeSystemHealth(feedbackDir, gateStats);
   const gateAudit = computeGateAuditSeries(feedbackDir);
+  const flowAudit = computeGateAuditSeries(feedbackDir, { dayCount: 30 });
+  let flowTracked = false;
+  let flowIncomplete = false;
+  try {
+    const tail = readTextTail(path.join(feedbackDir, AUDIT_LOG_FILENAME), DEFAULT_JSONL_MAX_BYTES);
+    const lines = tail.text.split('\n');
+    flowIncomplete = tail.truncated || lines.length >= DEFAULT_JSONL_MAX_ENTRIES;
+    if (!flowIncomplete) {
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        const event = JSON.parse(line);
+        if (!event || typeof event !== 'object' || Array.isArray(event)
+          || typeof event.timestamp !== 'string' || !Number.isFinite(Date.parse(event.timestamp))
+          || !['allow', 'deny', 'warn', 'approve', 'log', 'override'].includes(event.decision)) {
+          flowIncomplete = true;
+          break;
+        }
+      }
+    }
+    flowTracked = !flowIncomplete;
+  } catch {
+    flowIncomplete = fs.existsSync(path.join(feedbackDir, AUDIT_LOG_FILENAME));
+  }
+  const flowDays = new Set(flowAudit.days.map((day) => day.dayKey));
+  const gateFlowStats = {
+    tracked: flowTracked,
+    incomplete: flowIncomplete,
+    blockedToday: flowTracked ? flowAudit.days[flowAudit.days.length - 1].deny : null,
+    blocked30Days: flowTracked ? flowAudit.totals.deny : null,
+    allowed30Days: flowTracked ? flowAudit.totals.allow : null,
+    blockedEntries: flowTracked ? auditEntries
+      .filter((entry) => entry && entry.decision === 'deny' && flowDays.has(toLocalDayKey(entry.timestamp)))
+      .sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp))
+      .slice(0, 20)
+      .map((entry) => ({
+        timestamp: entry.timestamp,
+        gateId: entry.gateId || null,
+        toolName: entry.toolName || null,
+      })) : [],
+  };
   const diagnostics = aggregateFailureDiagnostics([...entries, ...diagnosticEntries]);
   const secretGuard = computeSecretGuardStats(diagnosticEntries);
-  const gates = listActiveGates();
+  const gates = require('./project-catalog').readProjectGates(feedbackDir).filter((gate) => gate.active !== false).map((gate) => ({ ...gate, name: gate.name || gate.id || 'Gate', pattern: gate.pattern || '', action: gate.action || 'warn', severity: gate.severity || 'medium', layer: gate.layer || 'Execution', message: gate.message || null, source: gate.source || null, sourceLessonId: gate.sourceLessonId || null, sourceFeedbackId: gate.sourceFeedbackId || null, createdAt: gate.createdAt || null, promotedAt: gate.promotedAt || null, scopeLabel: gate.scope === 'global' ? 'Global' : 'Project' }));
   const analytics = computeAnalyticsSummary(feedbackDir, {
     analyticsWindow,
     billingSummary,
   });
   analytics.lossAnalysis = buildLossAnalysis(analytics);
   const observability = computeObservabilityStats(diagnosticEntries, diagnostics, secretGuard, analytics.telemetry);
-  const instrumentation = computeInstrumentationReadiness(analytics, billingSummary);
+  const instrumentation = tenantDataScope() ? { availability: 'admin_only' } : computeInstrumentationReadiness(analytics, billingSummary);
   const delegationRuntime = loadDelegationRuntimeModule();
   const delegation = delegationRuntime
     ? delegationRuntime.summarizeDelegation(feedbackDir)
@@ -1908,9 +2361,10 @@ function generateDashboard(feedbackDir, options = {}) {
       activePlans: [],
       availability: 'private_core',
     };
-  const readiness = generateAgentReadinessReport({ projectRoot: PROJECT_ROOT });
+  const readiness = generateAgentReadinessReport({ projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT });
   const feedbackAnalysis = analyzeFeedback(path.join(feedbackDir, 'feedback-log.jsonl'), {
     entries,
+    humanOnly: options.humanOnly,
     maxLines: DEFAULT_JSONL_MAX_ENTRIES,
     maxBytes: DEFAULT_JSONL_MAX_BYTES,
   });
@@ -1926,18 +2380,18 @@ function generateDashboard(feedbackDir, options = {}) {
     auditEntries,
     decisionRecords,
   });
-  const settingsStatus = getSettingsStatus({ projectRoot: PROJECT_ROOT });
+  const settingsStatus = getSettingsStatus({ projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT, ...(tenantDataScope() ? { homeDir: tenantDataScope().feedbackDir } : {}) });
   settingsStatus.routingPreview = {
     dashboardTool: routeProfile({
       toolName: 'dashboard',
-      settingsOptions: { projectRoot: PROJECT_ROOT },
+      settingsOptions: { projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT, ...(tenantDataScope() ? { homeDir: tenantDataScope().feedbackDir } : {}) },
     }),
     defaultSession: routeProfile({
-      settingsOptions: { projectRoot: PROJECT_ROOT },
+      settingsOptions: { projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT, ...(tenantDataScope() ? { homeDir: tenantDataScope().feedbackDir } : {}) },
     }),
     reviewSession: routeProfile({
       sessionType: 'review',
-      settingsOptions: { projectRoot: PROJECT_ROOT },
+      settingsOptions: { projectRoot: tenantDataScope()?.feedbackDir || PROJECT_ROOT, ...(tenantDataScope() ? { homeDir: tenantDataScope().feedbackDir } : {}) },
     }),
   };
   const workflowSummary = summarizeWorkflowRuns(feedbackDir);
@@ -1951,7 +2405,6 @@ function generateDashboard(feedbackDir, options = {}) {
     readiness,
   );
 
-  // Live metrics — gate hit rate, lesson effectiveness, error trend
   const now = Date.now();
   const day = 24 * 60 * 60 * 1000;
   const weekAgo = now - 7 * day;
@@ -1959,7 +2412,7 @@ function generateDashboard(feedbackDir, options = {}) {
   const negRecent = recentEntries.filter((e) => ['down', 'negative', 'thumbs_down'].includes(String(e.signal || e.feedback || '').toLowerCase()));
   const posRecent = recentEntries.filter((e) => ['up', 'positive', 'thumbs_up'].includes(String(e.signal || e.feedback || '').toLowerCase()));
   const timestamps = entries.filter((e) => e.timestamp).map((e) => new Date(e.timestamp).getTime());
-  const daysActive = timestamps.length > 0 ? Math.max(1, Math.ceil((now - Math.min(...timestamps)) / day)) : 1;
+  const daysActive = timestamps.length > 0 ? Math.max(1, Math.ceil((now - timestamps.reduce((oldest, stamp) => Math.min(oldest, stamp), Infinity)) / day)) : 1;
   const totalNeg = entries.filter((e) => ['down', 'negative', 'thumbs_down'].includes(String(e.signal || e.feedback || '').toLowerCase())).length;
   const autoGates = gateStats.autoCount || 0;
   const twoWeeksAgo = now - 14 * day;
@@ -1981,19 +2434,14 @@ function generateDashboard(feedbackDir, options = {}) {
   const feedbackTimeSeries = computeFeedbackTimeSeries(entries, 30);
   const lessonPipeline = computeLessonPipeline(feedbackDir, entries, gateStats);
 
-  // Estimated token savings — computed from gate blocked counts using the
-  // conservative methodology in scripts/token-savings.js. This is the ONLY
-  // place "$ saved" appears that's backed by real gate-block data; the landing
-  // page hero uses a hardcoded sample number disclosed as "Sample".
   let tokenSavings = null;
   try {
     const { computeTokenSavings } = require('./token-savings');
     tokenSavings = computeTokenSavings({
       blockedCalls: Number(gateStats.blocked) || 0,
     });
-  } catch { /* module missing — skip */ }
+  } catch {  }
 
-  // Merge lesson counts into feedbackTimeSeries days
   for (const day of feedbackTimeSeries.days) {
     day.lessons = lessonPipeline.lessonsByDay.get(day.dayKey) || 0;
   }
@@ -2008,17 +2456,60 @@ function generateDashboard(feedbackDir, options = {}) {
     })
     : buildUnavailableOrgDashboard(teamWindowHours);
   const templateLibrary = summarizeGateTemplates();
-  const predictive = buildPredictiveInsights({
+  const predictive = tenantDataScope() ? { availability: 'admin_only' } : buildPredictiveInsights({
     telemetryAnalytics: analytics.telemetry,
     billingSummary,
     gateStats,
     team,
   });
   const reviewDelta = summarizeReviewDelta(entries, memoryEntries, auditEntries, reviewBaseline, reviewSnapshot);
+  const todayOverview = computeTodayOverview(feedbackDir, {
+    entries,
+    memoryEntries,
+    auditEntries,
+    gateStats,
+    gateAudit,
+    gates,
+    now: options.now,
+    tier: options.tier,
+    authContext: options.authContext,
+    firstBlockAt: options.firstBlockAt,
+    activationRecorded: options.activationRecorded,
+    cliHeartbeat: options.cliHeartbeat,
+    setupSignalKnown: options.setupSignalKnown,
+  });
+  const agentRegister = buildAgentRegister({
+    dataDir: feedbackDir,
+    windowDays: 30,
+    now: options.now,
+  });
 
-  // High-ROI metrics for North Star: $100/day after-tax profit
   const roiSummary = computeRoiSummary(gateStats, prevention, analytics, billingSummary);
-
+  let selfImprovement = null;
+  try { selfImprovement = require('./self-improve').dashboardPanel(feedbackDir); } catch { /* optional panel */ }
+  let effect = null;
+  try {
+    // Same inputs as `thumbgate effect`: the person's thumbs-downs decide which injected lessons were repeat misses.
+    let lessonEffect = null;
+    let lessonLift = null;
+    try { ({ lessonEffect, lessonLift } = require('./statusline-human-counts').computeHumanCounts({ env: { ...process.env, THUMBGATE_FEEDBACK_DIR: feedbackDir }, withLift: true })); } catch { /* retrieval counts only */ }
+    effect = require('./lesson-effect').buildEffectReport({ feedbackDir, lessonEffect, lessonLift });
+  } catch { /* optional scorecard */ }
+  let thumbProgress = null;
+  let progressEffects = { gamify: true, flash: true, statusProgress: true, dashboardProgress: true };
+  try {
+    const { computeThumbProgress } = require('./thumb-progress');
+    thumbProgress = computeThumbProgress({
+      memoryEntries,
+      auditEntries,
+      feedbackEntries: entries,
+      gateStatsBlocked: gateStats.blocked,
+      includeLegacyHostedMcp: Boolean(tenantDataScope()),
+    });
+    if (!tenantDataScope()) {
+      progressEffects = require('./statusline-effects').resolveAllEffects(options.env || process.env);
+    }
+  } catch { /* optional progress panel */ }
   return {
     operational: {
       source: options.billingSource || 'local',
@@ -2029,9 +2520,16 @@ function generateDashboard(feedbackDir, options = {}) {
     gateStats,
     gates,
     prevention,
+    selfImprovement,
+    effect,
+    thumbProgress,
+    progressEffects,
     trend,
     health,
     gateAudit,
+    gateFlowStats,
+    recentInterventions: recentInterventions(auditEntries, options.now),
+    actionLabels: tenantDataScope() ? null : (() => { try { const labels = require('./action-labels'); labels.syncOverrideLabels({ feedbackDir }); return labels.labelProgress({ feedbackDir }); } catch { return null; } })(),
     diagnostics,
     delegation,
     secretGuard,
@@ -2043,6 +2541,7 @@ function generateDashboard(feedbackDir, options = {}) {
     feedbackAnalysis,
     actionableRemediations,
     agentSurfaceInventory,
+    agentRegister,
     backgroundAgents,
     regulatedProof,
     interventionPolicy,
@@ -2055,6 +2554,7 @@ function generateDashboard(feedbackDir, options = {}) {
     reviewDelta,
     feedbackTimeSeries,
     tokenSavings,
+    todayOverview,
     lessonPipeline: {
       stages: lessonPipeline.stages,
       rates: lessonPipeline.rates,
@@ -2062,15 +2562,13 @@ function generateDashboard(feedbackDir, options = {}) {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Rich CLI output
-// ---------------------------------------------------------------------------
-
 function printDashboard(data) {
   const {
     approval,
     gateStats,
     prevention,
+    thumbProgress,
+    progressEffects,
     trend,
     health,
     gateAudit,
@@ -2099,6 +2597,22 @@ function printDashboard(data) {
   console.log('\u2550'.repeat(46));
   console.log(`  Approval Rate    : ${approval.approvalRate}% \u2192 ${approval.recentRate}% (7-day trend ${trendArrow})`);
   console.log(`  Total Signals    : ${approval.total} (${approval.positive} positive, ${approval.negative} negative)`);
+
+  if (thumbProgress && (!progressEffects || progressEffects.dashboardProgress !== false)) {
+    console.log('');
+    console.log('\uD83D\uDC4D Feedback Loop Progress (local data)');
+    console.log(`  Lessons Taught   : ${thumbProgress.lessonsTaught}`);
+    const joinedRepeats = Number(thumbProgress.repeatsBlocked) || 0;
+    const allBlocked = Number(thumbProgress.actionsBlocked) || 0;
+    if (joinedRepeats > 0 || allBlocked === 0) {
+      const other = Math.max(0, allBlocked - joinedRepeats);
+      console.log(`  Repeats Blocked  : ${joinedRepeats}${other > 0 ? ` (+${other} other ${other === 1 ? 'action' : 'actions'} blocked, not tied to an earlier thumbs-down)` : ''}`);
+    } else {
+      console.log(`  Actions Blocked  : ${allBlocked} (none tied to an earlier thumbs-down)`);
+    }
+    const streakExtra = thumbProgress.bestStreak > 0 ? ` (best: ${thumbProgress.bestStreak}; resets on thumbs down)` : ' (resets on thumbs down)';
+    console.log(`  Clean Streak     : ${thumbProgress.cleanStreak}${streakExtra}`);
+  }
 
   console.log('');
   console.log('\uD83D\uDEE1\uFE0F  Gate Enforcement');
@@ -2330,19 +2844,25 @@ function printDashboard(data) {
   console.log('');
 }
 
-// ---------------------------------------------------------------------------
-// Exports + CLI
-// ---------------------------------------------------------------------------
-
 module.exports = {
+  summarizeLessonVotes,
   generateDashboard,
+  recentInterventions,
   buildReviewSnapshot,
   readDashboardReviewState,
   writeDashboardReviewState,
   printDashboard,
   computeApprovalStats,
+  summarizeReviewDelta,
   computeDecisionMetrics,
   computeGateStats,
+  computeTodayOverview,
+  isPaidSetupTier,
+  CLI_ACTIVATION_EVENTS,
+  loadAccountActivations,
+  recordHostedFirstBlock,
+  backfillHostedAccountActivations,
+  computeLessonStorageSummary,
   computePreventionImpact,
   computeRoiSummary,
   computeSessionTrend,

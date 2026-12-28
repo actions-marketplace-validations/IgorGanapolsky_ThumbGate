@@ -206,15 +206,19 @@ const MEMORY_SCOPE_SCHEMA = {
 const TOOLS = [
   destructiveTool({
     name: 'capture_feedback',
-    description: 'Capture an up/down signal plus one line of why. Vague feedback is logged, then returned with a clarification prompt instead of memory promotion.',
+    description: 'Capture an up/down signal plus one line of why. Required: signal ("up" or "down"; not "feedback" or "rating"). Add context (one sentence) and, for "down", whatWentWrong and whatToChange. Also for "down", send what you did so it can become training data: lastAction (tool and command or input; your reply as input) and conversationWindow (the user request). Example: {"signal":"down","context":"claimed deployed without a health check","whatToChange":"run curl on /health first"}. Vague feedback is logged, then returned with a clarification prompt instead of memory promotion.',
     inputSchema: {
       type: 'object',
       required: ['signal'],
       properties: {
         signal: { type: 'string', enum: ['up', 'down'] },
+        project: { type: 'string', description: 'Optional project name for this lesson, so it is not filed under Unassigned.' },
         failureType: { type: 'string', enum: ['decision', 'execution'], description: 'Dual-signal: "decision" = wrong tool/action chosen, "execution" = right tool but bad parameters/output. Improves Thompson Sampling precision.' },
         context: { type: 'string', description: 'One-sentence reason describing what worked or failed' },
+        givenByPerson: { type: 'boolean', description: 'Hosted connector: a thumb is stored as given by the person and passed on by you. Set false for your own observations, which then stay automated and are not counted as the person\'s.' },
         relatedFeedbackId: { type: 'string', description: 'Optional prior feedback event to merge with later follow-up context.' },
+        sessionId: { type: 'string', description: 'Optional Claude Code session id the thumb is about. Stored on the row; read from the transcript when omitted.' },
+        replyId: { type: 'string', description: 'Optional id of the agent reply the thumb rates. Stored on the row; read from the transcript when omitted.' },
         whatWentWrong: { type: 'string' },
         whatToChange: { type: 'string' },
         whatWorked: { type: 'string' },
@@ -231,8 +235,19 @@ const TOOLS = [
             },
           },
         },
+        reason: { type: 'string', enum: ['wrong-action', 'bad-output', 'ignored-instruction', 'unverified-claim', 'unsafe', 'other'], description: 'Optional one-tap reason for a "down": stored with the event and used as whatWentWrong when none is given.' },
         tags: { type: 'array', items: { type: 'string' } },
         skill: { type: 'string' },
+        lastAction: {
+          type: 'object',
+          description: 'The exact action the feedback is about: the tool and its command or input (for example tool "Bash", command "npm install --force"). Becomes the rejected side of a DPO pair.',
+          properties: {
+            tool: { type: 'string' },
+            command: { type: 'string' },
+            input: { type: ['string', 'object'] },
+            file: { type: 'string' },
+          },
+        },
         conversationWindow: {
           type: 'array',
           items: {
@@ -469,6 +484,62 @@ const TOOLS = [
     },
   }),
   readOnlyTool({
+    name: 'graphrag_traverse',
+    description: 'Answer a multi-hop question over a Neo4j graph with a schema-first ReAct loop. Only read-only Cypher runs (static guard plus READ session); stops after 3 failed attempts and names the missing link instead of guessing. Needs NEO4J_URI, neo4j-driver and model credentials; otherwise returns status "unavailable".',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['query'],
+      properties: {
+        query: { type: 'string', description: 'The multi-hop question to answer.' },
+        maxSteps: { type: 'integer', minimum: 1, maximum: 10, description: 'Upper bound on ReAct steps. Default: 10.' },
+      },
+    },
+  }),
+  readOnlyTool({
+    name: 'route_workload',
+    description: 'Decide whether a workload goes to Claude (code, tool use, strict JSON) or Gemini (huge payloads, raw logs), or splits into ordered sub-tasks. Deterministic rules first; an LLM router is used for ambiguous work only when useModel is true. Returns a validated routing decision; does not run the workload.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['workload'],
+      properties: {
+        workload: { type: 'string', description: 'The task text or payload to route.' },
+        useModel: { type: 'boolean', description: 'Allow an LLM router call for ambiguous workloads. Default: false.' },
+      },
+    },
+  }),
+  readOnlyTool({
+    name: 'ask_nemotron',
+    description: 'Ask NVIDIA Nemotron one question (free via OpenRouter, or NVIDIA NIM when NVIDIA_API_KEY is set). The prompt is redacted for keys and personal data first. Dry run by default: returns the provider and model it would use; set send to true to make the call.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['prompt'],
+      properties: {
+        prompt: { type: 'string', description: 'The question or task for Nemotron.' },
+        send: { type: 'boolean', description: 'Make the network call. Default: false (dry run).' },
+        model: { type: 'string', description: 'Override the model id.' },
+        maxTokens: { type: 'integer', minimum: 1, maximum: 4096, description: 'Reply token cap. Default: 1024.' },
+      },
+    },
+  }),
+  readOnlyTool({
+    name: 'trim_context',
+    description: 'Compact retrieved context for one target operation before inference: drops metadata and boilerplate, collapses repeats, and keeps error lines, stack frames, trace ids and matching declarations verbatim. Deterministic unless useModel is true and the result is still over tokenBudget.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['rawContext', 'targetOperation'],
+      properties: {
+        rawContext: { type: 'string', description: 'Raw retrieved text to compact.' },
+        targetOperation: { type: 'string', description: 'What the downstream model must do with the context.' },
+        tokenBudget: { type: 'integer', minimum: 1, description: 'Target size in estimated tokens. Default: 2000.' },
+        useModel: { type: 'boolean', description: 'Allow an LLM compaction pass when over budget. Default: false.' },
+      },
+    },
+  }),
+  readOnlyTool({
     name: 'plan_agent_design_governance',
     description: 'Evaluate an agent workflow before adding tools, autonomy, or subagents. Recommends single-agent vs manager/decentralized patterns, baseline evals, instruction fixes, and tool safeguards.',
     inputSchema: {
@@ -552,7 +623,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        offer: { type: 'string', description: 'Offer to advertise, such as Pro or Workflow Hardening Sprint.' },
+        offer: { type: 'string', description: 'Offer to advertise, such as Pro or Setup Sprint.' },
         audience: { type: 'string', description: 'Audience segment to target.' },
         budget: { type: 'number', description: 'Initial test budget.' },
         keywords: { type: 'array', items: { type: 'string' }, description: 'High-intent conversational queries.' },
@@ -605,6 +676,34 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {},
+    },
+  }),
+  readOnlyTool({
+    name: 'proof_scorecard',
+    description: 'Score ThumbGate on 9 measured bars (100 points) from this machine\'s logs: 30-day repeat rate of thumbed-down mistakes (transcript replay), thumbs-downs with a blocking check, overridden blocks, golden-example eval, one counter, 30-day approval, hook p95, contradictory stats, warnings per session. Unmeasured bars score 0. Includes last week\'s snapshot for comparison.',
+    inputSchema: {
+      type: 'object',
+      properties: {},
+    },
+  }),
+  destructiveTool({
+    name: 'claude_memory',
+    description: 'Opt-in (THUMBGATE_MEMORY_TOOL=1). Claude memory tool (memory_20250818) backed by ThumbGate: view, create, str_replace, insert, delete and rename files under /memories, stored in .thumbgate/memories of this project. Paths cannot leave /memories, secrets are redacted before writing, sizes are capped, and /memories/thumbgate-rules.md shows the learned rules read-only. Check /memories at the start of a task; save progress and decisions there before context runs out.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        command: { type: 'string', enum: ['view', 'create', 'str_replace', 'insert', 'delete', 'rename'] },
+        path: { type: 'string', description: 'Path under /memories' },
+        view_range: { type: 'array', items: { type: 'number' }, description: 'view: [start, end] line numbers, 1-based; -1 means to the end' },
+        file_text: { type: 'string', description: 'create: the file content' },
+        old_str: { type: 'string', description: 'str_replace: text that must occur exactly once' },
+        new_str: { type: 'string', description: 'str_replace: replacement text' },
+        insert_line: { type: 'number', description: 'insert: line number to insert after (0 = top)' },
+        insert_text: { type: 'string', description: 'insert: text to insert' },
+        old_path: { type: 'string', description: 'rename: current path' },
+        new_path: { type: 'string', description: 'rename: new path' },
+      },
+      required: ['command'],
     },
   }),
   readOnlyTool({
@@ -989,7 +1088,7 @@ const TOOLS = [
   }),
   readOnlyTool({
     name: 'recall',
-    description: 'Recall relevant past feedback, memories, and prevention rules for the current task. Call this at the start of any task to inject past learnings into the conversation.',
+    description: 'Recall saved lessons for the current task: up to 3, each with what to do or avoid, why, and the date. Call this once before the first action of a task.',
     inputSchema: {
       type: 'object',
       required: ['query'],
@@ -1054,6 +1153,11 @@ const TOOLS = [
           type: 'array',
           items: { type: 'string' },
           description: 'Optional protected-file globs that require explicit approval before editing or publishing',
+        },
+        allowedSystems: {
+          type: 'array',
+          items: { type: 'string' },
+          description: 'Optional MCP servers the agent may call while this scope is active (e.g. ["Slack","Gmail"]). Calls to any other mcp__<server>__ tool are denied; ThumbGate\'s own tools stay reachable. MCP calls only: Bash and other built-in tools are not limited. Omit to keep the current list (or no limit); pass [] to remove it.',
         },
         ttlMs: {
           type: 'number',
@@ -1181,6 +1285,7 @@ const TOOLS = [
         target: { type: 'string', description: 'Optional target path, host, or resource the action touched' },
         principal: { type: 'string', description: 'Optional agent/principal identity recorded on the receipt' },
         decision: { type: 'string', description: 'Optional gate decision (allow/warn/deny)' },
+        ruleId: { type: 'string', description: 'Optional id of the gate or prevention rule that made the decision; the receipt also records the policy hash in force' },
         idempotencyKey: { type: 'string', description: 'Optional idempotency key for dedupe of the signed receipt' },
         providerEventId: { type: 'string', description: 'Optional upstream provider event id' },
         diff: { type: 'string', description: 'Optional unified diff or change summary produced by the action' },
@@ -1597,6 +1702,28 @@ const TOOLS = [
           type: 'object',
           description: 'The proposed arguments, e.g. { "command": "rm -rf /" } for Bash or { "file_path": "..." } for Write',
         },
+        cwd: { type: 'string', description: 'Optional working directory for repo-scoped rule isolation' },
+      },
+    },
+  }),
+  readOnlyTool({
+    name: 'contact_check',
+    // For an assistant that can email or message people but has no pre-tool hook to run ThumbGate in front of it
+    // (Claude Desktop, other chat apps): the same five contact checks the hook runs (scripts/contact-guard.js),
+    // as a tool the assistant calls before it sends. It only reads; it cannot stop a send by itself.
+    description: 'Before you email, text or message a person for the owner, ask ThumbGate whether anything it has on record argues against sending. It reports do-not-contact, another assistant already writing to that person, a reply the owner has not seen, an open promise your message would contradict, and whether you read the history with them first. Returns decision "stop" (do not send, tell the owner), "advice" (read the findings and fix them first) or "no_findings". It is advice you must follow: it cannot block the send itself, and it only knows what was recorded.',
+    inputSchema: {
+      type: 'object',
+      required: ['to'],
+      properties: {
+        to: {
+          type: 'string',
+          description: 'Who the message goes to: an email address, or several separated by commas',
+        },
+        subject: { type: 'string', description: 'Subject line, if any' },
+        body: { type: 'string', description: 'The message text, so a promise it contradicts can be found' },
+        thread_id: { type: 'string', description: 'The mail thread this replies to, if it is a reply' },
+        agent: { type: 'string', description: 'A short name for this assistant, so two assistants writing to one person can be told apart (default: claude-desktop)' },
       },
     },
   }),
@@ -1890,7 +2017,7 @@ const TOOLS = [
       properties: {
         dryRun: { type: 'boolean', description: 'Preview what would be written without persisting' },
         limit: { type: 'number', description: 'Max feedback entries to process (default: 20)' },
-        model: { type: 'string', description: 'Override the Claude model (default: claude-haiku-4-5)' },
+        model: { type: 'string', description: 'Override the Claude model (default: claude-haiku-5-5)' },
       },
     },
   }),
@@ -2005,6 +2132,184 @@ const TOOLS = [
   }),
 ];
 
+// ---- MCP schema hardening (spec 2025-11-25 / draft tools page) -------------
+// Every advertised tool gets: a closed inputSchema (additionalProperties:false),
+// a description on every top-level property, explicit readOnly/destructive/
+// idempotent/openWorld hints, and an outputSchema (callTool guarantees an object
+// structuredContent whenever one is declared). tests/mcp-tool-schema-hardening
+// fails if a tool regresses.
+const PROP_DESCRIPTIONS = {
+  signal: 'Feedback direction: "up" when the action worked, "down" when it failed.',
+  'evaluate_context_pack.signal': 'Outcome signal for the evaluated pack (for example "positive" or "negative").',
+  whatWentWrong: 'For "down" feedback: one sentence on what the agent did wrong.',
+  whatToChange: 'For "down" feedback: the concrete behavior to change next time.',
+  whatWorked: 'For "up" feedback: what worked and should be repeated.',
+  tags: 'Free-form labels used to group and retrieve this lesson.',
+  skill: 'Name of the skill or workflow the feedback applies to.',
+  rubricScores: 'Optional rubric criteria with numeric scores and short evidence notes.',
+  guardrails: 'Optional guardrail check results (tests passed, path safety, budget) attached to the record.',
+  recent: 'How many of the most recent feedback entries to summarize.',
+  category: 'Restrict results to one lesson category: error, learning or preference.',
+  scope: 'Optional scope (entity, project, process) that limits which lessons are returned.',
+  command: 'Memory-tool command to run: view, create, str_replace, insert, delete or rename.',
+  step: 'The step or action that failed.',
+  'diagnose_failure.context': 'What the agent was trying to do when the step failed.',
+  toolName: 'Name of the tool that failed.',
+  toolArgs: 'Arguments the failing tool was called with.',
+  output: 'Captured stdout or result text from the failing step.',
+  error: 'Error message or stack trace from the failing step.',
+  exitCode: 'Process exit code of the failing step.',
+  intentId: 'Identifier of the planned intent this call belongs to.',
+  approved: 'Set true only when a human already approved this action.',
+  mcpProfile: 'MCP profile name that limits which tools the plan may use.',
+  verification: 'Verification evidence (checks run and their results) for this step.',
+  chatHistory: 'Recent chat turns, each with a role and content, to infer the lesson from.',
+  lastAction: 'The last tool call or action the agent took before the feedback.',
+  bundleId: 'Identifier of the intent bundle to use.',
+  partnerProfile: 'Partner profile that scopes the allowed intents.',
+  'plan_intent.context': 'Free-text context describing the goal of the plan.',
+  'start_handoff.context': 'Free-text context passed to the delegated agent.',
+  'bootstrap_internal_agent.context': 'Free-text context for the internal agent run.',
+  delegationMode: 'Delegation mode: off, auto or sequential.',
+  enforcePlanQuality: 'When true, reject plans that fail the plan-quality checks.',
+  repoPath: 'Absolute path of the repository the work runs in.',
+  delegateProfile: 'MCP profile granted to the delegate agent.',
+  plannedChecks: 'Checks the delegate agrees to run before completing.',
+  handoffId: 'Identifier of the handoff returned by start_handoff.',
+  'complete_handoff.outcome': 'Handoff result: accepted, rejected or aborted.',
+  resultContext: 'Free-text description of what the delegate produced.',
+  attempts: 'Number of attempts the delegate made.',
+  violationCount: 'Number of policy violations observed during the handoff.',
+  tokenEstimate: 'Estimated tokens used by the handoff.',
+  latencyMs: 'Wall-clock duration of the handoff in milliseconds.',
+  summary: 'Short human-readable summary of the handoff result.',
+  type: 'Semantic entity to describe: Customer, Revenue or Funnel.',
+  'capture_memory_feedback.context': 'One sentence on what worked or failed.',
+  source: 'Where the trigger came from: github, slack, linear, api or cli.',
+  prepareSandbox: 'When true, prepare an isolated sandbox directory for the run.',
+  sandboxRoot: 'Directory under which the sandbox is created.',
+  trigger: 'The event that started the run (type, id, url).',
+  thread: 'Conversation thread the task came from (id, title, url).',
+  task: 'Task details (title, body, number) to bootstrap the agent with.',
+  comments: 'Comments on the task, each with an author and text.',
+  messages: 'Chat messages on the thread, each with an author and text.',
+  minOccurrences: 'Only emit a rule once the same failure has been seen this many times.',
+  outputPath: 'File path to write the generated output to.',
+  memoryLogPath: 'Path of the memory log to read instead of the default.',
+  query: 'Search text describing what the context pack should contain.',
+  maxItems: 'Maximum number of items to include.',
+  maxChars: 'Maximum total characters in the pack.',
+  namespaces: 'Memory namespaces to search.',
+  strategy: 'Pack construction strategy.',
+  contextEnvelope: 'Structured envelope (goal, business data, examples) the pack must satisfy.',
+  packId: 'Identifier of the context pack to evaluate.',
+  'evaluate_context_pack.outcome': 'Free-text outcome of using the pack.',
+  notes: 'Free-text evaluation notes.',
+  limit: 'Maximum number of records to return.',
+  idempotencyKey: 'Caller-chosen key; repeating a call with the same key returns the first result instead of creating a duplicate.',
+  providerEventId: 'Identifier of the provider event the receipt covers.',
+  brokerId: 'Identifier of the broker that executed the action.',
+  previousReceiptHash: 'Hash of the previous receipt, to chain receipts.',
+  metadata: 'Additional free-form metadata stored with the record.',
+  taskId: 'Identifier of the task this record belongs to.',
+  taskType: 'Category of task, such as "code-change" or "research".',
+  goal: 'What the task was meant to achieve.',
+  expectedOutcome: 'The outcome the task was expected to produce.',
+  'record_task_outcome.status': 'Final task status: completed, failed, partial or escalated.',
+  'record_task_outcome.verification': 'Verification results: whether checks ran, passed, and the evidence.',
+  toolCalls: 'Tool calls made during the task, each with its name and result.',
+  policy: 'Policy results: violations, unsafe escapes and false positives.',
+  failure: 'Failure details when the task did not complete.',
+  escalation: 'Escalation details when the task was handed to a human.',
+  efficiency: 'Latency and cost of the task.',
+  businessOutcome: 'Business result of the task, if measurable.',
+  traceId: 'Trace identifier linking this record to observability data.',
+  versions: 'Versions of the model, tools and policies in effect.',
+  reason: 'Why the human is needed, or why the reservation is released.',
+  severity: 'Urgency of the escalation: low, medium, high or critical.',
+  requester: 'Who is asking (id and kind).',
+  evidence: 'Evidence supporting the request.',
+  ttlMs: 'Time to live in milliseconds before the record expires.',
+  approvalContextDigest: 'SHA-256 hex digest of the context the reviewer approves.',
+  requiredReviewerRole: 'Reviewer role that must approve; currently only "admin".',
+  'list_human_escalations.status': 'Filter by escalation status.',
+  'list_purchase_requisitions.status': 'Filter by requisition status.',
+  vendor: 'Vendor the purchase is with.',
+  amountUsd: 'Amount in US dollars; must be greater than zero.',
+  purpose: 'What the purchase is for.',
+  requisitionId: 'Identifier of the purchase requisition.',
+  sourceMessageId: 'Identifier of the message that requested the purchase.',
+  reservationId: 'Identifier of the reservation to settle.',
+  'settle_purchase_requisition.status': 'Settlement result: committed or released.',
+  actualAmountUsd: 'Amount actually spent in US dollars.',
+  sessionId: 'Identifier of the feedback session.',
+  role: 'Who wrote this context: for example "user" or "assistant".',
+  initialContext: 'Context to attach when the session opens.',
+  sourceCode: 'Design or UI source code to review for the suggested fix.',
+  visualFindings: 'Visual problems observed in the rendered result, one string each.',
+  inputPath: 'Path of a JSON file to read pairs from instead of the memory log.',
+  cwd: 'Working directory (inside the workspace) whose ThumbGate data to use.',
+  reviewOrigin: 'Where the review came from, for audit.',
+  givenByPerson: 'Set false for your own observation, so it is not counted as the person\'s thumb.',
+  lessonId: 'Identifier of the lesson this applies to.',
+  lessonKey: 'Stable key of the lesson this applies to.',
+  gateId: 'Identifier of the gate to satisfy.',
+  gate_id: 'Alias of gateId.',
+  actor: 'Who is satisfying the gate.',
+  appliedLessons: 'Lessons the agent applied to satisfy the gate.',
+  toolCall: 'The tool call to evaluate.',
+  toolUse: 'Alias of toolCall in Anthropic tool_use shape.',
+  input: 'Tool input to evaluate.',
+  arguments: 'Tool arguments to evaluate.',
+  mcp: 'MCP call details to evaluate.',
+  mcpToolCall: 'MCP tool call to evaluate.',
+};
+const EXTRA_PROPS = {
+  capture_feedback: ['cwd', 'reviewOrigin', 'lessonId', 'lessonKey'],
+  feedback_summary: ['cwd'], search_lessons: ['cwd'], feedback_stats: ['cwd'], parallel_workflow: ['cwd'],
+  suggest_fix: ['sourceCode', 'visualFindings'],
+  diagnose_failure: ['repoPath'],
+  export_dpo_pairs: ['inputPath', 'outputPath'],
+  satisfy_gate: ['gateId', 'gate_id', 'cwd', 'actor', 'lessonId', 'lessonKey', 'appliedLessons'],
+  workflow_sentinel: ['toolCall', 'toolUse', 'input', 'arguments', 'mcp', 'mcpToolCall'],
+};
+const EXTRA_TYPES = { visualFindings: { type: 'array', items: { type: 'string' } }, appliedLessons: { type: 'array', items: { type: 'string' } }, toolCall: { type: 'object' }, toolUse: { type: 'object' }, mcp: { type: 'object' }, mcpToolCall: { type: 'object' }, input: { type: 'object', additionalProperties: true }, arguments: { type: 'object', additionalProperties: true } };
+// Tools that can reach outside this machine: ask_nemotron (send:true calls an inference
+// provider), webhook_deliver, report_product_issue and search_thumbgate.
+const OPEN_WORLD_TOOLS = new Set(['report_product_issue', 'search_thumbgate', 'ask_nemotron', 'webhook_deliver']);
+
+function hardenInputSchema(tool) {
+  const src = tool.inputSchema || { type: 'object' };
+  const properties = { ...(src.properties || {}) };
+  for (const key of EXTRA_PROPS[tool.name] || []) {
+    if (!(key in properties)) properties[key] = { ...(EXTRA_TYPES[key] || { type: 'string' }) };
+  }
+  for (const [key, def] of Object.entries(properties)) {
+    if (def && typeof def === 'object' && !def.description) {
+      const text = PROP_DESCRIPTIONS[`${tool.name}.${key}`] || PROP_DESCRIPTIONS[key];
+      if (text) properties[key] = { ...def, description: text };
+    }
+  }
+  return { ...src, type: 'object', properties, additionalProperties: src.additionalProperties === undefined ? false : src.additionalProperties };
+}
+
+const GENERIC_OUTPUT_SCHEMA = {
+  type: 'object',
+  description: 'Tool result as a JSON object. Lists are returned under "results"; plain-text results under "text". The same data is also serialized in content[0].text.',
+  additionalProperties: true,
+};
+
+function hardenAnnotations(tool, annotations) {
+  const readOnly = annotations.readOnlyHint === true;
+  return {
+    ...annotations,
+    readOnlyHint: readOnly,
+    destructiveHint: readOnly ? false : annotations.destructiveHint !== false,
+    idempotentHint: annotations.idempotentHint === undefined ? readOnly : annotations.idempotentHint,
+    openWorldHint: annotations.openWorldHint === undefined ? OPEN_WORLD_TOOLS.has(tool.name) : annotations.openWorldHint,
+  };
+}
+
 // Normalize at export: guarantee EVERY tool carries a human-readable title and a
 // readOnlyHint/destructiveHint annotation (both required by the Connectors
 // Directory; the #1 rejection cause is missing annotations). Tools defined as
@@ -2026,7 +2331,13 @@ const NORMALIZED_TOOLS = TOOLS.map((tool) => {
   if (!annotations.writeRiskTier) {
     annotations.writeRiskTier = inferWriteRiskTier(tool.name, annotations);
   }
-  return { ...tool, title, annotations };
+  return {
+    ...tool,
+    title,
+    inputSchema: hardenInputSchema(tool),
+    outputSchema: tool.outputSchema || GENERIC_OUTPUT_SCHEMA,
+    annotations: hardenAnnotations(tool, annotations),
+  };
 });
 
 module.exports = {

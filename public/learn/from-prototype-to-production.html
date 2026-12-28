@@ -110,7 +110,7 @@
   <div class="timeline-item">
     <div class="timeline-date">2026-03-09 → 2026-04-02</div>
     <div class="timeline-title">~40 patch releases. The architecture stabilizes.</div>
-    <p>SQLite + FTS5 for the lesson database (because it ships in the npm package and survives no-network installs). LanceDB for vectors. Thompson Sampling for which gates to fire when. ContextFS for context assembly. <a href="/learn/agent-harness-pattern">The agent harness pattern</a> as the mental model.</p>
+    <p>SQLite + FTS5 for the lesson database (because it ships in the npm package and survives no-network installs). LanceDB for vectors. Thumbs-down counts for when a learned check is marked to block. ContextFS for context assembly. <a href="/learn/agent-harness-pattern">The agent harness pattern</a> as the mental model.</p>
   </div>
 
   <div class="timeline-item">
@@ -148,7 +148,7 @@
 <ul>
   <li><strong>npm package <code>thumbgate</code></strong> — the public shell. CLI, hook installer, adapter configs, JSON schemas. Node ≥18.18, MIT.</li>
   <li><strong>Railway-hosted API</strong> at <code>thumbgate.ai</code> — health, dashboard, checkout intent, billing summary. Docker rebuild on every push to <code>main</code> (2–5 min). Verified post-deploy by curling <code>/health</code> and grepping the version string.</li>
-  <li><strong>Stripe</strong> — 15 active products (Pro $19/mo + $149/yr; Enterprise; plus 13 funnel/diagnostic SKUs from $1 to $1,500). All carry the canonical ThumbGate logo. Checkout sessions verified to mint live <code>cs_live_</code> IDs.</li>
+  <li><strong>Stripe</strong> — 15 products at the time (Pro, Enterprise, and funnel/diagnostic SKUs from $1 to $1,500; the one-time setup offers have since been retired). All carry the canonical ThumbGate logo. Checkout sessions verified to mint live <code>cs_live_</code> IDs.</li>
   <li><strong>SQLite + FTS5 lesson DB</strong> — ships in the package, runs on-device, never phones home.</li>
   <li><strong>LanceDB vector index</strong> — for semantic lesson recall.</li>
   <li><strong>Plausible analytics</strong> — privacy-respecting, no cookie banner, no IP logging.</li>
@@ -188,9 +188,9 @@
 <p>The next 30 days are about three things:</p>
 
 <ol>
-  <li><strong>Friction-free first-gate-fires.</strong> If <code>npx thumbgate init</code> doesn't surface a real, named gate inside 60 seconds on a real codebase, install-to-aha is broken. Measuring this with anonymous telemetry on the install flow.</li>
+  <li><strong>Friction-free first-gate-fires.</strong> If <code>thumbgate init</code> doesn't surface a real, named gate inside 60 seconds on a real codebase, install-to-aha is broken. Measuring this with anonymous telemetry on the install flow.</li>
   <li><strong>Story-driven distribution.</strong> Build logs (like this one) and gate-of-the-week posts. Specific war stories beat feature lists. Verified by Plausible referrer reports, not vibes.</li>
-  <li><strong>Refund-rate triage on the funnel SKUs.</strong> The $1, $5, $19, $49 quick-read tier exists to validate willingness-to-pay at low friction. If those convert, the $1,500 Workflow Hardening Sprint becomes a real consulting funnel.</li>
+  <li><strong>Refund-rate triage on the funnel SKUs.</strong> The $1, $5, $19, $49 quick-read tier exists to validate willingness-to-pay at low friction. If those convert, a team pilot becomes a real consulting funnel.</li>
 </ol>
 
 <h2>The tools I shipped this on</h2>
@@ -203,11 +203,11 @@
 
 <p>One-line install:</p>
 
-<pre><code>npx thumbgate init</code></pre>
+<pre><code>thumbgate init</code></pre>
 
 <p>You'll have a working pre-action gate in your AI coding agent inside 60 seconds, or the install is broken and I want to hear about it.</p>
 
-<p>If you've been burned by an AI agent doing something it shouldn't have, the <a href="/checkout/pro?utm_source=blog&amp;utm_medium=prototype_to_production&amp;utm_campaign=build_log">Pro tier</a> is $19/mo and adds the dashboard, recall, and lesson search. Or just install the free version, get a feel for it, and decide later. The whole thing is MIT.</p>
+<p>If you've been burned by an AI agent doing something it shouldn't have, the <a href="/pricing">14-day team pilot</a> and adds the dashboard, recall, and lesson search. Or just install the free version, get a feel for it, and decide later. The whole thing is MIT.</p>
 
 <p>I'll write the next build log at v2.0.0 — or when the first cold-traffic customer pays, whichever comes first.</p>
 

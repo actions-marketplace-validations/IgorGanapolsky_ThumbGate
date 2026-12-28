@@ -1,5 +1,8 @@
 'use strict';
 
+// Isolate governance state from the developer's real one: the engine fixes its state dir when first loaded.
+process.env.THUMBGATE_STATE_DIR = require('fs').mkdtempSync(require('path').join(require('os').tmpdir(), 'tg-state-'));
+
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -22,6 +25,7 @@ const {
   clearSessionActions,
   setTaskScope,
   GOVERNANCE_STATE_PATH,
+  governanceStatePath,
   CUSTOM_CLAIM_GATES_PATH,
 } = require('../scripts/gates-engine');
 const {
@@ -48,6 +52,8 @@ function makeTempPath(name) {
 function cleanupGateState() {
   clearSessionActions();
   fs.rmSync(GOVERNANCE_STATE_PATH, { force: true });
+  // The scope is stored per project now, so clear that file too or it leaks into later test files.
+  fs.rmSync(governanceStatePath(), { force: true });
   fs.rmSync(CUSTOM_CLAIM_GATES_PATH, { force: true });
 }
 
@@ -257,12 +263,12 @@ test('workflow sentinel fails closed on an Apollo upgrade with an explicit zero-
   assert.equal(report.decisionControl.executionMode, 'blocked');
 });
 
-test('workflow sentinel treats opaque browser and computer-use mutations as economic', () => {
+test('workflow sentinel treats payment-targeted browser and computer-use mutations as economic while allowing non-payment clicks', () => {
   const feedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-sentinel-opaque-screen-'));
   try {
     for (const [toolName, toolInput] of [
-      ['Browser', { ref_id: 'page', id: 17 }],
-      ['computer', { action: 'click', coordinate: [920, 640] }],
+      ['Browser', { action: 'click', ref_id: 'page', id: 17, label: 'Pay now' }],
+      ['computer', { action: 'click', coordinate: [920, 640], pageUrl: 'https://checkout.stripe.com/c/pay/cs_live_123' }],
     ]) {
       const report = evaluateWorkflowSentinel(toolName, toolInput, {
         feedbackDir,
@@ -272,6 +278,22 @@ test('workflow sentinel treats opaque browser and computer-use mutations as econ
       assert.equal(report.financialControl.mode, 'block');
       assert.ok(report.financialControl.reasonCodes.includes('missing_purchase_requisition'));
       assert.equal(report.decision, 'deny');
+    }
+
+    for (const [toolName, toolInput] of [
+      ['Browser', { action: 'click', ref_id: 'page', id: 17, url: 'https://accounts.google.com/o/oauth2/v2/auth', label: 'Choose an account' }],
+      ['mcp__browseros-neo__act', { page: 64, kind: 'click', ref: 'e12', url: 'https://www.linkedin.com/feed/', text: 'Save' }],
+      ['mcp__browseros-neo__act', { page: 65, kind: 'click', ref: 'e18', url: 'https://mail.google.com/mail/u/0/#inbox', text: 'Send' }],
+      ['Bash', { command: 'gh issue comment --body "a paid tier"' }],
+      ['Bash', { command: 'gh issue comment --body "purchase a subscription"' }],
+      ['Bash', { command: 'git commit -m "docs: describe purchase flow"' }],
+    ]) {
+      const nonPaymentReport = evaluateWorkflowSentinel(toolName, toolInput, {
+        feedbackDir,
+        repoPath: process.cwd(),
+      });
+      assert.equal(nonPaymentReport.actionProfile.economicAction, false, `expected ${toolName} ${JSON.stringify(toolInput)} to stay non-economic`);
+      assert.equal(nonPaymentReport.financialControl.mode, 'allow');
     }
   } finally {
     fs.rmSync(feedbackDir, { recursive: true, force: true });
@@ -888,10 +910,11 @@ test('evaluateGatesAsync enriches memory guard results with workflow sentinel co
   const attributedFeedbackPath = makeTempPath('attributed-feedback.jsonl');
   writeJson(configPath, { version: 1, gates: [] });
   writeJsonl(feedbackLogPath, []);
+  const project = require('../scripts/project-identity').resolveLocalProject(process.cwd());
   writeJsonl(attributedFeedbackPath, [
-    { id: 'fb_1', signal: 'negative', tool_name: 'Bash', context: 'rm -rf generated-cache removed runtime files', timestamp: new Date().toISOString() },
-    { id: 'fb_2', signal: 'negative', tool_name: 'Bash', context: 'rm -rf generated-cache removed runtime files', timestamp: new Date().toISOString() },
-    { id: 'fb_3', signal: 'negative', tool_name: 'Bash', context: 'rm -rf generated-cache removed runtime files', timestamp: new Date().toISOString() },
+    { id: 'fb_1', signal: 'negative', tool_name: 'Bash', context: 'rm -rf generated-cache removed runtime files', timestamp: new Date().toISOString(), projectKey: project.projectKey, projectName: project.projectName },
+    { id: 'fb_2', signal: 'negative', tool_name: 'Bash', context: 'rm -rf generated-cache removed runtime files', timestamp: new Date().toISOString(), projectKey: project.projectKey, projectName: project.projectName },
+    { id: 'fb_3', signal: 'negative', tool_name: 'Bash', context: 'rm -rf generated-cache removed runtime files', timestamp: new Date().toISOString(), projectKey: project.projectKey, projectName: project.projectName },
   ]);
 
   const previousFeedbackLog = process.env.THUMBGATE_FEEDBACK_LOG;
@@ -1168,4 +1191,105 @@ test('toRepoRelativePath normalizes absolute affected files under repo root', ()
   // Absolute paths without a repo root must not bypass protected-file scoping.
   assert.equal(toRepoRelativePath(abs, null), '');
   assert.equal(toRepoRelativePath('/etc/passwd', repoRoot), '');
+});
+
+test('workflow sentinel and gate_check warn on destructive-delete variants without blocking and allow safe commands', async (t) => {
+  const feedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-sentinel-destructive-variants-'));
+  const previousFeedbackDir = process.env.THUMBGATE_FEEDBACK_DIR;
+  const previousStrict = process.env.THUMBGATE_STRICT_ENFORCEMENT;
+  process.env.THUMBGATE_FEEDBACK_DIR = feedbackDir;
+  delete process.env.THUMBGATE_STRICT_ENFORCEMENT;
+  cleanupGateState();
+  t.after(() => {
+    if (previousFeedbackDir === undefined) delete process.env.THUMBGATE_FEEDBACK_DIR;
+    else process.env.THUMBGATE_FEEDBACK_DIR = previousFeedbackDir;
+    if (previousStrict === undefined) delete process.env.THUMBGATE_STRICT_ENFORCEMENT;
+    else process.env.THUMBGATE_STRICT_ENFORCEMENT = previousStrict;
+    cleanupGateState();
+    fs.rmSync(feedbackDir, { recursive: true, force: true });
+  });
+
+  const flaggedCommands = [
+    'rm -rf ./build-output',
+    'find $T -type f -delete',
+    'find . -type f -exec rm {} +',
+    'cmd /c rmdir /s /q "D:\\projects\\old"',
+    'rmdir /s build',
+    'del /s build',
+    'rd /s build',
+    'Remove-Item -Recurse -Force D:\\projects\\old',
+    'git clean -fdx',
+    'rm $T',
+    'rm ${T}',
+    'rm "$T/"',
+  ];
+
+  for (const command of flaggedCommands) {
+    const sentinel = evaluateWorkflowSentinel('Bash', { command }, {
+      feedbackDir,
+      feedbackOptions: { feedbackDir },
+      memoryGuard: { mode: 'allow', reason: '' },
+    });
+    assert.equal(sentinel.decision, 'warn', `sentinel should warn on: ${command}`);
+    assert.equal(
+      sentinel.drivers.some((driver) => driver.key === 'destructive_delete'),
+      true,
+      `sentinel should record destructive_delete driver on: ${command}`
+    );
+    assert.equal(sentinel.decisionControl.reversibility, 'one_way_door', `reversibility on: ${command}`);
+    assert.equal(sentinel.executionSurface.recommendation, 'required', `sandbox recommendation on: ${command}`);
+
+    const mcpResult = await callTool('gate_check', {
+      tool_name: 'Bash',
+      tool_input: { command },
+    });
+    const verdict = JSON.parse(mcpResult.content[0].text);
+    // Hard floors that gate_check blocks by default: the catastrophic clean-force command, and an
+    // unfiltered `find ... -delete` (find-delete-broad, the bulk-destroy gates from 03645e9).
+    // Every other variant here still warns.
+    const expected = /^git clean\b|^find\b[^;&|]*\s-delete\b/.test(command) ? 'block' : 'warn';
+    assert.equal(verdict.decision, expected, `gate_check should ${expected} (not allow) on: ${command}`);
+    assert.equal(verdict.flagged, true, `gate_check should set flagged=true on: ${command}`);
+  }
+  const harnessVariants = [
+    ['exec_command', { cmd: 'rmdir /s /q "D:\\projects\\old"' }],
+    ['pwsh', { command: 'Remove-Item -Recurse -Force D:\\projects\\old' }],
+    ['local_shell', { command: ['bash', '-lc', 'find $T -type f -delete'] }],
+    ['Bash', { command: ['cmd', '/c', 'del /s /q C:\\temp\\*'] }],
+  ];
+  for (const [hTool, hInput] of harnessVariants) {
+    const sentinel = evaluateWorkflowSentinel(hTool, hInput, {
+      feedbackDir,
+      feedbackOptions: { feedbackDir },
+      memoryGuard: { mode: 'allow', reason: '' },
+    });
+    assert.equal(sentinel.decision, 'warn', `sentinel should warn on harness call ${hTool}`);
+    assert.equal(sentinel.drivers.some((d) => d.key === 'destructive_delete'), true);
+  }
+
+  const safeCommands = [
+    "find . -name '*.log'",
+    'rmdir emptydir',
+  ];
+  for (const command of safeCommands) {
+    const sentinel = evaluateWorkflowSentinel('Bash', { command }, {
+      feedbackDir,
+      feedbackOptions: { feedbackDir },
+      memoryGuard: { mode: 'allow', reason: '' },
+    });
+    assert.equal(sentinel.decision, 'allow', `sentinel should allow: ${command}`);
+    assert.equal(
+      sentinel.drivers.some((driver) => driver.key === 'destructive_delete'),
+      false,
+      `sentinel should not add destructive_delete driver on: ${command}`
+    );
+
+    const mcpResult = await callTool('gate_check', {
+      tool_name: 'Bash',
+      tool_input: { command },
+    });
+    const verdict = JSON.parse(mcpResult.content[0].text);
+    assert.equal(verdict.decision, 'allow', `gate_check should allow: ${command}`);
+    assert.equal(verdict.flagged, false, `gate_check should set flagged=false on: ${command}`);
+  }
 });

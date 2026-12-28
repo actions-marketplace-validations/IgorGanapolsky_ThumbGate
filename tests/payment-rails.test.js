@@ -8,7 +8,7 @@ const path = require('node:path');
 const ROOT = path.join(__dirname, '..');
 
 test('payment rails doc pins Stripe, PayPal, and Merchant of Record roles', () => {
-  const doc = fs.readFileSync(path.join(ROOT, 'docs', 'PAYMENT_RAILS.md'), 'utf8');
+  const doc = fs.readFileSync(path.join(ROOT, 'docs', 'business', 'PAYMENT_RAILS.md'), 'utf8');
 
   assert.match(doc, /Stripe primary/);
   assert.match(doc, /PayPal fallback/);
@@ -29,8 +29,9 @@ test('workflow migration checklist routes payment through the intent gate', () =
     'utf8',
   );
 
-  assert.match(page, /Start \$499 diagnostic/);
-  assert.match(page, /href="\/diagnostic\?/);
-  assert.match(page, /Alternative payment rails are offered only after email-backed confirmation/);
+  // The $499 diagnostic is retired (410); the CTA requests a team pilot.
+  assert.match(page, /href="\/pilot\?[^"]*"[^>]*>Request a team pilot</);
+  assert.doesNotMatch(page, /href="\/diagnostic|Start \$499 diagnostic/);
+  assert.doesNotMatch(page, /\$499|Setup Sprint/);
   assert.doesNotMatch(page, /optional-payment-link|CHECKOUT_URL|buy\.stripe\.com|paypal\.com/);
 });

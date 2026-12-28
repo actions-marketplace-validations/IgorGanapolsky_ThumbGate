@@ -64,8 +64,8 @@ test('codex plugin manifest uses ThumbGate branding and local MCP config', () =>
   assert.equal(plugin.repository, 'https://github.com/IgorGanapolsky/ThumbGate');
   assert.equal(plugin.mcpServers, './.mcp.json');
   assert.match(plugin.description, /thumbs-down/i);
-  assert.match(plugin.description, /repeat-blocking pre-action check/i);
-  assert.match(plugin.interface.shortDescription, /repeat-blocking pre-action check/i);
+  assert.match(plugin.description, /pre-action check that flags the repeat/i);
+  assert.match(plugin.interface.shortDescription, /pre-action check that flags the repeat/i);
   assert.match(plugin.interface.longDescription, /risky commands, edits, deploys, publishes, (?:and )?PR actions/i);
   assert.match(plugin.interface.longDescription, /future sessions/i);
   assert.doesNotMatch(plugin.description, /82%/);
@@ -121,7 +121,7 @@ test('codex plugin install UX research keeps CLI first and zip last', () => {
 });
 
 test('root README promotes the Codex plugin as a first-class install path', () => {
-  const readme = fs.readFileSync(path.join(root, 'README.md'), 'utf-8');
+  const readme = (fs.readFileSync(path.join(root, 'README.md'), 'utf-8') + '\n' + fs.readFileSync(path.join(root, 'docs', 'README-DETAILS.md'), 'utf-8'));
 
   assert.match(readme, /Install Codex Plugin/);
   assert.match(readme, /Open the Codex plugin install page/i);

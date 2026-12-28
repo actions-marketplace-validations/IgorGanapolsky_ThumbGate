@@ -9,8 +9,9 @@ const {
 
 const DEFAULT_REPO = 'IgorGanapolsky/ThumbGate';
 const DEFAULT_RAILWAY_SERVICE = 'thumbgate';
-const DEFAULT_FETCH_TIMEOUT_MS = 15000;
-const DEFAULT_COMMAND_TIMEOUT_MS = 30000;
+// The lifetime hosted summary takes about 32s (30d about 13s), so 15s fell back to local data and blamed the key.
+const DEFAULT_FETCH_TIMEOUT_MS = 45000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 60000;
 const HOSTED_WINDOWS = ['today', '30d', 'lifetime'];
 const RUNTIME_KEYS = [
   'THUMBGATE_FEEDBACK_DIR',
@@ -304,17 +305,11 @@ function buildDiagnosis({ publicProbe, hostedAudit }) {
     )
   );
   const gaRuntimeMissing = runtimePresenceKnown && !runtimePresence.THUMBGATE_GA_MEASUREMENT_ID;
-  const sprintCheckoutRuntimeMissing = runtimePresenceKnown && (
-    !runtimePresence.THUMBGATE_SPRINT_DIAGNOSTIC_CHECKOUT_URL ||
-    !runtimePresence.THUMBGATE_WORKFLOW_SPRINT_CHECKOUT_URL
-  );
 
   let primaryIssue = 'inconclusive';
   if (trackingImplemented && telemetryIngressWorking && hostedSummaryWorking && hostedTrafficObserved) {
     if (gaRuntimeMissing) {
       primaryIssue = 'ga4_runtime_config_gap';
-    } else if (sprintCheckoutRuntimeMissing) {
-      primaryIssue = 'paid_sprint_checkout_config_gap';
     } else if (ownerTestRevenueOnly) {
       primaryIssue = 'owner_test_revenue_only';
     } else if (hostedRevenueObserved) {
@@ -337,11 +332,14 @@ function buildDiagnosis({ publicProbe, hostedAudit }) {
   if (gaRuntimeMissing) {
     gaps.push('GA4 runtime env is missing in Railway');
   }
+  // The Sprint payment links fall back to working built-in links (scripts/hosted-config.js), which is what
+  // the server reports as configured. An unset env var is a note, not a gap, so the two reports agree.
+  const notes = [];
   if (runtimePresenceKnown && !runtimePresence.THUMBGATE_SPRINT_DIAGNOSTIC_CHECKOUT_URL) {
-    gaps.push('Workflow Hardening Diagnostic payment link env is missing in Railway');
+    notes.push('Workflow Hardening Diagnostic payment link uses the built-in link (no Railway override)');
   }
   if (runtimePresenceKnown && !runtimePresence.THUMBGATE_WORKFLOW_SPRINT_CHECKOUT_URL) {
-    gaps.push('Workflow Hardening Sprint payment link env is missing in Railway');
+    notes.push('Setup Sprint payment link uses the built-in link (no Railway override)');
   }
   if (runtimePresenceKnown && !runtimePresence.THUMBGATE_PUBLIC_APP_ORIGIN) {
     gaps.push('THUMBGATE_PUBLIC_APP_ORIGIN is not explicitly set in Railway runtime');
@@ -365,6 +363,7 @@ function buildDiagnosis({ publicProbe, hostedAudit }) {
     hostedAuditMethod: hostedAudit?.auditMethod || 'unknown',
     primaryIssue,
     gaps,
+    notes,
   };
 }
 
@@ -377,18 +376,20 @@ function formatWindowBlock(label, summary = {}) {
   const sprintLeads = pipeline.workflowSprintLeads || {};
   const interstitialViews = Number(ctas.checkoutInterstitialViews || 0);
   const interstitialClicks = Number(ctas.checkoutInterstitialClicks || 0);
-  const proConfirms = Number(ctas.checkoutInterstitialProConfirms || 0);
+  const proHandoffClicks = Number(ctas.checkoutInterstitialProConfirms || 0);
+  const paidConfirms = Number(ctas.paidConfirmations ?? ctas.checkoutPaidConfirmations ?? traffic.checkoutPaidConfirmations ?? 0);
+  const paidConfirmSuffix = paidConfirms ? `, stripePaidConfirms ${paidConfirms}` : '';
   const workflowClicks = Number(ctas.checkoutInterstitialWorkflowIntakeClicks || 0);
   const teamPathClicks = Number(ctas.checkoutInterstitialTeamPathClicks || 0);
   const diagnosticClicks = Number(ctas.checkoutInterstitialDiagnosticCheckoutClicks || 0);
   const sprintCheckoutClicks = Number(ctas.checkoutInterstitialWorkflowSprintCheckoutClicks || 0);
   const botDeflections = Number(ctas.checkoutBotDeflections || 0);
-  const intentSuffix = interstitialViews || interstitialClicks || proConfirms || workflowClicks || teamPathClicks || diagnosticClicks || sprintCheckoutClicks || botDeflections
-    ? `, checkoutIntent views ${interstitialViews}, clicks ${interstitialClicks}, stripeConfirms ${proConfirms}, intakeClicks ${workflowClicks}, teamPathClicks ${teamPathClicks}, diagnosticClicks ${diagnosticClicks}, sprintCheckoutClicks ${sprintCheckoutClicks}, botDeflections ${botDeflections}`
+  const intentSuffix = interstitialViews || interstitialClicks || proHandoffClicks || workflowClicks || teamPathClicks || diagnosticClicks || sprintCheckoutClicks || botDeflections || paidConfirms
+    ? `, checkoutIntent views ${interstitialViews}, clicks ${interstitialClicks}, stripeHandoffClicks ${proHandoffClicks}${paidConfirmSuffix}, intakeClicks ${workflowClicks}, teamPathClicks ${teamPathClicks}, diagnosticClicks ${diagnosticClicks}, sprintCheckoutClicks ${sprintCheckoutClicks}, botDeflections ${botDeflections}`
     : '';
 
   return [
-    `${label}: visitors ${traffic.visitors || 0}, pageViews ${traffic.pageViews || 0}, checkoutStarts ${traffic.checkoutStarts || 0}, paidOrders ${revenue.paidOrders || 0}, bookedRevenue ${centsToDollars(revenue.bookedRevenueCents || 0)}, sprintLeads ${sprintLeads.total || 0}, signups ${signups.uniqueLeads || 0}${intentSuffix}`,
+    `${label}: visitors ${traffic.visitors || 0}, pageViews ${traffic.pageViews || 0}, checkoutStarts ${traffic.checkoutStarts || 0}, paidOrders ${revenue.paidOrders || 0}, bookedRevenue ${centsToDollars(revenue.bookedRevenueCents || 0)}, sprintLeads ${sprintLeads.total || 0}, checkoutSessions ${signups.checkoutSessionsCreated ?? signups.uniqueLeads ?? 0}, emailSignups ${signups.emailSignups ?? 0}${intentSuffix}`,
   ];
 }
 
@@ -452,15 +453,23 @@ function formatReport(report) {
 
   lines.push(
     '',
-    `30d attribution coverage: ${formatRatio(report.hostedAudit.summaries['30d'].dataQuality.attributionCoverage)}`,
-    `30d telemetry coverage: ${formatRatio(report.hostedAudit.summaries['30d'].dataQuality.telemetryCoverage)}`,
+    `30d attribution coverage: ${formatRatio(report.hostedAudit?.summaries?.['30d']?.dataQuality?.attributionCoverage)}`,
+    `30d telemetry coverage: ${formatRatio(report.hostedAudit?.summaries?.['30d']?.dataQuality?.telemetryCoverage)}`,
   );
 
-  if (report.diagnosis.gaps.length) {
+  if (report.diagnosis?.gaps?.length) {
     lines.push('');
     lines.push('Gaps:');
     for (const gap of report.diagnosis.gaps) {
       lines.push(`- ${gap}`);
+    }
+  }
+
+  if (report.diagnosis?.notes?.length) {
+    lines.push('');
+    lines.push('Notes:');
+    for (const note of report.diagnosis.notes) {
+      lines.push(`- ${note}`);
     }
   }
 
@@ -603,6 +612,8 @@ function buildRailwayAuditSnippet({
             accept: 'application/json',
           },
         });
+        // An error answer is JSON too. Read as a summary it would print as $0.00 of hosted revenue.
+        if (!response.ok) throw new Error('Hosted billing summary ' + window + ' returned ' + response.status);
         const payload = await response.json();
         summaries[window] = {
           status: response.status,

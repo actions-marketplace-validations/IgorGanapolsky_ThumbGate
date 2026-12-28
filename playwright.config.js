@@ -8,6 +8,9 @@ const isCI = !!process.env.CI;
 
 module.exports = defineConfig({
   testDir: './tests/e2e',
+  // Browser specs only. tests/e2e/one-count.e2e.test.js is a node:test file (npm run test:statusline) that swaps
+  // HOME when loaded; collected here it moved every later test's browser cache and failed them all.
+  testMatch: '**/*.spec.js',
   fullyParallel: true,
   forbidOnly: isCI,
   retries: isCI ? 2 : 0,
@@ -21,6 +24,10 @@ module.exports = defineConfig({
   },
   use: {
     baseURL,
+    // Flashwright (drop-in Playwright fork, see docs/agents/browser-testing.md):
+    // keep a fresh context per test so sign-in and cookie tests never share state.
+    // Pristine Playwright ignores this option.
+    isolation: 'strict',
     trace: 'on-first-retry',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',

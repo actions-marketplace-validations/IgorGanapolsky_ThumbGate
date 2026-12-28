@@ -2,6 +2,10 @@
 
 See CLAUDE.md and AGENTS.md.
 
+## Install route
+
+Gemini CLI: `curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh && thumbgate init --agent gemini`. Never `npx thumbgate` (npm is frozen at 1.93.0). Full route: CLAUDE.md.
+
 When using Gemini inside this repo, use the local dev ThumbGate wiring defined in `.mcp.json`.
 
 Key: Always dogfood the latest local changes before publishing.
@@ -17,7 +21,7 @@ Key: Always dogfood the latest local changes before publishing.
   only draining PRs. Record unavailable local integrations and continue with
   deterministic `gh`, git, and repository checks, which remain authoritative.
 - Merge only review-complete PRs with terminal-green required checks, using
-  `npm run pr:manage` and Trunk. Never approve, dismiss, bypass, or weaken a
+  `npm run ship` (the `/ship` gate). Never approve, dismiss, bypass, or weaken a
   human-review or branch-protection requirement.
 - Classify orphan branches before cleanup and preserve unique commits before
   deleting a branch or worktree.
@@ -74,7 +78,7 @@ For every explicit PR-management and system-hygiene session:
 1. Read `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md`; query local ThumbGate memory.
 2. Reconcile GitHub Issues and Actions, standalone Copilot CLI advice, Linear AI when authenticated, and `~/Documents/AI-Agent-Sync`. Deterministic git and GitHub evidence remain authoritative.
 3. Classify every open PR and every remote branch without an open PR. Never approve a PR or bypass branch protection.
-4. Submit only terminal-green, review-complete PRs through `npm run pr:manage` and Trunk.
+4. Land only terminal-green, review-complete PRs with `npm run ship`.
 5. Remove only verified-disposable branches, clean worktrees, dormant files, and logs, with before/after counts.
 6. Verify required CI on the exact resulting `main` SHA and run the standard clean-worktree verification suite.
 7. Record lessons in local memory and report whether memory helped or hindered.
@@ -84,3 +88,20 @@ Use **“Done merging PRs. CI passing. System hygiene complete. Ready for next s
 ## Code search (Graphify-Labs)
 
 See `docs/agents/code-search.md`. Run `npm run graphify:setup` then `.graphify-venv/bin/graphify query`.
+
+## Meko Datapack honesty
+
+Five planes on existing rails: datapacks (4-field scope), episodic memory, rubric-promoted learnings, SHA-256 artifacts, decision traces. Never vendor YugabyteDB or rely on passive databases without PreToolUse firewalls. `node scripts/meko-datapack-honesty.js --json` · skill `meko-datapack-honesty-not-clone`.
+
+## Mintlify State of Knowledge honesty
+
+Knowledge as operational infrastructure: pre-action freshness diodes, poison prevention (deprecated APIs, unsafe scripts), and non-docs surface federation. Never vendor Mintlify SaaS or build docsite generators. `node scripts/mintlify-knowledge-honesty.js --json` · skill `mintlify-knowledge-honesty-not-clone`.
+
+## ReAct GraphRAG queries go through gate_check
+
+When a Gemini agent runs a GraphRAG traversal, wrap its graph tools with `createGatedGraphTools` from `evals/graphrag-moe-jit/runner.js` (or use `runEvalCase`) instead of querying the graph directly. It drives the existing pipelines in `scripts/agentic-prompt-pipelines.js`: context is trimmed just in time, the Claude/Gemini router picks a stack, then the ReAct loop runs. Each Cypher query must pass the read-only deny check (no CREATE, MERGE, DELETE, SET, REMOVE, DROP, LOAD CSV, apoc or dbms calls), the schema-first check (every label and relationship appears in `get_graph_schema` output), and the stdio MCP `gate_check` tool. Only `allow` runs the query; `warn`, `block` and `error` count as a failed attempt, and the traversal halts after 3. Spec: `evals/graphrag-moe-jit/SPEC.md`. Test: `npm run test:graphrag-moe-jit-evals`.
+
+
+## Session protocol: PR & branch hygiene
+
+See [docs/agents/session-protocol.md](docs/agents/session-protocol.md).

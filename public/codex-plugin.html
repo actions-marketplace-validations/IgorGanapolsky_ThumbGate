@@ -11,6 +11,8 @@
 <meta property="og:description" content="CLI-first Codex setup with auto-updating MCP, hooks, and a portable plugin bundle for review or marketplace workflows.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://thumbgate.ai/codex-plugin">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <link rel="canonical" href="https://thumbgate.ai/codex-plugin">
 <link rel="llm-context" href="/llm-context.md" type="text/markdown">
 
@@ -21,7 +23,7 @@
   "name": "ThumbGate for Codex",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "macOS, Linux, Windows with Node.js",
-  "description": "ThumbGate for Codex installs an MCP server and hook launcher that resolves thumbgate@latest at startup, captures thumbs-up/down feedback, and enforces Pre-Action Checks before risky agent actions run. The supported fast path is npx thumbgate init --agent codex; the zip is a portable plugin bundle, not a double-click desktop installer.",
+  "description": "ThumbGate for Codex installs an MCP server and hook launcher from SHA-256-verified GitHub Releases (install.sh / install.ps1), captures thumbs-up/down feedback, and enforces Pre-Action Checks on Codex shell commands before risky actions run. The supported fast path is thumbgate init --agent codex; the zip is a portable plugin bundle, not a double-click desktop installer.",
   "url": "https://thumbgate.ai/codex-plugin",
   "downloadUrl": "https://github.com/IgorGanapolsky/ThumbGate/releases/latest/download/thumbgate-codex-plugin.zip",
   "installUrl": "https://thumbgate.ai/codex-plugin",
@@ -55,7 +57,7 @@
       "name": "Does the ThumbGate Codex MCP server update automatically?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "The Codex MCP and hook launcher resolves thumbgate@latest when Codex starts. After a new npm release is published, restarting Codex lets the launcher install the latest runtime into the local ThumbGate runtime cache before it serves MCP or checks gates."
+        "text": "The Codex MCP and hook launcher runs from the SHA-256-verified GitHub Releases install (thumbgate.ai/install.sh on macOS/Linux/WSL or thumbgate.ai/install.ps1 on Windows) rather than the frozen npm registry. Run thumbgate update (or rerun the installer) and restart Codex to pick up a newer release."
       }
     },
     {
@@ -71,7 +73,7 @@
       "name": "What is the fastest Codex install path?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Run npx thumbgate init --agent codex for the automatic local setup. Use the standalone Codex plugin bundle only when you want a portable plugin folder for review, marketplace wiring, offline handoff, or a Codex build that exposes local plugin import."
+        "text": "Run thumbgate init --agent codex for the automatic local setup. Use the standalone Codex plugin bundle only when you want a portable plugin folder for review, marketplace wiring, offline handoff, or a Codex build that exposes local plugin import."
       }
     },
     {
@@ -79,7 +81,7 @@
       "name": "Does the release zip install itself in Codex Desktop?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "No. The zip is not a double-click installer. Extract it and install the folder through a Codex plugin directory or marketplace flow if your Codex build exposes one. Otherwise use npx thumbgate init --agent codex."
+        "text": "No. The zip is not a double-click installer. Extract it and install the folder through a Codex plugin directory or marketplace flow if your Codex build exposes one. Otherwise use thumbgate init --agent codex."
       }
     }
   ]
@@ -216,7 +218,7 @@
     <a href="/guide">Setup Guide</a>
     <a href="/dashboard">Dashboard</a>
     <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub</a>
-    <a href="https://www.npmjs.com/package/thumbgate" target="_blank" rel="noopener">npm</a>
+    <a href="https://thumbgate.ai/install" target="_blank" rel="noopener">Install ThumbGate</a>
   </div>
 </nav>
 
@@ -226,7 +228,7 @@
       <div class="eyebrow">Codex MCP plugin + Pre-Action Checks</div>
       <h1>Give Codex a thumbs-down once. Catch the repeat before it runs again.</h1>
       <p class="sub" style="font-size:13px;opacity:0.85;">Updated: <time datetime="2026-04-20">2026-04-20</time> · by <a href="https://github.com/IgorGanapolsky" style="color:inherit;">Igor Ganapolsky</a></p>
-      <p class="sub">ThumbGate wires Codex into local-first feedback memory, MCP tools, and hook enforcement. The launcher resolves <code>thumbgate@latest</code> when Codex starts, so published npm fixes reach your active MCP server after a restart.</p>
+      <p class="sub">ThumbGate wires Codex into local-first feedback memory, MCP tools, and shell-command hook enforcement. Install from SHA-256-verified GitHub Releases (<code>install.sh</code> or <code>install.ps1</code>) and run <code>thumbgate update</code> when a new release ships.</p>
       <div class="actions">
         <a class="button primary" href="/guide" onclick="if(typeof plausible==='function')plausible('codex_cli_setup')">Install with CLI setup</a>
         <a class="button secondary" href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/plugins/codex-profile/INSTALL.md" target="_blank" rel="noopener">Read install docs</a>
@@ -238,8 +240,8 @@
         <a href="/checkout/pro?utm_source=codex&utm_medium=plugin_page&utm_campaign=codex_plugin_follow_on&utm_content=pro&campaign_variant=pro_follow_on&offer_code=CODEX-PRO_FOLLOW_ON&cta_id=codex_pro_follow_on&cta_placement=plugin_page&plan_id=pro&surface=codex_plugin">Upgrade after one caught repeat</a>
         <a href="/?utm_source=codex&utm_medium=plugin_page&utm_campaign=codex_team_follow_on&utm_content=workflow_sprint&campaign_variant=teams_follow_on&offer_code=CODEX-TEAMS_FOLLOW_ON&cta_id=codex_team_follow_on&cta_placement=plugin_page&surface=codex_plugin#workflow-sprint-intake">Team workflow sprint</a>
       </nav>
-      <pre class="terminal">$ npx thumbgate init --agent codex
-$ npx thumbgate feedback-self-test
+      <pre class="terminal">$ thumbgate init --agent codex
+$ thumbgate feedback-self-test
 # Writes ~/.codex/config.toml and ~/.codex/config.json
 # Restart Codex, then confirm ThumbGate is enabled in Plugins or MCP settings</pre>
     </div>
@@ -251,12 +253,12 @@ $ npx thumbgate feedback-self-test
       <p>If Codex settings show the <code>thumbgate</code> MCP server toggled on, Codex can call the local ThumbGate tools. Typed feedback still needs useful context before it becomes a durable rule.</p>
     </div>
     <div class="tile">
-      <h3>Latest runtime on restart</h3>
-      <p>The Codex launcher installs <code>thumbgate@latest</code> into <code>~/.thumbgate/runtime</code> before running MCP or gate checks. A new npm publish reaches Codex after the app restarts.</p>
+      <h3>Verified GitHub Releases runtime</h3>
+      <p>Install via <code>install.sh</code> on macOS/Linux/WSL (Codex hooks use a POSIX shell; use <code>install.ps1</code> for the standalone Windows CLI) from SHA-256-verified GitHub Releases. Once the local runtime is installed, hooks use it directly and only fall back if the cached runtime is missing. Run <code>thumbgate update</code> and restart Codex to pick up a newer release.</p>
     </div>
     <div class="tile">
-      <h3>Checks before action</h3>
-      <p>Pre-Action Checks evaluate commands, file edits, publishes, merges, and other high-risk actions before execution. Bad repeats are flagged and logged before they burn time or tokens — and hard-blocked for secret exfiltration and guardrail-tampering by default (destructive deletes, force-push, and supply-chain warn by default) or when strict enforcement is enabled.</p>
+      <h3>Checks before shell action</h3>
+      <p>Codex Pre-Action Checks evaluate shell commands (including command-line file changes, publishes, and merges) before execution; native non-shell file-edit tools are not intercepted by Codex's <code>PreToolUse</code> hook. Bad repeats are flagged and logged before they burn time or tokens — and hard-blocked by default for catastrophic commands (force-push, git reset --hard, rm -rf on home or root, DROP TABLE, cloud wipes), secret exfiltration and guardrail-tampering. Everything else, supply-chain risks included, warns by default and hard-blocks when strict enforcement is enabled.</p>
     </div>
   </section>
 
@@ -284,8 +286,8 @@ $ npx thumbgate feedback-self-test
     <div>
       <div class="eyebrow">What Codex gets</div>
       <h2>MCP memory, hook checks, and a dashboard lane in the same install path.</h2>
-      <p>Use <code>npx thumbgate init --agent codex</code> when you want the shortest path on this machine. Use the standalone zip only when you need a portable plugin folder for audit, offline handoff, marketplace wiring, or a Codex build that exposes local plugin import.</p>
-      <p class="status">The Codex launcher checks npm on startup. Restart Codex after a ThumbGate publish to let the MCP server and hook bundle pick up the latest runtime.</p>
+      <p>Use <code>thumbgate init --agent codex</code> when you want the shortest path on this machine. Use the standalone zip only when you need a portable plugin folder for audit, offline handoff, marketplace wiring, or a Codex build that exposes local plugin import.</p>
+      <p class="status">Install from SHA-256-verified GitHub Releases (<code>install.sh</code> on macOS/Linux/WSL for Codex hooks, or <code>install.ps1</code> for the native Windows CLI). Run <code>thumbgate update</code> and restart Codex whenever you want the latest release.</p>
     </div>
     <figure class="proof">
       <img src="/assets/codex-thumbgate-statusbar-test.svg" alt="Codex terminal footer test lane with ThumbGate status and enforcement proof.">
@@ -299,7 +301,7 @@ $ npx thumbgate feedback-self-test
     <div class="steps">
       <div class="step">
         <h3>1. Automatic setup</h3>
-        <p>Run <code>npx thumbgate init --agent codex</code>. ThumbGate writes the MCP server block and hook bundle into your Codex config files.</p>
+        <p>Run <code>thumbgate init --agent codex</code>. ThumbGate writes the MCP server block and hook bundle into your Codex config files.</p>
       </div>
       <div class="step">
         <h3>2. Plugin directory</h3>
@@ -318,7 +320,7 @@ $ npx thumbgate feedback-self-test
     <div class="steps">
       <div class="step">
         <h3>Use first</h3>
-        <p><code>npx thumbgate init --agent codex</code> is the supported self-serve path. It configures MCP, hooks, and the status line without asking the user to understand plugin internals.</p>
+        <p><code>thumbgate init --agent codex</code> is the supported self-serve path. It configures MCP, hooks, and the status line without asking the user to understand plugin internals.</p>
       </div>
       <div class="step">
         <h3>Use when available</h3>
@@ -342,7 +344,7 @@ $ npx thumbgate feedback-self-test
     </div>
     <div class="tile">
       <h3>Team motion starts with one workflow</h3>
-      <p>If your buyer already named one repeated workflow failure, one owner, and one approval boundary, route them to the Workflow Hardening Sprint instead of a generic plugin pitch.</p>
+      <p>If your buyer already named one repeated workflow failure, one owner, and one approval boundary, route them to the team pilot instead of a generic plugin pitch.</p>
     </div>
   </section>
 
@@ -353,6 +355,10 @@ $ npx thumbgate feedback-self-test
       <div class="faq">
         <h3>Is the MCP server always on?</h3>
         <p>It is on when the Codex MCP settings toggle is enabled and the configured command can start successfully. In the Codex app, the blue toggle next to <code>thumbgate</code> is the visible check.</p>
+      </div>
+      <div class="faq">
+        <h3>What does a thumbs up do?</h3>
+        <p>With one concrete sentence of context, a thumbs up is saved as a success lesson and counted in your stats. It does not create, loosen or lift a check. Only repeated thumbs-downs become checks.</p>
       </div>
       <div class="faq">
         <h3>Does bare feedback become a rule?</h3>

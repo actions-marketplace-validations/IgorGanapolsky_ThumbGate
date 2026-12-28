@@ -4,7 +4,6 @@ const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawnSync } = require('child_process');
 const path = require('path');
-const { PRO_MONTHLY_PAYMENT_LINK } = require('../scripts/commercial-offer');
 
 const POSTINSTALL = path.join(__dirname, '..', 'bin', 'postinstall.js');
 
@@ -37,7 +36,7 @@ describe('postinstall banner', () => {
     assert.equal(stdout, '', 'stdout should be empty');
   });
 
-  it('includes trial banner and the single managed-gate cash path in stderr output', () => {
+  it('includes trial banner and the team pilot request in stderr output', () => {
     const { stderr, exitCode } = runPostinstall();
     assert.equal(exitCode, 0);
     assert.ok(stderr.includes('ThumbGate'), 'should mention ThumbGate');
@@ -47,8 +46,9 @@ describe('postinstall banner', () => {
     assert.match(stderr, /unlimited rules/i, 'should list trial features');
     assert.match(stderr, /Lesson search/i, 'should mention lesson search');
     assert.match(stderr, /DPO export/i, 'should mention DPO export');
-    assert.match(stderr, /thumbgate\.ai\/diagnostic/i, 'should include managed-gate URL');
-    assert.match(stderr, /\$499 one-time/i, 'should name the single promoted offer');
+    assert.match(stderr, /thumbgate\.ai\/pilot/i, 'should include the team pilot URL');
+    assert.match(stderr, /14-day pilot/i, 'should name the team pilot');
+    assert.doesNotMatch(stderr, /\$499|thumbgate\.ai\/diagnostic/i, 'the $499 Setup Sprint is retired');
     assert.doesNotMatch(stderr, /\$19|Keep Pro/i);
     assert.doesNotMatch(stderr, /optional hosted API key/i);
   });
@@ -65,5 +65,28 @@ describe('postinstall banner', () => {
     assert.equal(exitCode, 0);
     assert.equal(stdout.trim(), '', 'should produce no stdout when nudge disabled');
     assert.equal(stderr.trim(), '', 'should produce no stderr when nudge disabled');
+  });
+
+  it('a global install with a stale hook runtime still exits 0 and prints the banner', () => {
+    const fs = require('fs');
+    const os = require('os');
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-postinstall-home-'));
+    try {
+      const pkgDir = path.join(home, '.thumbgate', 'runtime', 'node_modules', 'thumbgate');
+      fs.mkdirSync(pkgDir, { recursive: true });
+      fs.writeFileSync(path.join(pkgDir, 'package.json'), JSON.stringify({ version: '0.0.1' }));
+      const { stderr, exitCode } = runPostinstall({ HOME: home, USERPROFILE: home, npm_config_global: 'true', THUMBGATE_NO_AUTO_UPDATE: '1' });
+      assert.equal(exitCode, 0);
+      assert.ok(stderr.includes('ThumbGate'));
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('postinstall is banner only', () => {
+  it('does not load the runtime updater or spawn anything', () => {
+    const src = require('fs').readFileSync(POSTINSTALL, 'utf8');
+    assert.ok(!/runtime-auto-update|child_process|spawn|exec\(|execSync|fetch\(|https?\.request/.test(src.replace(/https?:\/\/[^\s'`]+/g, '')));
   });
 });

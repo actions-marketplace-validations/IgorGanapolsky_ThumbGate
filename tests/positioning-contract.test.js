@@ -16,20 +16,19 @@ function readJson(relativePath) {
 test('package metadata leads with the concrete enforcement contract', () => {
   const packageJson = readJson('package.json');
 
-  assert.match(packageJson.description, /ThumbGate Pre-Action Checks/i);
-  assert.match(packageJson.description, /repeated failures/i);
-  assert.match(packageJson.description, /hard-block detected secret leaks/i);
-  assert.match(packageJson.description, /strict mode/i);
+  // config/product-facts.json owns the positioning; scripts/product-facts.js --check enforces the copies.
+  assert.equal(packageJson.description, require('../config/product-facts.json').positioning.packageDescription);
+  assert.match(packageJson.description, /deny catastrophic commands and secret leaks by default/i);
   assert.doesNotMatch(packageJson.description, /every mistake|every thumbs-down/i);
   assert.doesNotMatch(packageJson.description, /Universal Context & Memory Layer/i);
 });
 
 test('README explains the observed feedback and enforcement boundaries', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
 
   assert.match(readme, /Accepted feedback is stored as local lessons/i);
-  assert.match(readme, /Repeated concrete failures can become prevention rules/i);
-  assert.match(readme, /warn and log by default/i);
+  assert.match(readme, /Repeated concrete failures become prevention rules that warn by default/i);
+  assert.match(readme, /warns and counts its fires/i);
   assert.match(readme, /hard-blocks detected secret leaks and two direct self-disable command classes by default/i);
   assert.match(readme, /terminate the ThumbGate gate process or enable its bypass environment override/i);
   assert.match(readme, /THUMBGATE_STRICT_ENFORCEMENT=1/i);
@@ -37,7 +36,7 @@ test('README explains the observed feedback and enforcement boundaries', () => {
 });
 
 test('public surfaces lead with outcomes instead of infrastructure abstractions', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
   const landingPage = readText(path.join('public', 'index.html'));
   const llms = readText(path.join('.well-known', 'llms.txt'));
   const gptInstructions = readText(path.join('docs', 'chatgpt-gpt-instructions.md'));
@@ -48,36 +47,38 @@ test('public surfaces lead with outcomes instead of infrastructure abstractions'
     assert.match(surface, /Pre-Action Checks/i);
   }
 
-  assert.match(readme, /AI coding agents repeat mistakes/i);
+  assert.match(readme, /ThumbGate checks an AI coding agent's actions before they run/i);
   assert.match(readme, /evaluate the proposed tool call before execution/i);
-  assert.match(landingPage, /Stop AI agent mistakes before they cost you/i);
+  assert.match(landingPage, /Safety brake for your AI assistant<\/p>/i);
+  assert.ok(landingPage.includes(require('../config/product-facts.json').positioning.lede), 'landing hero lede comes from the product facts');
+  assert.doesNotMatch(landingPage, /a second one makes it a hard deny|makes a deny rule/i, 'since 1.59.0 thumbs-down rules warn by default');
   assert.match(landingPage, /allowed, warned, or denied/i);
-  assert.match(landingPage, /one configured local gate/i);
+  assert.match(landingPage, /Free local PreToolUse gates/i);
   assert.match(gptInstructions, /Sell outcomes before infrastructure/i);
   assert.doesNotMatch(landingPage, /Global enforcement/i);
   assert.doesNotMatch(readme, /Behavior control system/i);
 });
 
-test('README keeps the business sprint-first while preserving the Pro side lane', () => {
-  const readme = readText('README.md');
+test('README routes teams to the pilot while preserving the Pro side lane', () => {
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
 
-  assert.match(readme, /Enterprise intake path/i);
+  assert.match(readme, /Team path/i);
   assert.match(readme, /Local technical path/i);
   assert.match(readme, /First-dollar activation path/i);
   assert.match(readme, /what repeated AI mistake would be worth catching before the tool executes/i);
   assert.match(readme, /Native ChatGPT rating buttons are not the ThumbGate capture path/i);
   assert.match(readme, /install the CLI and use `init` plus the documented setup/i);
-  assert.match(readme, /Workflow Hardening Sprint/i);
+  assert.match(readme, /14-day team pilot/i);
+  assert.doesNotMatch(readme, /\$499|Setup Sprint/i);
   assert.match(readme, /Paid path for individual operators/i);
   assert.match(readme, /self-serve side lane/i);
-  assert.match(readme, /https:\/\/thumbgate\.ai\/checkout\/pro\?utm_source=github&utm_medium=readme&utm_campaign=pro_page/);
+  assert.match(readme, /https:\/\/thumbgate\.ai\/go\/pro-direct\?utm_source=github&utm_medium=readme&utm_campaign=pro_page/);
   assert.doesNotMatch(readme, /https:\/\/usethumbgate\.com/i);
 });
 
 test('README exposes prompt-shaped buyer questions with tracked guide links', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
 
-  assert.match(readme, /Workflow Hardening Sprint/i);
   assert.match(readme, /Popular buyer questions/i);
   assert.match(readme, /guides\/ai-search-topical-presence\?utm_source=github&utm_medium=readme&utm_campaign=buyer_questions/);
   assert.match(readme, /guides\/relational-knowledge-ai-recommendations\?utm_source=github&utm_medium=readme&utm_campaign=buyer_questions/);
@@ -97,13 +98,15 @@ test('README exposes prompt-shaped buyer questions with tracked guide links', ()
   assert.match(readme, /guides\/roo-code-alternative-cline\?utm_source=github&utm_medium=readme&utm_campaign=buyer_questions/);
   assert.match(readme, /https:\/\/thumbgate\.ai/);
   assert.doesNotMatch(readme, /https:\/\/usethumbgate\.com/i);
-  assert.match(readme, /\/\?utm_source=github&utm_medium=readme&utm_campaign=top_cta#workflow-sprint-intake/);
-  assert.match(readme, /\/\?utm_source=github&utm_medium=readme&utm_campaign=team_rollout#workflow-sprint-intake/);
+  // /go/diagnostic is retired (410); the README links the team pilot request.
+  assert.match(readme, /\/pilot\?utm_source=github&utm_medium=readme&utm_campaign=top_cta/);
+  assert.match(readme, /\/pilot\?utm_source=github&utm_medium=readme&utm_campaign=team_rollout/);
+  assert.doesNotMatch(readme, /\/go\/diagnostic/);
   assert.match(readme, /First Dollar Playbook/i);
 });
 
 test('README exposes the actual shipped tech stack', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
 
   assert.match(readme, /## Tech Stack/);
   assert.match(readme, /Node\.js/i);
@@ -115,11 +118,11 @@ test('README exposes the actual shipped tech stack', () => {
 });
 
 test('README keeps lesson search on Pro instead of the Free tier', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
 
   assert.match(readme, /search_lessons/i);
   assert.match(readme, /Pro operators can invoke `search_lessons` through MCP/i);
-  assert.match(readme, /npx thumbgate lessons/i);
+  assert.match(readme, /thumbgate lessons/i);
   assert.match(readme, /Free does not include recall or search/i);
   assert.doesNotMatch(readme, /Free and self-hosted users can invoke `search_lessons`/i);
 });
@@ -127,11 +130,10 @@ test('README keeps lesson search on Pro instead of the Free tier', () => {
 test('LLM context keeps the promoted offer and CLI positioning aligned with commercial truth', () => {
   const context = readText(path.join('public', 'llm-context.md'));
 
-  assert.match(context, /\$499 Managed AI Agent Workflow Gate/i);
-  assert.match(context, /one supported workflow/i);
-  assert.match(context, /60-minute working review/i);
-  assert.match(context, /regression test/i);
-  assert.match(context, /within two business days/i);
+  // The $499 Setup Sprint is retired; teams request the 14-day pilot.
+  assert.doesNotMatch(context, /\$499|Setup Sprint/i);
+  assert.match(context, /14-day team pilot/i);
+  assert.match(context, /https:\/\/thumbgate\.ai\/pilot/);
   assert.match(context, /Autoresearch Safety Pack/i);
   assert.match(context, /native-messaging-audit/i);
   assert.match(context, /background-governance/i);
@@ -151,7 +153,7 @@ test('LLM context keeps the promoted offer and CLI positioning aligned with comm
 });
 
 test('AI-visible surfaces map ThumbGate to the agentic development cycle', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
   const landingPage = readText(path.join('public', 'index.html'));
   const llms = readText(path.join('.well-known', 'llms.txt'));
   const context = readText(path.join('public', 'llm-context.md'));
@@ -164,10 +166,10 @@ test('AI-visible surfaces map ThumbGate to the agentic development cycle', () =>
     assert.match(surface, /pre-action (?:execution )?gate|pre-action boundary/i);
   }
 
-  assert.match(landingPage, /Capture feedback/i);
-  assert.match(landingPage, /Remember locally/i);
-  assert.match(landingPage, /Rank and refine/i);
-  assert.match(landingPage, /Gate the next action/i);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Capture feedback/i);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Remember locally/i);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Rank and refine/i);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Gate the next action/i);
   assert.match(landingPage, /allowed, warned, or denied/i);
   assert.match(context, /Agentic Development Cycle Alignment/);
   assert.match(llms, /Agentic development cycle fit/);
@@ -191,7 +193,7 @@ test('LLM context positions ThumbGate as AI agent security infrastructure', () =
 
   assert.match(context, /AI Agent Security Infrastructure/);
   assert.match(context, /Self-protection/);
-  assert.match(context, /Budget enforcement/);
+  assert.doesNotMatch(context, /Budget enforcement/, 'unverified claim removed in the 24 Nov 2026 honesty pass');
   assert.match(context, /Compliance mapping/);
   assert.match(context, /NIST/);
   assert.match(context, /SOC2/);
@@ -233,27 +235,29 @@ test('public landing copy stays vendor-neutral while offering Pro and Enterprise
   const congruence = readText(path.join('docs', 'MARKETING_COPY_CONGRUENCE.md'));
   const landingPage = readText(path.join('public', 'index.html'));
 
-  assert.match(congruence, /Root landing page stays vendor-neutral/i);
+  assert.match(congruence, /Root landing page leads with Claude Code/i);
   assert.match(congruence, /Do not claim a standalone VS Code extension/i);
   assert.match(landingPage, /Claude Code/i);
-  assert.match(landingPage, /Cursor/i);
+  assert.match(landingPage, /Grok Build/i);
+  // The real Grok Build plugin install command names its source path (plugins/cursor-marketplace); only other mentions are leaks.
+  assert.doesNotMatch(landingPage.split("grok plugin install 'IgorGanapolsky/ThumbGate#plugins/cursor-marketplace' --trust").join(''), /cursor-marketplace/i);
   assert.match(landingPage, /Codex/i);
-  assert.match(landingPage, /or similar agents/i);
-  assert.match(landingPage, /Managed AI Agent Workflow Gate/i);
-  assert.match(landingPage, /\$499/);
-  assert.match(landingPage, /Pro · \$19\/mo/);
-  assert.match(landingPage, /\/checkout\/pro/);
+  assert.match(landingPage, /Also works with/i);
+  assert.match(fs.readFileSync(path.join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /free local CLI/i);
+  assert.match(landingPage, /href="\/checkout\/pro"/);
+  // Pro removed from public buying path
+  // Pro removed from public buying path
   assert.doesNotMatch(landingPage, /Enterprise pilot|\/enterprise/i);
   assert.doesNotMatch(landingPage, /auto-detects supported local agent installs/i);
   assert.doesNotMatch(landingPage, /claude --mcp thumbgate/i);
 });
 
 test('GEO demand engine prioritizes action queries and proof-backed fan-out surfaces', () => {
-  const geoDemandEngine = readText(path.join('docs', 'GEO_DEMAND_ENGINE_MAR2026.md'));
+  const geoDemandEngine = readText(path.join('docs', 'business', 'GEO_DEMAND_ENGINE_MAR2026.md'));
 
   assert.match(geoDemandEngine, /Workflow Hardening Fit Checker/i);
   assert.match(geoDemandEngine, /Can AI fully satisfy this query without a click\?/i);
-  assert.match(geoDemandEngine, /Workflow Hardening Sprint/i);
+  assert.match(geoDemandEngine, /Setup Sprint/i);
   assert.match(geoDemandEngine, /Pro at \$19\/mo or \$149\/yr/i);
   assert.match(geoDemandEngine, /VERIFICATION_EVIDENCE\.md/);
   assert.match(geoDemandEngine, /COMMERCIAL_TRUTH\.md/);
@@ -267,14 +271,14 @@ test('GEO demand engine prioritizes action queries and proof-backed fan-out surf
 });
 
 test('first dollar playbook keeps the sales motion sprint-first and proof-backed', () => {
-  const playbook = readText(path.join('docs', 'FIRST_DOLLAR_PLAYBOOK.md'));
+  const playbook = readText(path.join('docs', 'business', 'FIRST_DOLLAR_PLAYBOOK.md'));
 
   assert.match(playbook, /Status: current/i);
   assert.match(playbook, /first real external dollar/i);
   assert.match(playbook, /First-dollar activation ladder/i);
   assert.match(playbook, /move a cold user from curiosity to one caught repeat/i);
   assert.match(playbook, /Do not claim ChatGPT's native rating buttons feed ThumbGate/i);
-  assert.match(playbook, /Workflow Hardening Sprint/i);
+  assert.match(playbook, /Setup Sprint/i);
   assert.match(playbook, /proof pack/i);
   assert.match(playbook, /named pilot agreement/i);
   assert.match(playbook, /COMMERCIAL_TRUTH\.md/);

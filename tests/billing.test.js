@@ -14,6 +14,7 @@ const { EventEmitter } = require('events');
 const { spawn } = require('node:child_process');
 
 const { startServer } = require('../src/api/server');
+const { activePrices } = require('./helpers/fake-stripe-prices');
 
 let tmpDir;
 const billingTestRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'billing-suite-'));
@@ -346,7 +347,7 @@ describe('billing.js — provisionApiKey', () => {
     assert.equal(subscriptionAfter.remainingCredits, null);
   });
 
-  test('cancellation tombstone blocks delayed checkout and rotation preserves recovery', () => {
+  test('cancellation tombstone blocks delayed checkout, and an old order never reveals a replaced key', () => {
     const billing = requireFreshBilling('');
     billing.disableCustomerKeys('cus_cancelled_before_provision', {
       subscriptionId: 'sub_cancelled_before_provision',
@@ -385,12 +386,13 @@ describe('billing.js — provisionApiKey', () => {
       entitlementKind: 'subscription',
     });
     const rotated = billing.rotateApiKey(original.key);
-    const recovered = billing.provisionApiKey('cus_rotation_recovery', {
+    const replayed = billing.provisionApiKey('cus_rotation_recovery', {
       orderId: 'cs_rotation_recovery',
       entitlementKind: 'subscription',
     });
-    assert.equal(recovered.key, rotated.key);
-    assert.equal(recovered.entitlementActive, true);
+    // Replacing a key cuts off everyone who had the old one, so the page after payment does not show the new one.
+    assert.equal(replayed.key, null);
+    assert.equal(billing.validateApiKey(rotated.key).valid, true);
   });
 });
 
@@ -447,7 +449,8 @@ describe('billing.js — funnel ledger', () => {
     });
     assert.equal(withEmail.customer_email, 'buyer@example.com');
     assert.equal(withoutEmail.mode, 'subscription');
-    assert.equal(withoutEmail.payment_method_collection, 'always');
+    // Pro's 14-day trial starts with no card, like Team.
+    assert.equal(withoutEmail.payment_method_collection, 'if_required');
     assert.equal(withoutEmail.allow_promotion_codes, true);
     assert.deepEqual(withoutEmail.after_expiration, {
       recovery: {
@@ -455,7 +458,7 @@ describe('billing.js — funnel ledger', () => {
         allow_promotion_codes: true,
       },
     });
-    assert.equal(Object.prototype.hasOwnProperty.call(withoutEmail, 'subscription_data'), false);
+    assert.deepEqual(withoutEmail.subscription_data, { trial_period_days: 14, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } });
     assert.equal(withoutEmail.metadata.priceId, billing.CONFIG.STRIPE_PRICE_ID_PRO_MONTHLY);
     assert.equal(withoutEmail.line_items[0].price_data.unit_amount, 1900);
     assert.equal(withoutEmail.line_items[0].price_data.recurring.interval, 'month');
@@ -481,8 +484,8 @@ describe('billing.js — funnel ledger', () => {
     assert.equal(annual.line_items[0].price_data.unit_amount, 14900);
     assert.equal(annual.line_items[0].price_data.recurring.interval, 'year');
     assert.equal(annual.line_items[0].quantity, 1);
-    assert.equal(annual.payment_method_collection, 'always');
-    assert.equal(Object.prototype.hasOwnProperty.call(annual, 'subscription_data'), false);
+    assert.equal(annual.payment_method_collection, 'if_required');
+    assert.deepEqual(annual.subscription_data, { trial_period_days: 14, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } });
     assert.equal(annual.metadata.billingCycle, 'annual');
 
     const team = billing._buildCheckoutSessionPayload({
@@ -496,13 +499,14 @@ describe('billing.js — funnel ledger', () => {
       },
     });
     assert.equal(team.metadata.priceId, billing.CONFIG.STRIPE_PRICE_ID_TEAM_MONTHLY);
-    assert.equal(team.line_items[0].price_data.unit_amount, 4900);
+    assert.equal(team.line_items[0].price_data.unit_amount, 2400);
     assert.equal(team.line_items[0].price_data.recurring.interval, 'month');
-    assert.equal(team.line_items[0].quantity, 3);
-    assert.equal(team.payment_method_collection, 'always');
-    assert.equal(Object.prototype.hasOwnProperty.call(team, 'subscription_data'), false);
+    assert.equal(team.line_items[0].quantity, 2);
+    assert.equal(team.payment_method_collection, 'if_required');
+    assert.equal(team.subscription_data.trial_period_days, 14);
+    assert.deepEqual(team.subscription_data.trial_settings, { end_behavior: { missing_payment_method: 'cancel' } });
     assert.equal(team.metadata.planId, 'team');
-    assert.equal(team.metadata.seatCount, '3');
+    assert.equal(team.metadata.seatCount, '2');
 
     // Regression guard: each tier must ship its own product image so the
     // Stripe product catalog, checkout, and dashboard never render twins.
@@ -524,8 +528,8 @@ describe('billing.js — funnel ledger', () => {
       },
     });
 
-    assert.equal(trial.payment_method_collection, 'always');
-    assert.deepEqual(trial.subscription_data, { trial_period_days: 7 });
+    assert.equal(trial.payment_method_collection, 'if_required');
+    assert.deepEqual(trial.subscription_data, { trial_period_days: 14, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } });
 
     const customTrial = billing._buildCheckoutSessionPayload({
       successUrl: 'https://example.com/success',
@@ -536,7 +540,50 @@ describe('billing.js — funnel ledger', () => {
       },
     });
 
-    assert.deepEqual(customTrial.subscription_data, { trial_period_days: 14 });
+    assert.deepEqual(customTrial.subscription_data, { trial_period_days: 14, trial_settings: { end_behavior: { missing_payment_method: 'cancel' } } });
+  });
+
+  test('Pro trial length cannot be changed by metadata, and the email states the cardless 14-day trial', () => {
+    const billing = require('../scripts/billing');
+    const longer = billing._buildCheckoutSessionPayload({
+      successUrl: 'https://example.com/success',
+      cancelUrl: 'https://example.com/cancel',
+      checkoutMetadata: { traceId: 't_len', trial_days: '30' },
+    });
+    assert.equal(longer.subscription_data.trial_period_days, 14);
+    const email = billing._buildTrialActivationEmail({ customerEmail: 'buyer@example.com', apiKey: 'k', planId: 'pro', trialing: true });
+    assert.match(email.text, /No card on file during your trial/);
+    assert.match(email.text, /add a card by day 14/);
+    assert.match(email.html, /<p[^>]*>No card on file during your trial\. To keep Pro, add a card by day 14/);
+    // Portal link must point at the working billing portal, not a dashboard link that does not exist.
+    assert.match(email.text, /billing portal: https?:\/\/[^\s]+\/portal/);
+    assert.match(email.html, /<a href="https?:\/\/[^"]+\/portal"[^>]*>billing portal<\/a>/);
+    assert.equal(longer.metadata.proCardTrial, 'true');
+    const payNow = billing._buildTrialActivationEmail({ customerEmail: 'buyer@example.com', apiKey: 'k', planId: 'pro', trialing: false });
+    assert.doesNotMatch(payNow.text, /No card on file during your trial/);
+    assert.doesNotMatch(payNow.html, /No card on file during your trial/);
+  });
+
+  test('Pro starts a 14-day card trial unless trial=0 or THUMBGATE_PRO_TRIAL=0 opts out', () => {
+    const billing = require('../scripts/billing');
+    const base = { successUrl: 'https://example.com/success', cancelUrl: 'https://example.com/cancel' };
+    const optOut = billing._buildCheckoutSessionPayload({ ...base, checkoutMetadata: { traceId: 't_optout', trial: '0' } });
+    assert.equal(Object.prototype.hasOwnProperty.call(optOut, 'subscription_data'), false);
+    assert.match(optOut.custom_text.submit.message, /refund/i);
+    const on = billing._buildCheckoutSessionPayload({ ...base, checkoutMetadata: { traceId: 't_on' } });
+    assert.match(on.custom_text.submit.message, /14-day free trial, then \$19 per month/);
+    const prev = process.env.THUMBGATE_PRO_TRIAL;
+    process.env.THUMBGATE_PRO_TRIAL = '0';
+    try {
+      const off = billing._buildCheckoutSessionPayload({ ...base, checkoutMetadata: { traceId: 't_env' } });
+      assert.equal(Object.prototype.hasOwnProperty.call(off, 'subscription_data'), false);
+      const stillOff = billing._buildCheckoutSessionPayload({ ...base, checkoutMetadata: { traceId: 't_env2', trial: 'true', trial_period_days: '7' } });
+      assert.equal(Object.prototype.hasOwnProperty.call(stillOff, 'subscription_data'), false);
+      const payNow = billing._buildTrialActivationEmail({ customerEmail: 'buyer@example.com', apiKey: 'k', planId: 'pro', trialing: false });
+      assert.equal(payNow.subject, 'Your 7-day ThumbGate Pro trial is live');
+    } finally {
+      if (prev === undefined) delete process.env.THUMBGATE_PRO_TRIAL; else process.env.THUMBGATE_PRO_TRIAL = prev;
+    }
   });
 
   test('checkout session status preserves trace id for cross-service lookup', async () => {
@@ -574,7 +621,7 @@ describe('billing.js — funnel ledger', () => {
     assert.equal(result.status, 'sent');
     assert.equal(result.customerEmail, 'buyer@example.com');
     assert.equal(delivered.length, 1);
-    assert.equal(delivered[0].subject, 'Your 7-day ThumbGate Pro trial is live');
+    assert.equal(delivered[0].subject, 'Your 14-day ThumbGate Pro trial is live');
     assert.match(delivered[0].text, /npx thumbgate pro --activate --key=tg_test_activation_key/);
     assert.match(delivered[0].text, /Pre-Action Checks/);
     assert.match(delivered[0].text, /Give one concrete thumbs up or thumbs down/);
@@ -642,6 +689,14 @@ describe('billing.js — funnel ledger', () => {
         throw new Error('duplicate send attempted');
       },
     });
+    const otherPurchase = await billing._sendTrialActivationEmail({
+      sessionId: 'cs_test_email_second_purchase',
+      customerEmail: 'buyer@example.com',
+      apiKey: 'tg_test_second_key',
+      planId: 'pro',
+      source: 'unit_test',
+    }, { transport: async () => ({ ok: true, body: { id: 'email_second_001' } }) });
+    assert.equal(otherPurchase.status, 'sent', 'each purchase mails its own key');
     const failed = await billing._sendTrialActivationEmail({
       sessionId: 'cs_test_email_failed',
       customerEmail: 'fail@example.com',
@@ -662,11 +717,9 @@ describe('billing.js — funnel ledger', () => {
     assert.equal(delivered.length, 1);
 
     const rows = readTrialEmailRows();
-    assert.equal(rows.length, 2);
-    assert.equal(rows[0].status, 'sent');
-    assert.equal(rows[1].status, 'failed');
-    assert.equal(rows[1].error, 'provider rejected message');
-    assert.equal(Object.prototype.hasOwnProperty.call(rows[1], 'apiKey'), false);
+    assert.deepEqual(rows.map((row) => row.status), ['sent', 'sent', 'failed']);
+    assert.equal(rows[2].error, 'provider rejected message');
+    assert.equal(Object.prototype.hasOwnProperty.call(rows[2], 'apiKey'), false);
   });
 
   test('trial activation email records missing provider once per checkout session', async () => {
@@ -717,7 +770,7 @@ describe('billing.js — funnel ledger', () => {
       assert.equal(sent.providerId, 'resend_email_001');
       assert.equal(acceptedBodies.length, 1);
       assert.deepEqual(acceptedBodies[0].to, ['buyer@example.com']);
-      assert.equal(acceptedBodies[0].subject, 'Your 7-day ThumbGate Pro trial is live');
+      assert.equal(acceptedBodies[0].subject, 'Your 14-day ThumbGate Pro trial is live');
       assert.match(acceptedBodies[0].text, /npx thumbgate pro --activate --key=tg_resend_success/);
       assert.match(acceptedBodies[0].html, /Pre-Action Checks/);
     } finally {
@@ -787,6 +840,7 @@ describe('billing.js — funnel ledger', () => {
     const attempts = [];
     const restoreStripe = installStripeMock(function Stripe() {
       return {
+        prices: activePrices(),
         checkout: {
           sessions: {
             create: async (payload) => {
@@ -807,6 +861,7 @@ describe('billing.js — funnel ledger', () => {
         installId: 'inst_live_checkout',
         customerEmail: 'buyer@example.com',
         appOrigin: 'https://thumbgate-production.up.railway.app',
+        humanClick: { admitted: true, metadata: {} },
       });
 
       assert.equal(result.localMode, false);
@@ -814,7 +869,10 @@ describe('billing.js — funnel ledger', () => {
       assert.equal(attempts.length, 2);
       assert.ok(attempts[0].branding_settings);
       assert.equal(Object.prototype.hasOwnProperty.call(attempts[1], 'branding_settings'), false);
-      assert.match(attempts[1].line_items[0].price_data.product_data.images[0], /thumbgate-icon-pro-512\.png$/);
+      // The configured active price is charged by id (its product carries the image in Stripe),
+      // so no inline price_data and no new ad hoc price per session.
+      assert.equal(attempts[1].line_items[0].price, billing.CONFIG.STRIPE_PRICE_ID_PRO_MONTHLY);
+      assert.equal(attempts[1].line_items[0].price_data, undefined);
     } finally {
       restoreStripe();
     }
@@ -862,6 +920,43 @@ describe('billing.js — funnel ledger', () => {
       assert.equal(status.remainingCredits, null, 'subscription entitlements are unlimited; client metadata cannot constrain or inflate them');
       assert.equal(status.trialEmail.status, 'skipped');
       assert.equal(status.trialEmail.reason, 'missing_resend_api_key');
+    } finally {
+      restoreStripe();
+    }
+  });
+
+  test('status lookup expands the subscription yet stores only its id and reports Stripe trial_end', async () => {
+    let retrieveArgs = null;
+    const restoreStripe = installStripeMock(function Stripe() {
+      return {
+        checkout: {
+          sessions: {
+            retrieve: async (sessionId, opts) => {
+              retrieveArgs = opts;
+              return {
+                id: sessionId,
+                customer: 'cus_expanded_sub',
+                customer_details: { email: 'buyer@example.com' },
+                payment_status: 'paid',
+                status: 'complete',
+                mode: 'subscription',
+                subscription: { id: 'sub_expanded_1', trial_end: 1893456000 },
+                metadata: { planId: 'pro', proCardTrial: 'true', traceId: 'trace_expanded_sub' },
+              };
+            },
+          },
+        },
+      };
+    });
+    try {
+      setupTempStore();
+      const billing = requireFreshBilling('sk_test_expanded_sub');
+      const status = await billing.getCheckoutSessionStatus('cs_expanded_sub');
+      assert.deepEqual(retrieveArgs, { expand: ['subscription'] });
+      assert.equal(status.paid, true);
+      const stored = fs.readFileSync(testApiKeysPath, 'utf8');
+      assert.match(stored, /sub_expanded_1/);
+      assert.doesNotMatch(stored, /\[object Object\]/);
     } finally {
       restoreStripe();
     }
@@ -1086,11 +1181,21 @@ describe('billing.js — funnel ledger', () => {
               traceId: 'trace_webhook_email',
               planId: 'pro',
               billingCycle: 'monthly',
+              visitAutomated: 'no',
+              visitHeadless: 'no',
+              visitAgent: 'none',
+              visitFromSite: 'yes',
+              visitSecondsToClick: '10_to_60',
             },
           },
         },
       })), null);
 
+      const ledgers = [process.env._TEST_FUNNEL_LEDGER_PATH, process.env._TEST_REVENUE_LEDGER_PATH].map((file) => fs.readFileSync(file, 'utf8'));
+      for (const text of ledgers) {
+        assert.match(text, /webhook_email/);
+        assert.doesNotMatch(text, /visitAutomated|visitHeadless|visitAgent|visitFromSite|visitSecondsToClick/, 'the visit facts stay in Stripe');
+      }
       assert.equal(result.handled, true);
       assert.equal(result.action, 'provisioned_api_key');
       assert.ok(result.result.key.startsWith('tg_'));
@@ -1464,6 +1569,43 @@ describe('billing.js — funnel ledger', () => {
     assert.equal(summary.trafficMetrics.newsletterSignups, 2);
   });
 
+  test('getBillingSummary counts email accounts separately from checkout sessions', () => {
+    const billing = requireFreshBilling('');
+    fs.mkdirSync(testFeedbackDir, { recursive: true });
+    writeNewsletterSubscribers([
+      {
+        email: 'buyer@client.dev',
+        subscribedAt: new Date().toISOString(),
+        source: 'site',
+      },
+    ]);
+    fs.writeFileSync(path.join(testFeedbackDir, 'auth-sessions.json'), JSON.stringify({
+      owner: {
+        subjectType: 'admin',
+        ssoEmail: 'iganapolsky@gmail.com',
+        createdAt: Date.now(),
+      },
+      real: {
+        subjectType: 'sso_free',
+        ssoProvider: 'google',
+        ssoEmail: 'founder@agency.dev',
+        createdAt: Date.now(),
+      },
+    }));
+    fs.writeFileSync(testFunnelLedgerPath, `${JSON.stringify({
+      timestamp: new Date().toISOString(),
+      stage: 'acquisition',
+      event: 'checkout_session_created',
+      evidence: 'cs_anon',
+    })}\n`);
+
+    const summary = billing.getBillingSummary();
+    assert.equal(summary.signups.checkoutSessionsCreated, 1);
+    assert.equal(summary.signups.uniqueLeads, 1);
+    assert.equal(summary.signups.emailSignups, 2);
+    assert.equal(summary.signups.metricKind, 'checkout_sessions_are_not_email_accounts');
+  });
+
   test('handleGithubWebhook records paid order with unknown amount when plan pricing is not configured', () => {
     const billing = require('../scripts/billing');
     billing.handleGithubWebhook({
@@ -1500,6 +1642,23 @@ describe('billing.js — funnel ledger', () => {
     assert.equal(revenueEvents[0].amountCents, 4900);
     assert.equal(revenueEvents[0].currency, 'USD');
     assert.equal(revenueEvents[0].recurringInterval, null);
+  });
+
+  test('a free GitHub Marketplace plan keeps its row and reconciles, but is not an external paid order', () => {
+    const billing = requireFreshBilling('');
+    billing.handleGithubWebhook({
+      action: 'purchased',
+      marketplace_purchase: {
+        billing_cycle: 'monthly',
+        account: { type: 'User', id: 79, login: 'free-plan' },
+        plan: { id: 9, name: 'Free', price_model: 'FREE', monthly_price_in_cents: 0 },
+      },
+    });
+
+    const summary = billing.getBusinessAnalytics({});
+    assert.equal(summary.revenue.paidOrders, 1);
+    assert.equal(summary.revenue.unreconciledPaidEvents, 0);
+    assert.equal(summary.revenue.external.paidOrders, 0);
   });
 
   test('handleGithubWebhook records booked revenue from webhook plan pricing before env mapping', () => {
@@ -1943,6 +2102,31 @@ describe('billing.js — funnel ledger', () => {
     assert.equal(summaries['30d'].window.window, '30d');
     assert.equal(summaries.lifetime.window.window, 'lifetime');
   });
+
+  test('getBillingSummariesLive logs where a slow summary spent its time, and stays quiet when fast', async () => {
+    const billing = requireFreshBilling('');
+    const request = { summary: { window: 'today', timeZone: 'UTC', now: '2026-07-16T12:00:00.000Z' } };
+    const lines = [];
+    await billing.getBillingSummariesLive(request, {
+      listStripeReconciledRevenueEventsFn: async () => [],
+      listStripeCheckoutSessionDepthFn: async () => null,
+      listStripeCheckoutOrdersFn: async () => [],
+      logPhases: (line) => lines.push(line),
+      slowPhaseMs: 0,
+    });
+    assert.equal(lines.length, 1);
+    assert.match(lines[0], /^\[billing-summary\] slow: total \d+ ms = Stripe reconcile \d+ ms, Stripe session depth done at \d+ ms, checkout listing done at \d+ ms, local ledgers \d+ ms \(1 window\)$/);
+
+    const quiet = [];
+    await billing.getBillingSummariesLive(request, {
+      listStripeReconciledRevenueEventsFn: async () => [],
+      listStripeCheckoutSessionDepthFn: async () => null,
+      listStripeCheckoutOrdersFn: async () => [],
+      logPhases: (line) => quiet.push(line),
+      slowPhaseMs: 60000,
+    });
+    assert.deepEqual(quiet, []);
+  });
 });
 
 describe('billing.js — rotateApiKey', () => {
@@ -1984,10 +2168,17 @@ describe('API server — /v1/billing/* routes', () => {
   });
 
   test('POST /v1/billing/checkout returns sessionId', async () => {
+    // The human-click gate: a same-origin page fetches a single-use token first.
+    const tokenRes = await fetch(`http://localhost:${port}/v1/checkout/click-token`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${port}` },
+      body: JSON.stringify({ buttonId: 'api_test', landingPage: '/pricing' })
+    });
+    const { token } = await tokenRes.json();
     const res = await fetch(`http://localhost:${port}/v1/billing/checkout`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ installId: 'inst_api' })
+      headers: { 'Content-Type': 'application/json', 'X-ThumbGate-Click-Token': token },
+      body: JSON.stringify({ installId: 'inst_api', customerEmail: 'buyer@example.com' })
     });
     assert.equal(res.status, 200);
     assert.equal(res.headers.get('access-control-allow-origin'), '*');
@@ -2138,5 +2329,291 @@ describe('billing.js — listStripeReconciledRevenueEvents edge cases', () => {
       restore();
       process.env.STRIPE_PRICE_ID = '';
     }
+  });
+});
+
+test('Pro checkout starts the 14-day trial with no card up front (monthly and annual), and pay-now Pro still collects a card', () => {
+  const billing = require('../scripts/billing');
+  const build = (checkoutMetadata) => billing._buildCheckoutSessionPayload({
+    successUrl: 'https://example.com/success',
+    cancelUrl: 'https://example.com/cancel',
+    checkoutMetadata,
+  });
+  for (const billingCycle of ['monthly', 'annual']) {
+    const pro = build({ traceId: 't_pro_no_card_' + billingCycle, planId: 'pro', billingCycle });
+    assert.equal(pro.payment_method_collection, 'if_required', billingCycle);
+    assert.equal(pro.subscription_data.trial_period_days, 14, billingCycle);
+    assert.deepEqual(pro.subscription_data.trial_settings, { end_behavior: { missing_payment_method: 'cancel' } }, billingCycle);
+    assert.match(pro.custom_text.submit.message, /No card needed today\. Add one by day 14 to keep Pro; without one the trial simply ends\./, billingCycle);
+    assert.doesNotMatch(pro.custom_text.submit.message, /Your card is charged on day 14/, billingCycle);
+  }
+  // Opting out of the trial (metadata trial=0) returns to pay-now, which still takes a card.
+  const payNow = build({ traceId: 't_pro_pay_now', planId: 'pro', trial: '0' });
+  assert.equal(payNow.payment_method_collection, 'always');
+  assert.equal(payNow.subscription_data, undefined);
+});
+
+test('Team checkout starts a 14-day trial with no card up front; the seat price is found or created by lookup key', async () => {
+  const billing = require('../scripts/billing');
+  const team = billing._buildCheckoutSessionPayload({
+    successUrl: 'https://example.com/success',
+    cancelUrl: 'https://example.com/cancel',
+    checkoutMetadata: { traceId: 't_team_trial', planId: 'team', seatCount: 5 },
+  });
+  assert.equal(team.payment_method_collection, 'if_required');
+  assert.equal(team.subscription_data.trial_period_days, 14);
+  assert.equal(team.line_items[0].quantity, 5);
+  const created = [];
+  const stripe = {
+    prices: {
+      list: async () => ({ data: [] }),
+      create: async (args) => { created.push(args); return { id: 'price_team_new' }; },
+    },
+    products: { list: async () => ({ data: [{ name: 'ThumbGate Team' }].map((p) => ({ ...p, id: 'prod_team' })) }) },
+  };
+  assert.equal(await billing._ensureTeamSeatPrice(stripe), 'price_team_new');
+  assert.equal(created[0].unit_amount, 2400);
+  assert.equal(created[0].lookup_key, 'thumbgate_team_seat_24_monthly');
+  assert.equal(await billing._ensureTeamSeatPrice(stripe), 'price_team_new');
+  assert.equal(created.length, 1);
+});
+
+test('overlapping Team seat price lookups create the price once per process', async () => {
+  const billing = require('../scripts/billing');
+  billing._resetTeamSeatPriceCache();
+  let creates = 0;
+  const stripe = {
+    prices: {
+      list: async () => { await new Promise((r) => setImmediate(r)); return { data: [] }; },
+      create: async () => { creates += 1; await new Promise((r) => setImmediate(r)); return { id: 'price_team_once' }; },
+    },
+    products: { list: async () => ({ data: [{ id: 'prod_team', name: 'ThumbGate Team' }] }) },
+  };
+  const ids = await Promise.all([billing._ensureTeamSeatPrice(stripe), billing._ensureTeamSeatPrice(stripe), billing._ensureTeamSeatPrice(stripe)]);
+  assert.deepEqual(ids, ['price_team_once', 'price_team_once', 'price_team_once']);
+  assert.equal(creates, 1);
+  billing._resetTeamSeatPriceCache();
+});
+
+test('Team seat price creation converges on the key holder and falls back to the created price', async () => {
+  const billing = require('../scripts/billing');
+  billing._resetTeamSeatPriceCache();
+  const right = (id) => ({ id, active: true, unit_amount: 2400, currency: 'usd', recurring: { interval: 'month', interval_count: 1 } });
+  let listCalls = 0;
+  const products = { list: async () => ({ data: [{ id: 'prod_team', name: 'ThumbGate Team' }] }) };
+  const stripe = {
+    prices: {
+      list: async () => { listCalls += 1; return { data: listCalls === 1 ? [] : [right('price_winner')] }; },
+      create: async () => ({ id: 'price_loser' }),
+    },
+    products,
+  };
+  assert.equal(await billing._ensureTeamSeatPrice(stripe), 'price_winner');
+  billing._resetTeamSeatPriceCache();
+  let n = 0;
+  const failing = { prices: { list: async () => { n += 1; if (n === 1) return { data: [] }; throw new Error('read failed'); }, create: async () => ({ id: 'price_kept' }) }, products };
+  assert.equal(await billing._ensureTeamSeatPrice(failing), 'price_kept');
+  billing._resetTeamSeatPriceCache();
+});
+
+describe('billing.js — a sale is one order, at checkout or when a trial converts', () => {
+  const now = () => Math.floor(Date.now() / 1000);
+  const DAY = 86400;
+  const buyer = { email: 'buyer@acme-corp.io', name: 'Buyer' };
+  const price = (id, product, cents, extra = {}) => ({ id, product, unit_amount: cents, recurring: { interval: 'month' }, active: true, ...extra });
+  let restore;
+
+  beforeEach(() => {
+    clearBillingArtifacts();
+    process.env.THUMBGATE_ALLOW_UNSIGNED_STRIPE_WEBHOOKS = '1';
+  });
+  afterEach(() => {
+    delete process.env.THUMBGATE_ALLOW_UNSIGNED_STRIPE_WEBHOOKS;
+    delete process.env.THUMBGATE_OWNER_EMAILS;
+    if (restore) restore();
+    restore = null;
+  });
+
+  // Fake Stripe account: Pro and Team on separate products, charges with no `invoice` field.
+  function world() {
+    const state = { sessions: [], charges: [], invoices: [], subscriptions: [], invoicePages: null, pastFirstPage: [] };
+    const fake = {
+      prices: {
+        list: async (params) => (params?.lookup_keys
+          ? { data: state.pastFirstPage.filter((p) => params.lookup_keys.includes(p.lookup_key)) }
+          : { data: state.prices, has_more: state.pastFirstPage.length > 0 }),
+        retrieve: async (id) => { throw new Error(`no price ${id}`); },
+      },
+      charges: { list: async () => ({ data: state.charges }) },
+      subscriptions: { list: async () => ({ data: state.subscriptions }), retrieve: async () => ({ id: 'sub_1', trial_end: null }) },
+      invoices: { list: async (params) => (state.invoicePages ? state.invoicePages(params) : { data: state.invoices, has_more: false }) },
+      checkout: { sessions: { list: async () => ({ data: state.sessions }) } },
+    };
+    restore = installStripeMock(function FakeStripe() { return fake; });
+    const billing = requireFreshBilling('sk_test_fake');
+    state.pro = price(billing.CONFIG.STRIPE_PRICE_ID, 'prod_pro', 1900);
+    state.team = price(billing.CONFIG.STRIPE_PRICE_ID_TEAM_MONTHLY, 'prod_team', 2400);
+    state.annual = price(billing.CONFIG.STRIPE_PRICE_ID_PRO_ANNUAL, 'prod_annual', 14900);
+    state.prices = [state.pro, state.team, state.annual];
+    billing.resetPublicPaidOrdersCache();
+    return { billing, state, fake };
+  }
+
+  const session = (amount, extra = {}) => ({
+    id: 'cs_live_1', mode: 'subscription', payment_status: 'paid', status: 'complete', amount_total: amount, currency: 'usd',
+    created: now() - 15 * DAY, livemode: true, customer: 'cus_1', subscription: 'sub_1', customer_details: buyer, metadata: {}, ...extra,
+  });
+  const charge = (amount, createdAt, extra = {}) => ({
+    id: 'ch_1', paid: true, status: 'succeeded', amount, currency: 'usd', created: createdAt, livemode: true, description: 'Payment',
+    customer: { id: 'cus_1', email: buyer.email }, billing_details: buyer, metadata: {}, ...extra,
+  });
+  const invoice = (amount, createdAt, extra = {}) => ({
+    id: `in_${amount}_${createdAt}`, amount_paid: amount, currency: 'usd', created: createdAt,
+    status_transitions: { paid_at: createdAt }, parent: { subscription_details: { subscription: 'sub_1' } }, ...extra,
+  });
+
+  async function sell({ plan = 'pro', seats = 1, atCheckout, charged }) {
+    const env = world();
+    const { billing, state } = env;
+    const paidAt = now() - (atCheckout ? 60 : DAY);
+    const sale = session(atCheckout ? charged : 0);
+    state.sessions = [sale];
+    state.charges = [charge(charged, paidAt)];
+    state.subscriptions = [{ id: 'sub_1', items: { data: [{ price: state[plan], quantity: seats }] } }];
+    if (!atCheckout) state.invoices = [invoice(charged, paidAt), invoice(0, sale.created + 5)];
+    await billing.handleWebhook(Buffer.from(JSON.stringify({ type: 'checkout.session.completed', livemode: true, data: { object: sale } })), '');
+    return env;
+  }
+
+  const summaryOf = (billing, runtime = {}) => billing.getBillingSummaryLive({}, { listStripeCheckoutSessionDepthFn: async () => null, ...runtime });
+
+  for (const [name, sale] of Object.entries({
+    'a Team trial that converts': { plan: 'team', seats: 2, atCheckout: false, charged: 4800 },
+    'a Pro trial that converts': { atCheckout: false, charged: 1900 },
+    'Team paid at checkout': { plan: 'team', seats: 2, atCheckout: true, charged: 4800 },
+    'Pro paid at checkout': { atCheckout: true, charged: 1900 },
+  })) {
+    test(`${name} is one order for the amount charged`, async () => {
+      const { billing } = await sell(sale);
+      const publicCount = await billing.countStripeVerifiedPaidOrdersLive();
+      assert.deepEqual([publicCount.allTime, publicCount.basis], [1, 'stripe_reconciled']);
+      const reconciled = await billing.listStripeReconciledRevenueEvents();
+      assert.deepEqual(reconciled.map((entry) => entry.orderId), ['ch_1']);
+      const summary = await summaryOf(billing);
+      assert.deepEqual(summary.reconciliation, { status: 'ok', complete: true });
+      assert.equal(summary.revenue.paidOrders, 1);
+      assert.equal(summary.revenue.bookedRevenueCents, sale.charged);
+      assert.equal(summary.revenue.external.paidOrders, 1);
+      assert.deepEqual(summary.revenue.external.bookedRevenueByCurrency, { USD: sale.charged });
+    });
+  }
+
+  test('a conversion still shows when the charge reconciliation times out', async () => {
+    const { billing } = await sell({ atCheckout: false, charged: 1900 });
+    const summary = await summaryOf(billing, { listStripeReconciledRevenueEventsFn: async () => { throw new Error('Operation timeout'); } });
+    assert.deepEqual([summary.reconciliation.status, summary.reconciliation.complete], ['timeout', false]);
+    assert.deepEqual([summary.revenue.paidOrders, summary.revenue.external.paidOrders, summary.revenue.bookedRevenueCents], [1, 1, 1900]);
+  });
+
+  test('a caller that gives up during the checkout listing gets no summary', async () => {
+    const { billing } = world();
+    const controller = new AbortController();
+    await assert.rejects(billing.getBillingSummaryLive({}, {
+      signal: controller.signal,
+      listStripeReconciledRevenueEventsFn: async () => [],
+      listStripeCheckoutSessionDepthFn: async () => null,
+      listStripeCheckoutOrdersFn: async () => { controller.abort(); return []; },
+    }), { code: 'collection_timeout' });
+  });
+
+  test('a converted trial is dated at its first payment, and only when the invoices reach back to it', async () => {
+    const { billing, state } = world();
+    const sale = session(0);
+    state.sessions = [sale];
+    const first = invoice(1900, sale.created + 14 * DAY);
+    const renewal = invoice(1900, sale.created + 44 * DAY);
+    state.invoices = [renewal, first, invoice(0, sale.created + 5)];
+    const listed = await billing.listStripeCompletedCheckoutOrders();
+    assert.deepEqual(listed.map((e) => [e.orderId, e.amountCents, e.currency, e.timestamp]),
+      [['cs_live_1', 1900, 'USD', new Date(first.created * 1000).toISOString()]]);
+
+    // An earlier invoice collected late is not the first payment.
+    state.invoices = [first, invoice(4800, sale.created + 10 * DAY, { status_transitions: { paid_at: sale.created + 50 * DAY } })];
+    assert.deepEqual((await billing.listStripeCompletedCheckoutOrders()).map((e) => [e.amountCents, e.timestamp]),
+      [[1900, new Date(first.created * 1000).toISOString()]]);
+
+    state.invoices = [invoice(0, sale.created + 5)];
+    assert.equal((await billing.listStripeCompletedCheckoutOrders()).length, 0, 'a canceled trial is not a sale');
+
+    state.invoicePages = async () => ({ data: [renewal], has_more: true });
+    const truncated = await billing.listStripeCompletedCheckoutOrders({ maxPages: 1 });
+    assert.deepEqual([truncated.length, truncated.reconciliation.status], [0, 'partial']);
+  });
+
+  test('an owner or test-mode conversion is left out of the public count and external revenue', async () => {
+    const { billing, state } = await sell({ atCheckout: false, charged: 1900 });
+    process.env.THUMBGATE_OWNER_EMAILS = buyer.email;
+    assert.equal((await billing.countStripeVerifiedPaidOrdersLive()).allTime, 0);
+    assert.equal((await summaryOf(billing)).revenue.external.paidOrders, 0);
+    delete process.env.THUMBGATE_OWNER_EMAILS;
+    state.sessions = [{ ...state.sessions[0], livemode: false }];
+    billing.resetPublicPaidOrdersCache();
+    const listed = await billing.listStripeCompletedCheckoutOrders();
+    assert.equal(billing.countStripeVerifiedPaidOrders({ entries: [...listed] }).allTime, 0);
+  });
+
+  test('a failed invoice read never lowers a public count already read', async () => {
+    const { billing } = world();
+    const row = (id, extra = {}) => ({ provider: 'stripe', event: 'stripe_checkout_session_paid', status: 'paid', orderId: id,
+      customerId: `cus_${id}`, customerEmail: buyer.email, livemode: true, timestamp: new Date().toISOString(), amountCents: 1900, amountKnown: true, currency: 'USD', ...extra });
+    const listing = (status, rows) => async () => Object.defineProperty(rows, 'reconciliation', { value: { status } });
+    for (const [label, extra] of [['complete', []], ['partial', [row('cs_noemail', { customerEmail: null })]]]) {
+      billing.resetPublicPaidOrdersCache();
+      const start = Date.now();
+      const good = await billing.countStripeVerifiedPaidOrdersLive({ now: start, reconcile: listing('ok', [row('cs_a'), row('cs_b'), ...extra]) });
+      assert.deepEqual([good.allTime, good.basis], [2, label === 'complete' ? 'stripe_reconciled' : 'stripe_partial']);
+      const later = await billing.countStripeVerifiedPaidOrdersLive({ now: start + 11 * 60 * 1000, reconcile: listing('partial', [row('cs_a')]) });
+      assert.equal(later.allTime, 2, label);
+    }
+  });
+
+  test('two checkouts with two charges stay two orders, and a later charge stays separate', () => {
+    const { billing } = world();
+    const at = (days) => new Date((now() - days * DAY) * 1000).toISOString();
+    const checkout = (id, days) => ({ provider: 'stripe', event: 'stripe_checkout_completed', status: 'paid', orderId: id, customerId: 'cus_1',
+      timestamp: at(days), amountCents: 1900, amountKnown: true, currency: 'USD', attribution: { source: 'reddit', campaign: 'launch' } });
+    const charged = (id, days) => billing._buildStripeReconciledRevenueEvent(charge(1900, now() - days * DAY, { id }));
+    const paired = billing._mergeRevenueEvents([checkout('cs_1', 1), checkout('cs_2', 1)], [charged('ch_a', 1), charged('ch_b', 1)]);
+    assert.deepEqual(paired.map((e) => [e.orderId, e.metadata.chargeId, e.attribution.source]),
+      [['cs_1', 'ch_a', 'reddit'], ['cs_2', 'ch_b', 'reddit']]);
+    assert.equal(billing._mergeRevenueEvents([checkout('cs_1', 31)], [charged('ch_renewal', 1)]).length, 2);
+  });
+
+  test('Team charges reconcile through the lookup-key price, and annual Pro through its own product', async () => {
+    const { billing, state } = world();
+    const paidAt = now() - 60;
+    state.team = price('price_lookup_team', 'prod_team_new', 2400, { lookup_key: 'thumbgate_team_seat_24_monthly' });
+    const annual = state.annual;
+    state.prices = [state.pro, state.team, annual];
+    state.charges = [charge(4800, paidAt), charge(14900, paidAt, { id: 'ch_2', customer: { id: 'cus_2' } })];
+    state.subscriptions = [
+      { id: 'sub_1', items: { data: [{ price: state.team, quantity: 2 }] } },
+      { id: 'sub_2', items: { data: [{ price: annual, quantity: 1 }] } },
+    ];
+    const reconciled = await billing.listStripeReconciledRevenueEvents();
+    assert.deepEqual(reconciled.map((e) => [e.orderId, e.metadata.productId]), [['ch_1', 'prod_team_new'], ['ch_2', 'prod_annual']]);
+    assert.equal(reconciled.reconciliation.complete, true, 'a stale configured Team id is fine when the lookup key resolves');
+
+    // A lookup-key price past the first page is asked for by key, as checkout does.
+    state.prices = [state.pro, annual];
+    state.pastFirstPage = [state.team];
+    const paged = await billing.listStripeReconciledRevenueEvents();
+    assert.deepEqual(paged.map((e) => e.orderId), ['ch_1', 'ch_2']);
+    assert.equal(paged.reconciliation.complete, true);
+
+    state.pastFirstPage = [];
+    const without = await billing.listStripeReconciledRevenueEvents();
+    assert.deepEqual([without.reconciliation.status, without.reconciliation.complete], ['partial', false]);
+    assert.deepEqual(without.map((e) => e.orderId), ['ch_2'], 'Pro still reconciles when the Team price cannot be read');
   });
 });

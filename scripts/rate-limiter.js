@@ -17,7 +17,8 @@ const USAGE_FILE = path.join(process.env.HOME || '/tmp', '.thumbgate', 'usage-li
 // hit the wall within the first week, not the first quarter.
 // ──────────────────────────────────────────────────────────
 const FREE_TIER_LIMITS = {
-  capture_feedback:   { daily: 2,        lifetime: 10,       label: 'feedback captures (2/day, 10 total on free)' },
+  // No lifetime cap on thumbs (2026-12-01): a free install keeps learning; the 3 active learned rules are the paywall.
+  capture_feedback:   { daily: 2,        lifetime: Infinity, label: 'feedback captures (2/day on free)' },
   prevention_rules:   { daily: 2,        lifetime: 3,        label: 'prevention rules generated (2/day on free)' },
   recall:             { daily: 0,        lifetime: 0,        label: 'recall queries (Pro only)' },
   search_lessons:     { daily: 0,        lifetime: 0,        label: 'lesson searches (Pro only)' },
@@ -29,12 +30,13 @@ const FREE_TIER_LIMITS = {
 };
 
 const FREE_TIER_MAX_GATES = 3; // 3 active prevention rules on free; Pro is unlimited
-const FREE_TIER_DAILY_BLOCKS = 2; // 3 gate blocks/day on free; after limit, deny → warn + upgrade CTA
 
-const UPGRADE_MESSAGE = `Pro: ${PRO_PRICE_LABEL} — unlimited rules, recall, lesson search, dashboard, and exports: ${PRO_MONTHLY_PAYMENT_LINK}\n  Enterprise: ${ENTERPRISE_PRICE_LABEL} after workflow qualification.`;
+const UPGRADE_MESSAGE = `Pro: ${PRO_PRICE_LABEL} — every learned rule active, unlimited thumbs, recall, lesson search and exports (the local dashboard is free): ${PRO_MONTHLY_PAYMENT_LINK}\n  Details: thumbgate upgrade\n  Teams: ${ENTERPRISE_PRICE_LABEL} at https://thumbgate.ai/pilot.`;
+
+const NOT_SAVED_NOTICE = 'This feedback was not saved.';
 
 const PAYWALL_MESSAGES = {
-  capture_feedback: 'Free tier: 2 captures/day (10 total). Your feedback is stored locally — upgrade to capture unlimited.',
+  capture_feedback: `${NOT_SAVED_NOTICE} Free tier: 2 captures/day. Send it again after midnight UTC, or upgrade to capture unlimited.`,
   prevention_rules: 'Free tier includes 3 active prevention rules and 2 rule generations/day. Upgrade to Pro for unlimited rules.',
   recall: 'Recall is a Pro feature. Your past feedback is stored locally — upgrade to search and reuse it.',
   search_lessons: 'Lesson search is a Pro feature. Upgrade to find patterns in your agent\'s mistakes.',
@@ -68,16 +70,44 @@ function isInTrialPeriod() {
   return age < TRIAL_DAYS;
 }
 
+// Marker keys and signed tokens are Pro only after verification (never by presence alone).
+function isVerifiedOnlyKey(value) {
+  try {
+    return require('./license').isVerifiedOnlyKey(value);
+  } catch (_) {
+    const v = String(value || '').trim();
+    return v.startsWith('tg_s_') || v.split('.').length === 3;
+  }
+}
+
 function trialDaysRemaining() {
   const age = getInstallAgeDays();
   if (age === null) return 0;
   return Math.max(0, Math.ceil(TRIAL_DAYS - age));
 }
 
-function isProTier(authContext) {
-  if (authContext && authContext.tier === 'pro') return true;
-  if (process.env.THUMBGATE_API_KEY) return true;
-  if (process.env.THUMBGATE_NO_RATE_LIMIT === '1') return true;
+// Paid Pro (or the maintainer's own machine), not counting the 7-day trial. Callers that word
+// "you already have Pro" vs "your trial ends" need this, because a key activated during the
+// trial still leaves isInTrialPeriod() true.
+function resolveAuthContext(authContext) {
+  if (authContext) return authContext;
+  try {
+    const scope = require('./feedback-scope').tenantDataScope();
+    if (scope && scope.authContext) return scope.authContext;
+  } catch (_) {}
+  return null;
+}
+
+function isPaidPro(authContext) {
+  const ctx = resolveAuthContext(authContext);
+  if (ctx && ctx.tier === 'pro') return true;
+  if (ctx && ctx.tier === 'free') return false;
+  // 2026-12-20 IP moat fix: a THUMBGATE_API_KEY of any value, or THUMBGATE_NO_RATE_LIMIT=1,
+  // used to unlock Pro. Pro now requires a verified license (signed Ed25519 entitlement,
+  // or a legacy key format that scripts/license.js still accepts while entitlement
+  // enforcement is off). Marker keys (tg_s_...) require a counted signed token.
+  // No env flag and no test-runner exception grants Pro here; tests that need Pro set
+  // a license-format key.
   // Creator/dogfooding bypass: when the owner has the dev secret + bypass
   // configured (env or ~/.config/thumbgate/dev.json), treat the install as Pro
   // so marketing nudges and rate limits stop firing on the maintainer's own
@@ -93,6 +123,13 @@ function isProTier(authContext) {
     const { isProLicensed } = require('./license');
     if (isProLicensed()) return true;
   } catch (_) {}
+  return false;
+}
+
+function isProTier(authContext) {
+  const ctx = resolveAuthContext(authContext);
+  if (ctx && ctx.tier === 'free') return false;
+  if (isPaidPro(ctx)) return true;
   // 7-day reverse trial: new installs get full Pro access, then hit a clear
   // hosted-sync/unlimited-rules pay moment while the product is still fresh.
   if (isInTrialPeriod()) return true;
@@ -130,7 +167,8 @@ function todayKey() {
  * Returns { allowed: true } or { allowed: false, message: string }
  */
 function checkLimit(action, authContext) {
-  if (isProTier(authContext)) return { allowed: true };
+  const ctx = resolveAuthContext(authContext);
+  if (isProTier(ctx)) return { allowed: true };
 
   const limitEntry = FREE_TIER_LIMITS[action];
   if (limitEntry == null) return { allowed: true };
@@ -150,10 +188,11 @@ function checkLimit(action, authContext) {
   usage.counts = usage.counts || {};
   usage.lifetime = usage.lifetime || {};
 
-  const dailyCurrent = usage.counts[action] || 0;
-  const lifetimeCurrent = usage.lifetime[action] || 0;
+  const bucketKey = ctx && ctx.tenantId ? `${ctx.tenantId}:${action}` : action;
+  const dailyCurrent = usage.counts[bucketKey] || 0;
+  const lifetimeCurrent = usage.lifetime[bucketKey] || 0;
 
-  const upgradeMessage = `Pro: ${PRO_PRICE_LABEL} — unlimited rules, recall, lesson search, dashboard, and exports: ${PRO_MONTHLY_PAYMENT_LINK}\n  Enterprise: ${ENTERPRISE_PRICE_LABEL} after workflow qualification.`;
+  const upgradeMessage = `Pro: ${PRO_PRICE_LABEL} — every learned rule active, unlimited thumbs, recall, lesson search and exports (the local dashboard is free): ${PRO_MONTHLY_PAYMENT_LINK}\n  Details: thumbgate upgrade\n  Teams: ${ENTERPRISE_PRICE_LABEL} at https://thumbgate.ai/pilot.`;
 
   // Check lifetime limit first (the hard wall)
   if (lifetimeLimit !== Infinity && lifetimeCurrent >= lifetimeLimit) {
@@ -180,24 +219,26 @@ function checkLimit(action, authContext) {
   }
 
   // Increment both counters
-  usage.counts[action] = dailyCurrent + 1;
-  usage.lifetime[action] = lifetimeCurrent + 1;
+  usage.counts[bucketKey] = dailyCurrent + 1;
+  usage.lifetime[bucketKey] = lifetimeCurrent + 1;
   saveUsage(usage);
 
-  const remaining = lifetimeLimit === Infinity
-    ? Infinity
-    : lifetimeLimit - (lifetimeCurrent + 1);
+  // With no total cap, the daily cap is the one the caller should show and warn about.
+  const daily = lifetimeLimit === Infinity && dailyLimit !== Infinity;
+  const limit = daily ? dailyLimit : lifetimeLimit;
+  const used = daily ? dailyCurrent + 1 : lifetimeCurrent + 1;
+  const remaining = limit === Infinity ? Infinity : limit - used;
 
   // Warn when approaching limit
-  const warningThreshold = lifetimeLimit <= 3 ? 1 : Math.ceil(lifetimeLimit * 0.2);
+  const warningThreshold = limit <= 3 ? 1 : Math.ceil(limit * 0.2);
   const isNearLimit = remaining <= warningThreshold && remaining > 0;
 
   return {
     allowed: true,
-    used: lifetimeCurrent + 1,
-    limit: lifetimeLimit,
+    used,
+    limit,
     remaining,
-    limitType: 'lifetime',
+    limitType: daily ? 'daily' : 'lifetime',
     warning: isNearLimit
       ? `${remaining} free ${limitEntry.label} remaining. Upgrade to Pro for unlimited.`
       : undefined,
@@ -218,7 +259,70 @@ function getUsage(action, authContext) {
   return { count: lifetimeCount, limit: lifetimeLimit, remaining: Math.max(0, lifetimeLimit - lifetimeCount) };
 }
 
+const PRO_REPEAT_URL = 'https://thumbgate.ai/pro';
+const RULE_SECTION_SKIP = new Set([
+  'High-Priority Contracts',
+  'Rubric Failure Dimensions',
+  'Root Cause Categories',
+  'Repeated Failure Constraints',
+]);
+
+function scrubRepeatText(value) {
+  return String(value || '')
+    .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[redacted]')
+    .replace(/\b(?:sk|ghp|github_pat|AKIA)[A-Za-z0-9_-]{8,}\b/g, '[redacted]')
+    .replace(/\/Users\/[^\s]+/g, '[path]')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 140);
+}
+
+function proWouldHaveBlockedSentence(mistake) {
+  const clean = scrubRepeatText(mistake);
+  if (!clean) return null;
+  return `Pro would have blocked this repeat: ${clean}. ${PRO_REPEAT_URL}`;
+}
+
+// One plain line shown the moment a free install learns a rule it cannot enforce (rule 4 and up).
+const TEAM_PILOT_URL = 'https://thumbgate.ai/pilot?utm_source=cli&utm_medium=cap_upgrade';
+
+// A repo with a CODEOWNERS file (or THUMBGATE_TEAM=1) is shared by a team, so the upgrade line also names the team pilot.
+function looksLikeTeamRepo(cwd = process.cwd()) {
+  const flag = String(process.env.THUMBGATE_TEAM || '').trim();
+  if (/^(0|false|no|off)$/i.test(flag)) return false;
+  if (/^(1|true|yes|on)$/i.test(flag)) return true;
+  return ['CODEOWNERS', '.github/CODEOWNERS', 'docs/CODEOWNERS'].some((f) => {
+    try { return fs.existsSync(path.join(cwd, f)); } catch { return false; }
+  });
+}
+
+function capUpgradeLine(rule, maxActive = FREE_TIER_MAX_GATES, ruleNumber = null, options = {}) {
+  const clean = scrubRepeatText(rule);
+  if (!clean) return null;
+  // With the rule's number the line says which one fell past the cap ("this was rule #4").
+  const which = Number.isInteger(ruleNumber) && ruleNumber > maxActive
+    ? `and this was rule #${ruleNumber}, so it is saved but not enforced`
+    : 'so this one is not enforced';
+  return `ThumbGate saved a new rule (${clean}), but Free keeps only ${maxActive} learned rules active, ${which}. Built-in blocks still apply. Pro keeps every learned rule active: ${PRO_REPEAT_URL}`
+    + (options && options.team ? ` Rolling this out to a team? Request a team pilot: ${TEAM_PILOT_URL}` : '');
+}
+
+function droppedRepeatFromRulesMarkdown(markdown, maxActive = FREE_TIER_MAX_GATES) {
+  const mistakes = [];
+  for (const section of String(markdown || '').split(/\n## /)) {
+    const title = section.replace(/^## /, '').split('\n')[0].trim();
+    if (!title || RULE_SECTION_SKIP.has(title)) continue;
+    if (!/^- Rule: /m.test(section) && !/^- Latest mistake: /m.test(section)) continue;
+    const latest = (section.match(/^- Latest mistake: (.+)$/m) || [])[1];
+    const rule = (section.match(/^- Rule: (.+)$/m) || [])[1];
+    const text = scrubRepeatText(latest || rule || title);
+    if (text) mistakes.push(text);
+  }
+  return mistakes.length > maxActive ? mistakes[maxActive] : null;
+}
+
 module.exports = {
+  isPaidPro,
   checkLimit,
   getUsage,
   getInstallAgeDays,
@@ -230,9 +334,15 @@ module.exports = {
   todayKey,
   FREE_TIER_LIMITS,
   FREE_TIER_MAX_GATES,
-  FREE_TIER_DAILY_BLOCKS,
+  NOT_SAVED_NOTICE,
   TRIAL_DAYS,
   UPGRADE_MESSAGE,
   PAYWALL_MESSAGES,
   USAGE_FILE,
+  proWouldHaveBlockedSentence,
+  capUpgradeLine,
+  looksLikeTeamRepo,
+  TEAM_PILOT_URL,
+  droppedRepeatFromRulesMarkdown,
+  scrubRepeatText,
 };

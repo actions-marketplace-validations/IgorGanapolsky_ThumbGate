@@ -31,6 +31,8 @@ delete process.env.INIT_CWD;
 process.env.THUMBGATE_FEEDBACK_DIR = tmpFeedbackDir;
 process.env.THUMBGATE_PROOF_DIR = tmpProofDir;
 process.env.THUMBGATE_API_KEY = 'sse-test-key';
+// Pro fixture: a license-format key, since env flags no longer unlock Pro.
+process.env.THUMBGATE_PRO_KEY = 'tg_pro_test_fixture';
 process.env._TEST_API_KEYS_PATH = path.join(tmpFeedbackDir, 'api-keys.json');
 process.env.STRIPE_SECRET_KEY = '';
 process.env.STRIPE_PRICE_ID = '';
@@ -181,7 +183,7 @@ test('POST /v1/feedback/rules fans out a rules-updated event to subscribers', as
     const handshake = await stream.next();
     assert.equal(handshake.event, 'connected');
 
-    const outputPath = path.join(tmpFeedbackDir, 'prevention-rules.md');
+    const outputPath = path.join(tmpFeedbackDir, 'rules-export.md');
     const post = await fetch(`${apiOrigin}/v1/feedback/rules`, {
       method: 'POST',
       headers: { 'content-type': 'application/json', ...authHeader },

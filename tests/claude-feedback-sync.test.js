@@ -55,7 +55,9 @@ test('syncClaudeHistoryFeedback imports missed Claude feedback for the active pr
   assert.equal(entries[0].submittedContext, 'thumbs down');
 
   const cache = JSON.parse(fs.readFileSync(path.join(feedbackDir, 'statusline_cache.json'), 'utf8'));
-  assert.equal(cache.thumbs_down, '1');
+  // A row scraped from prompt history is imported but is not a counted thumb on the status line
+  // (scripts/human-feedback.js: claude-history-sync rows were never a deliberate capture).
+  assert.equal(cache.thumbs_down, '0');
 
   fs.rmSync(homeDir, { recursive: true, force: true });
   fs.rmSync(feedbackDir, { recursive: true, force: true });
@@ -230,4 +232,38 @@ test('a short bare signal outside the window still imports as a new event', () =
 
   fs.rmSync(homeDir, { recursive: true, force: true });
   fs.rmSync(feedbackDir, { recursive: true, force: true });
+});
+
+test('a history thumbs-down carries the rated turn and the shell command it was about (2 Dec 2026)', () => {
+  const homeDir = makeTmpDir('thumbgate-claude-sync-home-');
+  const feedbackDir = makeTmpDir('thumbgate-claude-sync-feedback-');
+  const projectDir = '/tmp/thumbgate-rated-project';
+  const historyPath = path.join(homeDir, '.claude', 'history.jsonl');
+  const sessionId = 'session-rated';
+  const at = (ms) => new Date(ms).toISOString();
+  const t0 = 1775750100000;
+  const transcript = path.join(homeDir, '.claude', 'projects', projectDir.replace(/[^A-Za-z0-9]/g, '-'), `${sessionId}.jsonl`);
+  writeJsonl(transcript, [
+    { type: 'user', timestamp: at(t0), message: { role: 'user', content: 'clean up the build folder' } },
+    { type: 'assistant', timestamp: at(t0 + 1000), message: { role: 'assistant', content: [
+      { type: 'text', text: 'Removing the build output.' },
+      { type: 'tool_use', name: 'Bash', input: { command: 'rm -rf dist build' } },
+    ] } },
+    { type: 'assistant', timestamp: at(t0 + 2000), message: { role: 'assistant', content: [{ type: 'text', text: 'Done, both folders are gone.' }] } },
+    { type: 'user', timestamp: at(t0 + 60000), message: { role: 'user', content: 'thumbs down' } },
+  ]);
+  writeJsonl(historyPath, [{ display: 'thumbs down', timestamp: t0 + 60000, project: projectDir, sessionId }]);
+
+  try {
+    const result = syncClaudeHistoryFeedback({ feedbackDir, projectDir, historyPath, home: homeDir });
+    assert.equal(result.importedCount, 1);
+    const [row] = fs.readFileSync(path.join(feedbackDir, 'feedback-log.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+    assert.equal(row.signal, 'negative');
+    assert.equal(row.failedCommand, 'rm -rf dist build', 'the command from the rated turn is attached');
+    assert.equal(row.ratedTurn.request, 'clean up the build folder');
+    assert.match(row.ratedTurn.reply, /both folders are gone/);
+  } finally {
+    fs.rmSync(homeDir, { recursive: true, force: true });
+    fs.rmSync(feedbackDir, { recursive: true, force: true });
+  }
 });

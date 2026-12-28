@@ -8,7 +8,8 @@ const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows',
 
 test('SonarCloud workflow refreshes main and stamps scans with the package version', () => {
   assert.match(workflow, /name:\s*SonarCloud Code Analysis\s*\n\s*runs-on:/);
-  assert.match(workflow, /push:\s*\n\s*branches:\s*\[main\]/);
+  // Direct-push policy (2026-11-18): tag or dispatch only.
+  assert.match(workflow, /push:\s*\n\s*tags:\s*\['v\*'\]/);
   assert.match(workflow, /name: Read package version/);
   assert.match(workflow, /VERSION=\$\(node -p 'require\("\.\/package\.json"\)\.version'\)/);
   assert.match(workflow, /name: Build Sonar mainline analysis version/);
@@ -36,7 +37,7 @@ test('SonarCloud workflow polls quality gates only for PR and merge-queue scans'
     scanSection,
     /if:\s*steps\.sonar-scope\.outputs\.scan == 'true' && !\(github\.event_name == 'pull_request' && github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'\) && \(github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'\)/,
   );
-  assert.match(scanSection, /uses:\s*SonarSource\/sonarqube-scan-action@(?:v8\.0\.0|[0-9a-f]{40} # v8\.0\.0)/);
+  assert.match(scanSection, /uses:\s*SonarSource\/sonarqube-scan-action@(?:v8\.\d+\.\d+|[0-9a-f]{40} # v8\.\d+\.\d+)(?=\s|$)/);
   assert.match(scanSection, /-Dsonar\.projectVersion=\$\{\{\s*steps\.package-version\.outputs\.version\s*\}\}/);
   assert.match(scanSection, /-Dsonar\.sources=\$\{\{\s*steps\.sonar-scope\.outputs\.source_paths\s*\}\}/);
   assert.doesNotMatch(scanSection, /qualitygate\.wait=true/);
@@ -55,11 +56,13 @@ test('SonarCloud workflow polls quality gates only for PR and merge-queue scans'
     refreshSection,
     /if:\s*steps\.sonar-scope\.outputs\.scan == 'true' && !\(github\.event_name == 'pull_request' && github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'\) && \(github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'\)/,
   );
-  assert.match(refreshSection, /Skipping default-branch Sonar scanner refresh/);
-  assert.match(refreshSection, /mainline_version=\$\{\{\s*steps\.sonar-mainline-version\.outputs\.value\s*\}\}/);
-  assert.doesNotMatch(refreshSection, /uses:\s*SonarSource\/sonarqube-scan-action@(?:v8\.0\.0|[0-9a-f]{40} # v8\.0\.0)/);
-  assert.doesNotMatch(refreshSection, /timeout-minutes:\s*8/);
+  // main must really be scanned, or PR scans compare against a stale baseline,
+  // but the refresh never waits on the quality gate.
+  assert.match(refreshSection, /uses:\s*SonarSource\/sonarqube-scan-action@[0-9a-f]{40} # v8\.\d+\.\d+/);
+  assert.match(refreshSection, /-Dsonar\.projectVersion=\$\{\{\s*steps\.sonar-mainline-version\.outputs\.value\s*\}\}/);
   assert.doesNotMatch(refreshSection, /continue-on-error:\s*true/);
+  assert.doesNotMatch(refreshSection, /-Dsonar\.sources=/);
+  assert.doesNotMatch(refreshSection, /sonarqube-quality-gate-action/);
   assert.doesNotMatch(refreshSection, /-Dsonar\.qualitygate\.wait=true/);
   assert.doesNotMatch(refreshSection, /-Dsonar\.qualitygate\.timeout=600/);
 });

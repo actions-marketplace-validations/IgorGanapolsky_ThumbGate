@@ -211,6 +211,8 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
+  "datePublished": "2026-05-04",
+  "dateModified": "2026-11-25",
   "headline": "Background Agent Governance for Agent PRs",
   "description": "Background agents can draft changes while humans work elsewhere, but review becomes the bottleneck. ThumbGate adds pre-dispatch checks, run reports, isolated...",
   "about": [
@@ -251,7 +253,7 @@
     },
     {
       "@type": "Question",
-      "name": "How does this connect to the Workflow Hardening Sprint?",
+      "name": "How does this connect to the team pilot?",
       "acceptedAnswer": {
         "@type": "Answer",
         "text": "The sprint can harden one background-agent workflow end to end: context intake, pre-dispatch governance, sandbox routing, CI audit, prevention rules, and proof review."
@@ -275,7 +277,7 @@
       <h1>Background Agent Governance for Agent PRs</h1>
       <p>Background agents can draft changes while humans work elsewhere, but review becomes the bottleneck. ThumbGate adds pre-dispatch checks, run reports, isolated task lanes, and evidence-backed review routing before unattended agent work piles up.</p>
       <div class="signal-row">
-        <div class="signal-pill up">👍 Thumbs up reinforces good behavior</div>
+        <div class="signal-pill up">👍 Thumbs up saves what worked as a lesson</div>
         <div class="signal-pill down">👎 Thumbs down catches repeated mistakes</div>
       </div>
     </section>
@@ -295,11 +297,11 @@
       <section class="detail-section">
         <h2>What ThumbGate adds</h2>
 
-        <ul><li>A background-agent run ledger with agent ID, source, branch, PR number, gate counts, CI outcome, and changed-file count.</li><li>A pre-dispatch governance check for high-failure agents, protected branches, and large blast-radius runs.</li><li>Post-run audit that can convert CI failures into structured thumbs-down feedback and future prevention rules.</li><li>A report command for review queues: npx thumbgate background-governance --json.</li><li>A risk check command for dispatch systems: npx thumbgate background-governance --check --agent-id=builder --branch=main --files-changed=25 --json.</li></ul>
+        <ul><li>A background-agent run ledger with agent ID, source, branch, PR number, gate counts, CI outcome, and changed-file count.</li><li>A pre-dispatch governance check for high-failure agents, protected branches, and large blast-radius runs.</li><li>Post-run audit that can convert CI failures into structured thumbs-down feedback and future prevention rules.</li><li>A report command for review queues: thumbgate background-governance --json.</li><li>A risk check command for dispatch systems: thumbgate background-governance --check --agent-id=builder --branch=main --files-changed=25 --json.</li></ul>
       </section>
       <section class="detail-section">
         <h2>Where this creates revenue</h2>
-        <p>This is a clean Workflow Hardening Sprint wedge. The buyer does not need a broad platform migration; they need one background-agent workflow hardened from context intake to isolated execution to risk-tiered review.</p><p>The promise stays honest: ThumbGate does not remove human review. It makes the review queue smaller, better labeled, and backed by evidence before a risky agent PR reaches a reviewer.</p>
+        <p>This is a clean team-pilot wedge. The buyer does not need a broad platform migration; they need one background-agent workflow hardened from context intake to isolated execution to risk-tiered review.</p><p>The promise stays honest: ThumbGate does not remove human review. It makes the review queue smaller, better labeled, and backed by evidence before a risky agent PR reaches a reviewer.</p>
 
       </section>
         <div class="detail-section">
@@ -314,7 +316,7 @@
         <p>Check recent agent failure rate, prior gate blocks, target branch, expected blast radius, isolated execution environment, CI expectations, and the human context that authorized the task.</p>
       </details>
       <details class="faq-item">
-        <summary>How does this connect to the Workflow Hardening Sprint?</summary>
+        <summary>How does this connect to the team pilot?</summary>
         <p>The sprint can harden one background-agent workflow end to end: context intake, pre-dispatch governance, sandbox routing, CI audit, prevention rules, and proof review.</p>
       </details>
         </div>
@@ -331,9 +333,9 @@
           <p><strong>Opportunity score:</strong> 72</p>
           <p><strong>Primary persona:</strong> ai-engineer</p>
           <p><strong>Keyword cluster:</strong> claude code masterclass guardrails, cursor prevent repeated mistakes, claude code prevent repeated mistakes, codex cli guardrails</p>
-          <p><strong>Pricing:</strong> Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.</p>
+          <p><strong>Pricing:</strong> Free CLI, optional Pro. Teams can request a 14-day pilot.</p>
           <div class="proof-links"><a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md" target="_blank" rel="noopener">Verification evidence</a><a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub repository</a></div>
-          <a class="cta-button" href="/checkout/pro?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=guides_background-agent-governance&amp;cta_placement=seo_brief&amp;plan_id=pro" target="_blank" rel="noopener">Go Pro — $19/mo</a>
+          <a class="cta-button" href="/pilot?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=guides_background-agent-governance&amp;cta_placement=seo_brief" target="_blank" rel="noopener">Request a team pilot</a>
         </div>
         <div class="sidebar-card">
           <h2>Related pages</h2>

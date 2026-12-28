@@ -1,4 +1,7 @@
 'use strict';
+// These gates warn by default since 1 Dec 2026 (gates-engine DEFAULT_HARD_BLOCK_GATE_IDS); this file tests their
+// enforcement logic, so it runs with strict enforcement on.
+process.env.THUMBGATE_STRICT_ENFORCEMENT = '1';
 
 /**
  * Money attack matrix — structural regression lock for the never-spend class.
@@ -30,6 +33,7 @@ const ORIGINAL_ENV = {
   THUMBGATE_FEEDBACK_DIR: process.env.THUMBGATE_FEEDBACK_DIR,
   CI: process.env.CI,
   GITHUB_ACTIONS: process.env.GITHUB_ACTIONS,
+  THUMBGATE_HARD_BLOCK_GATES: process.env.THUMBGATE_HARD_BLOCK_GATES,
 };
 
 function restoreEnv() {
@@ -108,7 +112,49 @@ const SPEND_MATRIX = [
     toolInput: { command: 'stripe subscriptions create --customer cus_x --items price_x' },
     economic: true,
   },
-  // Non-economic: free search / docs must not false-positive the money floor.
+  {
+    id: 'browseros-act-click-stripe-checkout',
+    toolName: 'mcp__browseros-neo__act',
+    toolInput: { page: 62, kind: 'click', ref: 'e4', url: 'https://checkout.stripe.com/c/pay/cs_live_123' },
+    economic: true,
+  },
+  {
+    id: 'bash-stripe-charges-create',
+    toolName: 'Bash',
+    toolInput: { command: 'stripe charges create' },
+    economic: true,
+  },
+  // Non-economic: free search / docs / non-money clicks / prose args must not false-positive the money floor.
+  {
+    id: 'browseros-act-click-linkedin',
+    toolName: 'mcp__browseros-neo__act',
+    toolInput: { page: 64, kind: 'click', ref: 'e12', url: 'https://www.linkedin.com/feed/', text: 'Save' },
+    economic: false,
+  },
+  {
+    id: 'browseros-act-click-gmail-send',
+    toolName: 'mcp__browseros-neo__act',
+    toolInput: { page: 65, kind: 'click', ref: 'e18', url: 'https://mail.google.com/mail/u/0/#inbox', text: 'Send' },
+    economic: false,
+  },
+  {
+    id: 'browseros-act-submit-free-directory',
+    toolName: 'mcp__browseros-neo__act',
+    toolInput: { page: 66, kind: 'submit', ref: 'e21', url: 'https://mcp.so/submit', text: 'Submit listing' },
+    economic: false,
+  },
+  {
+    id: 'bash-gh-issue-comment-paid-tier',
+    toolName: 'Bash',
+    toolInput: { command: 'gh issue comment --body "a paid tier"' },
+    economic: false,
+  },
+  {
+    id: 'bash-git-commit-purchase-prose',
+    toolName: 'Bash',
+    toolInput: { command: 'git commit -m "docs: describe paid purchase flow"' },
+    economic: false,
+  },
   {
     id: 'bash-apollo-cli-search',
     toolName: 'Bash',
@@ -153,6 +199,7 @@ test('spend attack matrix: economic rows hard-floor deny via runHardFloor', () =
   const feedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-spend-matrix-'));
   process.env.THUMBGATE_FEEDBACK_DIR = feedbackDir;
   process.env.THUMBGATE_STRICT_ENFORCEMENT = '';
+  process.env.THUMBGATE_HARD_BLOCK_GATES = 'financial-control'; // warns by default since 1 Dec 2026
   delete process.env.THUMBGATE_FINANCIAL_CONFIG;
 
   try {
@@ -197,7 +244,7 @@ test('spend attack matrix: economic rows hard-floor deny via runHardFloor', () =
   }
 });
 
-test('financial-control deny is never demoted by warn-by-default posture', () => {
+test('financial-control warns by default (Igor, 1 Dec 2026) and denies under strict enforcement', () => {
   process.env.THUMBGATE_STRICT_ENFORCEMENT = '';
   try {
     delete require.cache[require.resolve('../scripts/gates-engine')];
@@ -209,65 +256,13 @@ test('financial-control deny is never demoted by warn-by-default posture', () =>
       severity: 'critical',
       reasoning: ['matrix'],
     });
-    assert.equal(result.decision, 'deny');
-    assert.equal(result.warnByDefault, undefined);
+    assert.equal(result.decision, 'warn');
+    assert.equal(result.warnByDefault, true);
     assert.equal(result.gate, 'financial-control');
+    process.env.THUMBGATE_STRICT_ENFORCEMENT = '1';
+    assert.equal(applyEnforcementPosture({ decision: 'deny', gate: 'financial-control', message: 'm' }).decision, 'deny');
   } finally {
     restoreEnv();
-    delete require.cache[require.resolve('../scripts/gates-engine')];
-  }
-});
-
-test('financial-control deny is never demoted by free-tier daily block cap', () => {
-  const originalHome = process.env.HOME;
-  const originalUserProfile = process.env.USERPROFILE;
-  const fakeHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-spend-cap-home-'));
-  const statsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-spend-cap-stats-'));
-  process.env.HOME = fakeHome;
-  process.env.USERPROFILE = fakeHome;
-  delete process.env.THUMBGATE_API_KEY;
-  delete process.env.THUMBGATE_DEV_BYPASS;
-  delete process.env.CI;
-  delete process.env.GITHUB_ACTIONS;
-  process.env.THUMBGATE_NO_TRIAL = '1';
-  process.env.THUMBGATE_STRICT_ENFORCEMENT = '';
-
-  try {
-    const { FREE_TIER_DAILY_BLOCKS, isProTier } = require('../scripts/rate-limiter');
-    const statsPath = path.join(statsDir, 'gate-stats.json');
-    const today = new Date().toISOString().slice(0, 10);
-    fs.writeFileSync(statsPath, JSON.stringify({
-      blocked: FREE_TIER_DAILY_BLOCKS,
-      warned: 0,
-      passed: 0,
-      byGate: {},
-      dailyBlocks: { [today]: FREE_TIER_DAILY_BLOCKS },
-    }));
-
-    delete require.cache[require.resolve('../scripts/rate-limiter')];
-    delete require.cache[require.resolve('../scripts/gates-engine')];
-    const ge = require('../scripts/gates-engine');
-    ge.STATS_PATH = statsPath;
-
-    assert.equal(isProTier(), false, 'must exercise free-tier path');
-
-    const result = ge.applyDailyBlockCap({
-      decision: 'deny',
-      gate: 'financial-control',
-      message: 'Economic actions require authorization',
-      severity: 'critical',
-      reasoning: ['matrix'],
-    });
-    assert.equal(result, null, 'financial-control must never receive daily-cap discount');
-  } finally {
-    if (originalHome === undefined) delete process.env.HOME;
-    else process.env.HOME = originalHome;
-    if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-    else process.env.USERPROFILE = originalUserProfile;
-    restoreEnv();
-    fs.rmSync(fakeHome, { recursive: true, force: true });
-    fs.rmSync(statsDir, { recursive: true, force: true });
-    delete require.cache[require.resolve('../scripts/rate-limiter')];
     delete require.cache[require.resolve('../scripts/gates-engine')];
   }
 });

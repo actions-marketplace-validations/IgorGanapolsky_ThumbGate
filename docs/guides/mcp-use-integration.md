@@ -66,7 +66,7 @@ If you prefer the hosted API instead of a local MCP server:
 ```python
 import httpx
 
-API = "https://thumbgate-production.up.railway.app"
+API = "https://thumbgate.ai"
 KEY = "your_api_key"
 headers = {"Authorization": f"Bearer {KEY}", "Content-Type": "application/json"}
 
@@ -107,4 +107,3 @@ This keeps the surface read-only for metrics, diagnostics, recall, planning, and
 
 - [ThumbGate](https://github.com/IgorGanapolsky/ThumbGate)
 - [mcp-use SDK](https://github.com/mcp-use/mcp-use)
-- [npm package](https://www.npmjs.com/package/thumbgate)

@@ -1,10 +1,11 @@
 name: Claude Code Review
 
 on:
-  pull_request:
-    types: [opened, synchronize, reopened]
-  issue_comment:
-    types: [created]
+  # Direct-push policy (Igor, 2026-11-18): no PRs, so test workflows run on a
+  # release tag or by hand only. Pre-push hook runs the fast unit tests.
+  push:
+    tags: ['v*']
+  workflow_dispatch:
 
 concurrency:
   group: claude-code-review-${{ github.event_name }}-${{ github.event.pull_request.number || github.event.issue.number || github.ref }}
@@ -14,8 +15,10 @@ jobs:
   claude-review:
     name: Claude Code Review
     if: |
-      (github.event_name == 'pull_request') ||
-      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude'))
+      (github.actor != 'dependabot[bot]' && github.event.pull_request.user.login != 'dependabot[bot]') &&
+      !startsWith(github.head_ref, 'trunk-merge/') &&
+      ((github.event_name == 'pull_request' && !github.event.pull_request.draft) ||
+      (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude')))
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -27,9 +30,10 @@ jobs:
         with:
           fetch-depth: 0
       - name: Run Claude Code Review
-        uses: anthropics/claude-code-action@51db78a4b844e144f8d02425cb280435c04a3474 # v1.0.224
+        uses: anthropics/claude-code-action@d305b0f28abc435c6c13fb5a49abec683fbfc74f # v1.0.296
         with:
-          anthropic_api_key: ${{ secrets.ANTHROPIC_API_KEY }}
+          # Subscription auth only. Do not use secrets.ANTHROPIC_API_KEY (paid API billing).
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           trigger_phrase: "@claude"
           prompt: |
             Review this PR for:

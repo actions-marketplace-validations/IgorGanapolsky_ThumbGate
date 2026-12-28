@@ -45,18 +45,34 @@ const MAX_RETRIEVAL_MEMORY_LINES = Math.max(
   Number(process.env.THUMBGATE_RETRIEVAL_MAX_LINES) || 5000,
 );
 
+let _cachedFeedbackSanitizer = null;
+let _cachedProjectScope = null;
+function sanitizerMod() {
+  if (!_cachedFeedbackSanitizer) _cachedFeedbackSanitizer = require('./feedback-sanitizer');
+  return _cachedFeedbackSanitizer;
+}
+function projectScopeMod() {
+  if (!_cachedProjectScope) _cachedProjectScope = require('./project-scope');
+  return _cachedProjectScope;
+}
+
 function isRetrievableMemory(memory, options = {}) {
   if (!memory || typeof memory !== 'object') return false;
-  const { looksLikeTransportBlob } = require('./feedback-sanitizer');
+  const { looksLikeTransportBlob } = sanitizerMod();
+  const { isTranscriptShaped } = projectScopeMod();
+  if (isTranscriptShaped(memory)) return false;
+
   const title = String(memory.title || '');
   const content = String(memory.content || '');
-  const combined = `${title}\n${content}`.trim();
+  const whatWentWrong = String(memory.whatWentWrong || '');
+  const combined = `${title}\n${content}\n${whatWentWrong}`.trim();
   const maxChars = Number.isFinite(options.maxMemoryChars)
     ? Math.max(1, options.maxMemoryChars)
     : MAX_RETRIEVAL_MEMORY_CHARS;
   if (!combined || combined.length > maxChars) return false;
-  return !looksLikeTransportBlob(title)
-    && !looksLikeTransportBlob(content)
+  return !(title && looksLikeTransportBlob(title))
+    && !(content && looksLikeTransportBlob(content))
+    && !(whatWentWrong && looksLikeTransportBlob(whatWentWrong))
     && !looksLikeTransportBlob(combined);
 }
 
@@ -71,10 +87,25 @@ function selectRetrievalMemories(memories = [], options = {}) {
       includeShared: options.includeShared !== false,
     }).allowed;
   }
-  return selected.filter((memory) => matchesMetadataFilters(
-    memory,
-    options.metadataFilters || options.filters,
-  ));
+
+  const { resolveProjectFromCwd, isLessonRelevantForProject } = require('./project-scope');
+  const targetProject = options.project || (options.cwd ? resolveProjectFromCwd(options.cwd) : null);
+  if (targetProject) {
+    selected = selected.filter((memory) => isLessonRelevantForProject(memory, targetProject));
+  }
+  return selected
+    .filter((memory) => {
+      if (options.includeDemoted !== true) {
+        const up = Number(memory.upVotes || 0);
+        const down = Number(memory.downVotes || 0);
+        if (memory.demoted === true || down > up) return false;
+      }
+      return true;
+    })
+    .filter((memory) => matchesMetadataFilters(
+      memory,
+      options.metadataFilters || options.filters,
+    ));
 }
 
 function normalizedValues(value) {
@@ -225,7 +256,7 @@ function retrieveRelevantLessons(toolName, actionContext, options = {}) {
   if (options.pragmatic !== false) {
     try {
       const { pragmaticHybridSearch, sampleRetrievalRecall } = require('./pragmatic-hybrid-search');
-      const memories = loadMemories(feedbackDir, options);
+      const memories = loadMemories(feedbackDir, options, { toolName, actionContext });
       if (memories.length === 0) return [];
       const { results, meta } = pragmaticHybridSearch({
         corpus: memories,
@@ -247,10 +278,10 @@ function retrieveRelevantLessons(toolName, actionContext, options = {}) {
         mode: 'sync',
       }, { feedbackDir });
       return filterTopP(
-        dedupeSupersededLessons(results),
+        applyGraphResolution(dedupeSupersededLessons(results), options, memories),
         resolveTopP(options),
         { minKeep: options.minKeep },
-      ).slice(0, maxResults).map(shapeLesson);
+      ).slice(0, maxResults).map((x) => shapeLesson(x));
     } catch {
       // fall through to classic path
     }
@@ -264,7 +295,7 @@ function retrieveRelevantLessons(toolName, actionContext, options = {}) {
     : getFeedbackPaths();
 
   const memories = selectRetrievalMemories(
-    readJSONL(paths.MEMORY_LOG_PATH, { maxLines: MAX_RETRIEVAL_MEMORY_LINES }),
+    readRetrievalLog(paths.MEMORY_LOG_PATH, { toolName, actionContext }, options),
     options,
   );
   if (memories.length === 0) return [];
@@ -295,18 +326,32 @@ function retrieveRelevantLessons(toolName, actionContext, options = {}) {
 
   // Stage 3 (opt-in) — Memora-style nucleus stop: trim the low-mass tail so a
   // dominant lesson isn't padded out to maxResults. No-op unless topP < 1.
-  const deduped = dedupeSupersededLessons(reranked);
+  const deduped = applyGraphResolution(dedupeSupersededLessons(reranked), options, memories);
   const selected = filterTopP(deduped, resolveTopP(options), { minKeep: options.minKeep });
 
-  const shaped = selected.slice(0, maxResults).map((m) => ({
-    id: m.id,
-    title: m.title,
-    content: m.content,
-    signal: m.tags?.includes('negative') ? 'negative' : 'positive',
-    rule: m.structuredRule || null,
-    relevanceScore: m.rerankedScore ?? m.relevanceScore,
-    timestamp: m.timestamp,
-  }));
+  let finalPool = selected;
+  if (options.rankByVerifications === true || (options.rankByVerifications !== false && selected.some((item) => Number(item.verificationCount || 0) > 0))) {
+    finalPool = [...selected].sort((a, b) => {
+      const vcA = Number(a.verificationCount || 0);
+      const vcB = Number(b.verificationCount || 0);
+      if (vcB !== vcA) return vcB - vcA;
+      const tA = a.lastVerifiedAt ? new Date(a.lastVerifiedAt).getTime() : 0;
+      const tB = b.lastVerifiedAt ? new Date(b.lastVerifiedAt).getTime() : 0;
+      if (tB !== tA) return tB - tA;
+      return (b.relevanceScore || 0) - (a.relevanceScore || 0);
+    });
+  }
+  const shaped = finalPool.slice(0, maxResults).map((x) => {
+    const s = shapeLesson(x);
+    if (options.now) {
+      const t = s.lastVerifiedAt ? new Date(s.lastVerifiedAt).getTime() : null;
+      if (t && Number.isFinite(t)) {
+        const nowDate = (options.now instanceof Date ? options.now : new Date(options.now)).getTime();
+        s.stale = (nowDate - t) / (1000 * 60 * 60 * 24) > 30;
+      }
+    }
+    return s;
+  });
 
   // Attach retrieval quality tier once (non-enumerable-ish via property on array)
   try {
@@ -363,16 +408,46 @@ function reciprocalRankFusion(rankedLists = [], options = {}) {
     .sort((a, b) => b.score - a.score);
 }
 
-function loadMemories(feedbackDir, options = {}) {
-  const { getFeedbackPaths, readJSONL } = require('./feedback-loop');
+// Newest slice by default; with THUMBGATE_RETRIEVAL_SCAN=auto|streamed the
+// whole log is streamed in blocks so older strong matches stay reachable
+// (see streamed-memory-scan.js). Falls back to the tail read on any error.
+function readRetrievalLog(memoryLogPath, query = {}, options = {}) {
+  const { readJSONL } = require('./feedback-loop');
+  const { resolveScanStrategy, readRetrievalRecords } = require('./streamed-memory-scan');
+  if (resolveScanStrategy(options) !== 'tail' && query.actionContext) {
+    try {
+      return readRetrievalRecords(memoryLogPath, query, {
+        ...options,
+        maxLines: MAX_RETRIEVAL_MEMORY_LINES,
+      }).records;
+    } catch {
+      // fall through to the tail read
+    }
+  }
+  return readJSONL(memoryLogPath, { maxLines: MAX_RETRIEVAL_MEMORY_LINES });
+}
+
+function loadMemories(feedbackDir, options = {}, query = {}) {
+  const { getFeedbackPaths } = require('./feedback-loop');
   const pathMod = require('path');
   const paths = feedbackDir
     ? { MEMORY_LOG_PATH: pathMod.join(feedbackDir, 'memory-log.jsonl') }
     : getFeedbackPaths();
-  return selectRetrievalMemories(
-    readJSONL(paths.MEMORY_LOG_PATH, { maxLines: MAX_RETRIEVAL_MEMORY_LINES }),
-    options,
-  );
+  return selectRetrievalMemories(readRetrievalLog(paths.MEMORY_LOG_PATH, query, options), options);
+}
+
+function applyGraphResolution(lessons, options = {}, memories) {
+  const graph = require('./lesson-graph');
+  const db = graph.openGraphDBIfExists(options);
+  if (!db) return lessons;
+  try {
+    const allowed = selectRetrievalMemories(memories || loadMemories(options.feedbackDir, options), options);
+    return graph.annotateAndFilterLessons(db, lessons, { lookup: new Map(allowed.map(record => [record.id, record])) });
+  } catch {
+    return lessons;
+  } finally {
+    db.close();
+  }
 }
 
 function shapeLesson(m, retrieval = null) {
@@ -380,11 +455,31 @@ function shapeLesson(m, retrieval = null) {
     id: m.id,
     title: m.title,
     content: m.content,
-    signal: m.tags?.includes('negative') ? 'negative' : 'positive',
+    signal: m.signal === 'negative' || m.signal === 'positive' ? m.signal : (m.tags?.includes('negative') ? 'negative' : 'positive'),
     rule: m.structuredRule || null,
     relevanceScore: m.rerankedScore ?? m.relevanceScore,
+    verificationStatus: m.verificationStatus || (Number(m.verificationCount || 0) > 0 ? 'verified' : 'unverified'),
+    verificationCount: Number(m.verificationCount || 0),
+    verifications: Array.isArray(m.verifications) ? m.verifications : [],
+    lastVerifiedAt: m.lastVerifiedAt || null,
+    badge: (function() {
+      const count = Number(m.verificationCount || 0);
+      if (count <= 0 || !m.lastVerifiedAt) return 'unverified';
+      return `verified ${count}x, last ${String(m.lastVerifiedAt).split('T')[0]}`;
+    })(),
+    stale: (function() {
+      if (!m.lastVerifiedAt) return false;
+      const t = new Date(m.lastVerifiedAt).getTime();
+      if (!Number.isFinite(t)) return false;
+      return (Date.now() - t) / (1000 * 60 * 60 * 24) > 30;
+    })(),
+    upVotes: Number(m.upVotes || 0),
+    downVotes: Number(m.downVotes || 0),
+    netVotes: Number(m.upVotes || 0) - Number(m.downVotes || 0),
     timestamp: m.timestamp,
   };
+  if (m.lessonGraph) shaped.graph = m.lessonGraph;
+  if (m.lastAction && typeof m.lastAction === 'object') shaped.lastAction = m.lastAction;
   if (retrieval) shaped.retrieval = retrieval;
   return shaped;
 }
@@ -482,9 +577,10 @@ async function retrieveRelevantLessonsAsync(toolName, actionContext, options = {
     // Short-circuit: skip embedding/dense search completely
     const { rerankLessons } = require('./lesson-reranker');
     const reranked = rerankLessons(actionContext, dedupeCandidatePool(lexicalScored), { topK: Math.max(maxResults * 2, maxResults), toolName });
-    return filterTopP(dedupeSupersededLessons(reranked), resolveTopP(options), { minKeep: options.minKeep })
+    const shaped = filterTopP(applyGraphResolution(dedupeSupersededLessons(reranked), options, memories), resolveTopP(options), { minKeep: options.minKeep })
       .slice(0, maxResults)
-      .map(shapeLesson);
+      .map((x) => shapeLesson(x));
+    return curateRetrievedLessonsWithSubqSnap(toolName, actionContext, shaped, options);
   }
 
   const queryPlan = lexicalScored[0]?.relevanceScore >= (options.rewriteBelowScore ?? 0.6)
@@ -584,7 +680,7 @@ async function retrieveRelevantLessonsAsync(toolName, actionContext, options = {
       lexicalPool: meta.lexicalPool,
     }, { feedbackDir });
     const cut = filterTopP(
-      dedupeSupersededLessons(results),
+      applyGraphResolution(dedupeSupersededLessons(results), options, memories),
       resolveTopP(options),
       { minKeep: options.minKeep },
     ).slice(0, maxResults);
@@ -594,7 +690,7 @@ async function retrieveRelevantLessonsAsync(toolName, actionContext, options = {
       queryTransformation: queryPlan,
       semanticProvider: options.embedderId || 'configured',
     } : null;
-    return cut.map((lesson) => shapeLesson(lesson, retrieval));
+    return curateRetrievedLessonsWithSubqSnap(toolName, actionContext, cut.map((lesson) => shapeLesson(lesson, retrieval)), options);
   } catch {
     // Legacy fuse path below
   }
@@ -626,10 +722,11 @@ async function retrieveRelevantLessonsAsync(toolName, actionContext, options = {
 
   const { rerankLessons } = require('./lesson-reranker');
   const reranked = rerankLessons(actionContext, candidates, { topK: Math.max(maxResults * 2, maxResults), toolName });
-  const rows = filterTopP(dedupeSupersededLessons(reranked), resolveTopP(options), { minKeep: options.minKeep })
+  const rows = filterTopP(applyGraphResolution(dedupeSupersededLessons(reranked), options, memories), resolveTopP(options), { minKeep: options.minKeep })
     .slice(0, maxResults)
-    .map(shapeLesson);
-  return attachArrayRetrievalMeta(rows, {
+    .map((x) => shapeLesson(x));
+  const curatedRows = await curateRetrievedLessonsWithSubqSnap(toolName, actionContext, rows, options);
+  return attachArrayRetrievalMeta(curatedRows, {
     strategy: 'hybrid-rrf+bm25',
     indexUpdatedAtMs: options.indexUpdatedAtMs ?? null,
   });
@@ -889,7 +986,31 @@ function calculateRetrievalEntropy(lessons) {
   return Number(entropy.toFixed(4));
 }
 
+async function curateRetrievedLessonsWithSubqSnap(toolName, actionContext, lessons, options = {}) {
+  if (!Array.isArray(lessons) || lessons.length === 0) return [];
+  const enabled = options.subqCurate === true || process.env.THUMBGATE_SUBQ_CONTEXT_CURATION === '1';
+  if (!enabled) return lessons;
+  try {
+    const { curateContextWithSubqSnap } = require('../src/mcp-writeguard');
+    const res = await curateContextWithSubqSnap({
+      toolName,
+      actionContext,
+      candidates: lessons,
+      apiKey: options.subqApiKey,
+      threshold: options.subqThreshold ?? 0.5,
+      minKeep: options.minKeep ?? 0,
+      timeoutMs: options.subqTimeoutMs ?? 450,
+      fetchImpl: options.fetchImpl,
+      allowKeychain: Boolean(options.allowKeychain),
+    });
+    return res.curated;
+  } catch {
+    return lessons;
+  }
+}
+
 module.exports = {
+  applyGraphResolution,
   retrieveRelevantLessons,
   retrieveWithLatencyBudget,
   retrieveRelevantLessonsAsync,
@@ -906,9 +1027,11 @@ module.exports = {
   isRetrievableMemory,
   selectRetrievalMemories,
   matchesMetadataFilters,
+  readRetrievalLog,
   buildQueryVariants,
   buildQueryPlan,
   attachArrayRetrievalMeta,
+  curateRetrievedLessonsWithSubqSnap,
   MAX_RETRIEVAL_MEMORY_CHARS,
   MAX_RETRIEVAL_MEMORY_LINES,
 };

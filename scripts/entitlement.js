@@ -31,7 +31,7 @@
  * only real, un-bypassable protection for the crown-jewel intelligence is to run
  * it SERVER-SIDE (client sends inputs, gets outputs, never sees the code/weights),
  * with these tokens as the auth. Client-side gating is a speed bump, not a wall.
- * See docs/COMMERCIALIZATION_STRATEGY.md.
+ * See docs/business/COMMERCIALIZATION_STRATEGY.md.
  */
 
 const crypto = require('node:crypto');
@@ -142,6 +142,7 @@ function verifyLicense(token, opts = {}) {
     customerId: payload.customerId || null,
     keyId: header.kid,
     exp: payload.exp || null,
+    iat: payload.iat || null,
   };
 }
 
@@ -169,14 +170,25 @@ function issueLicense(privateKeyPem, claims) {
   return `${h}.${p}.${b64urlEncode(sig)}`;
 }
 
-/** Resolve the active license token from env or the local config file. */
-function resolveLicenseToken(env = process.env) {
+/** Resolve the active license token from env or the local config/activation files. */
+function resolveLicenseToken(env = process.env, opts = {}) {
   if (env.THUMBGATE_LICENSE && env.THUMBGATE_LICENSE.trim()) return env.THUMBGATE_LICENSE.trim();
-  try {
-    const p = path.join(os.homedir(), '.config', 'thumbgate', 'license.json');
-    const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
-    if (raw.license || raw.token) return String(raw.license || raw.token).trim();
-  } catch { /* no local license */ }
+  for (const envName of ['THUMBGATE_PRO_KEY', 'THUMBGATE_API_KEY']) {
+    const val = typeof env[envName] === 'string' ? env[envName].trim() : '';
+    if (val && val.split('.').length === 3) return val;
+  }
+  const homeDir = opts.homeDir || env.HOME || env.USERPROFILE || os.homedir();
+  const candidatePaths = [
+    path.join(homeDir, '.config', 'thumbgate', 'license.json'),
+    path.join(homeDir, '.thumbgate', 'license.json'),
+  ];
+  for (const p of candidatePaths) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(p, 'utf8'));
+      const token = raw.license || raw.token || raw.key;
+      if (token && String(token).trim()) return String(token).trim();
+    } catch { /* try next path */ }
+  }
   return null;
 }
 
@@ -217,7 +229,9 @@ function requirePaidFeature(feature, opts = {}) {
   const decision = requireEntitlement(feature, opts);
   const label = opts.label || feature;
   const warningKey = `${feature}:${label}`;
-  if (!decision.entitled && !opts.silent && !advisoryWarnings.has(warningKey)) {
+  // Hook calls run this on every tool use; a free user gets no license text unless they ask for it.
+  const wantsAdvisory = (opts.env || process.env).THUMBGATE_LICENSE_ADVISORY === '1';
+  if (!decision.entitled && !opts.silent && wantsAdvisory && !advisoryWarnings.has(warningKey)) {
     advisoryWarnings.add(warningKey);
     console.error(`⚠️ ThumbGate: ${label} requires a paid license (tier: ${decision.tier}). Advisory mode — set THUMBGATE_ENFORCE_ENTITLEMENTS=1 to enforce. License: https://thumbgate.ai/pricing`);
   }

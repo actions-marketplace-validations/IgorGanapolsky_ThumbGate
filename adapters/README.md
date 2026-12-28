@@ -1,10 +1,13 @@
 # Adapter Bundles
 
 - `xai-grok/README.md`: xAI Grok Build CLI — auto-detects Claude Code conventions (AGENTS.md, hooks, MCP, Skills). Use the existing `claude/.mcp.json`; no new config needed.
+- `freehand/README.md`: Freehand `pre_bash` hook (`thumbgate freehand-gate`, or `npx thumbgate init --agent freehand`). Any non-zero exit blocks and Freehand hands the reason to the model.
+- `pax/README.md`, `pax/settings.json`: Pydantic AI Pax `before_tool` hook (`thumbgate pax-gate`, or `npx thumbgate init --agent pax`). Exit 2 blocks and Pax hands the reason to the model.
 - `chatgpt/openapi.yaml`: import into GPT Actions.
 - `gemini/function-declarations.json`: Gemini function-calling definitions.
 - `mcp/server-stdio.js`: underlying local MCP stdio server implementation.
-- `claude/.mcp.json`: example Claude Code MCP config using `npx --yes --package thumbgate@1.37.3 thumbgate serve`.
+- `claude-agent-sdk/`: hooks for apps built on the Claude Agent SDK (TypeScript `thumbgateHooks()`, Python `thumbgate_hooks()`). PreToolUse runs the same gate check as the Claude Code hook; PostToolUse redacts secrets from tool output and flags prompt injection.
+- `claude/.mcp.json`: example Claude Code MCP config using `npx --yes --package thumbgate@latest thumbgate serve`.
 - `codex/config.toml`: example Codex MCP profile section using the same version-pinned portable launcher.
 - `amp/skills/thumbgate-feedback/SKILL.md`: Amp skill template.
 - `opencode/opencode.json`: portable OpenCode MCP profile using the same version-pinned portable launcher.

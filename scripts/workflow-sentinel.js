@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 'use strict';
+const { tenantDataScope } = require('./feedback-scope');
 
 const fs = require('fs');
 const path = require('path');
@@ -11,6 +12,7 @@ const {
   classifyCommand,
   evaluateOperationalIntegrity,
   findReleaseSensitiveFiles,
+  isDestructiveDeleteCommand,
   normalizePosix,
   resolveRepoRoot,
 } = require('./operational-integrity');
@@ -22,6 +24,7 @@ const {
   buildWorkflowControl,
   normalizeProviderAction,
 } = require('./provider-action-normalizer');
+const { canonicalizeToolCall } = require('./harness-tool-names');
 const {
   detectEconomicAction,
   evaluateFinancialControl,
@@ -272,15 +275,22 @@ function collectAffectedFiles(toolName, toolInput = {}, repoRoot) {
 function isHighRiskAction(toolName, toolInput = {}, affectedFiles = []) {
   if (EDIT_LIKE_TOOLS.has(toolName) && affectedFiles.length > 0) return true;
   if (toolName !== 'Bash') return false;
-  return HIGH_RISK_BASH_PATTERN.test(String(toolInput.command || ''));
+  const command = String(toolInput.command || '');
+  return HIGH_RISK_BASH_PATTERN.test(command) || isDestructiveDeleteCommand(command);
 }
 
-function classifyActionProfile(toolInput = {}) {
+function classifyActionProfile(toolInput = {}, toolName = '', options = {}) {
   const command = String(toolInput.command || '');
   const metadata = toolInput && typeof toolInput.metadata === 'object' ? toolInput.metadata : {};
   const source = String(toolInput.source || metadata.source || '');
   const runType = String(toolInput.runType || metadata.runType || '');
   const combined = [command, source, runType, metadata.context || ''].filter(Boolean).join(' ');
+  const metadataContext = [source, runType, metadata.context || '']
+    .map((part) => String(part || '').replace(/[_-]+/g, ' '))
+    .filter(Boolean)
+    .join(' ');
+  const effectiveToolName = String(toolName || '').trim()
+    || (typeof toolInput.command === 'string' && !toolInput.action && !toolInput.url ? 'Bash' : '');
 
   const backgroundAgent = Boolean(
     toolInput.backgroundAgent === true
@@ -292,7 +302,10 @@ function classifyActionProfile(toolInput = {}) {
   const economicAction = Boolean(
     toolInput.economicAction === true
       || metadata.economicAction === true
-      || detectEconomicAction('', { ...toolInput, metadata: { ...metadata, context: combined } })
+      || detectEconomicAction(effectiveToolName, {
+        ...toolInput,
+        metadata: { ...metadata, context: metadataContext },
+      }, options)
   );
   const customerSystemAction = Boolean(
     toolInput.customerSystemAction === true
@@ -658,7 +671,7 @@ function scoreRisk({
   if (/\bgh\s+pr\s+merge\b.*--admin\b/i.test(commandInfo.text)) {
     addDriver(drivers, 'admin_merge_bypass', 0.45, 'Admin merge bypass skips the protected merge path.');
   }
-  if (/\brm\s+-rf\b/i.test(commandInfo.text)) {
+  if (/\brm\s+-rf\b/i.test(commandInfo.text) || commandInfo.isDestructiveDelete) {
     addDriver(drivers, 'destructive_delete', 0.28, 'Recursive delete is destructive and difficult to recover from.');
   }
   if (taskScopeViolation) {
@@ -1037,7 +1050,7 @@ function buildRemediations({
     push(
       'approve_protected_files',
       'Get protected-file approval',
-      `Call approve_protected_action for ${formatFileList(protectedSurface.unapprovedProtectedFiles)} before editing or publishing.`,
+      `Ask the person to reply "approve ${protectedSurface.unapprovedProtectedFiles.slice(0, 3).join(', ')}" before editing or publishing ${formatFileList(protectedSurface.unapprovedProtectedFiles)}.`,
       'Protected policy files need an explicit time-bounded approval.'
     );
   }
@@ -1242,6 +1255,7 @@ function classifyReversibility({ command, blastRadius, integrity, protectedSurfa
   const destructiveCommand = /\bgit\s+push\b.*(?:--force|-f)\b/i.test(text)
     || /\bgh\s+pr\s+merge\b.*--admin\b/i.test(text)
     || /\brm\s+-rf\b/i.test(text)
+    || isDestructiveDeleteCommand(text)
     || /\b(?:npm|yarn|pnpm)\s+publish\b/i.test(text)
     || /\bgh\s+release\s+create\b/i.test(text)
     || /\bgit\s+tag\b/i.test(text);
@@ -1528,6 +1542,13 @@ function chooseDecision({
   return 'allow';
 }
 
+// Inside an authenticated tenant scope the scope's own store is the only legal directory, so the server-wide
+// THUMBGATE_FEEDBACK_DIR and the repo's .thumbgate folder must not be named; the path layer falls back to the scope.
+function sentinelDefaultFeedbackDir(repoRoot) {
+  if (tenantDataScope()) return undefined;
+  return process.env.THUMBGATE_FEEDBACK_DIR || (repoRoot ? path.join(repoRoot, '.thumbgate') : null);
+}
+
 function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
   const normalizedAction = options.normalizedAction || normalizeProviderAction({
     provider: options.provider,
@@ -1541,12 +1562,14 @@ function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
     tokenEstimate: options.tokenEstimate,
     costUsd: options.costUsd,
   });
-  const normalizedToolName = normalizedAction.toolName || toolName;
-  const normalizedToolInput = {
+  const reportedToolName = normalizedAction.toolName || toolName;
+  const canonicalCall = canonicalizeToolCall(reportedToolName, {
     ...toolInput,
     ...normalizedAction.toolInput,
-  };
-  if (normalizedAction.command && !normalizedToolInput.command) {
+  });
+  const normalizedToolName = canonicalCall.toolName;
+  const normalizedToolInput = canonicalCall.toolInput;
+  if (normalizedAction.command && (!normalizedToolInput.command || Array.isArray(normalizedToolInput.command))) {
     normalizedToolInput.command = normalizedAction.command;
   }
   if (normalizedAction.affectedFiles.length > 0 && !normalizedToolInput.changed_files && !normalizedToolInput.changedFiles) {
@@ -1585,7 +1608,7 @@ function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
         .map((filePath) => toRepoRelativePath(filePath, repoRoot))
         .filter(Boolean)
       : collectAffectedFiles(normalizedToolName, normalizedToolInput, repoRoot));
-  let actionProfile = classifyActionProfile(normalizedToolInput);
+  let actionProfile = classifyActionProfile(normalizedToolInput, normalizedToolName, options);
   const financialControl = evaluateFinancialControl({
     toolName: normalizedToolName,
     toolInput: normalizedToolInput,
@@ -1594,9 +1617,11 @@ function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
     budget: options.budget || toolInput.budget || {},
     financialControl: options.financialControl || toolInput.financialControl,
   }, getFinancialControlRuntimeOptions({
+    runtimeDir: options.runtimeDir,
+    home: options.home,
+    env: options.env,
     feedbackDir: options.feedbackDir
-      || process.env.THUMBGATE_FEEDBACK_DIR
-      || (repoRoot ? path.join(repoRoot, '.thumbgate') : null),
+      || sentinelDefaultFeedbackDir(repoRoot),
   }));
   // The financial detector has additional fail-closed classifiers for opaque
   // browser/computer mutations. Reflect its verdict in the shared action
@@ -1622,6 +1647,7 @@ function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
     requirePrForReleaseSensitive: options.requirePrForReleaseSensitive === true,
     requireVersionNotBehindBase: options.requireVersionNotBehindBase === true,
     branchGovernance: governanceState.branchGovernance,
+    skipUnusedGitChecks: true,
   });
   const workflowContract = evaluateWorkflowContract(
     normalizedToolInput.workflowContract || options.workflowContract || governanceState.workflowContract,
@@ -1664,8 +1690,7 @@ function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
     protectedSurface: protectedSurfaceForRisk,
   }, {
     feedbackDir: options.feedbackDir
-      || process.env.THUMBGATE_FEEDBACK_DIR
-      || (repoRoot ? path.join(repoRoot, '.thumbgate') : null),
+      || sentinelDefaultFeedbackDir(repoRoot),
   });
   // Learned deny/warn models exist to constrain execution, not observation.
   // Keeping their prediction in the report preserves diagnostics while making
@@ -1764,7 +1789,7 @@ function evaluateWorkflowSentinel(toolName, toolInput = {}, options = {}) {
       : 'Predicted workflow failure before execution.';
   const report = {
     sentinelVersion: 'workflow-sentinel-v2',
-    toolName: normalizedToolName,
+    toolName: reportedToolName,
     normalizedAction,
     costControl,
     financialControl,
@@ -1828,6 +1853,7 @@ module.exports = {
   collectAffectedFiles,
   evaluateWorkflowSentinel,
   isHighRiskAction,
+  isDestructiveDeleteCommand,
   isVersionOrProbeCommand,
   loadGovernanceState,
   normalizeLearnedPolicyForSentinel,

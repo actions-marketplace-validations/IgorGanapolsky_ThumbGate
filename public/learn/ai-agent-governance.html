@@ -11,6 +11,8 @@
 <meta property="og:description" content="Four governance layers exist for AI agents. Each catches a different failure mode. Picking the right one is the whole game.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://thumbgate.ai/learn/ai-agent-governance">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <link rel="canonical" href="https://thumbgate.ai/learn/ai-agent-governance">
 
 <script type="application/ld+json">
@@ -89,7 +91,7 @@
       <h3>3. Pre-action hooks</h3>
       <div class="where">Out-of-process intercept at the agent runtime's tool-call boundary. Examples: MCP PreToolUse hooks, Claude Code hooks, ThumbGate.</div>
       <p>The hook runs in a separate process from the agent. The agent emits a tool-call intent; the hook accepts, rejects, or transforms it before the tool itself sees it.</p>
-      <p class="catches">Catches: every tool call the agent runtime mediates. Works across agent CLIs (Claude Code, Cursor, Codex, Gemini, Amp, Cline, OpenCode). Survives context-eviction because the hook is not in the agent's context.</p>
+      <p class="catches">Catches: tool calls the agent runtime routes through the hook. Works across agent CLIs (Claude Code, Cursor, Codex, Gemini, Amp, Cline, OpenCode). Survives context-eviction because the hook is not in the agent's context.</p>
       <p class="misses">Misses: actions taken by tools the runtime doesn't know about (e.g., a sub-process opening its own network socket after the initial allowed call).</p>
     </div>
 
@@ -111,7 +113,7 @@
   </div>
 
   <h2>Where ThumbGate fits</h2>
-  <p>ThumbGate runs at layer 3 — pre-action hooks. The hook process intercepts tool calls from Claude Code, Cursor, Codex, Gemini, Amp, Cline, and OpenCode before they fire. Three things make this layer worth the engineering minutes:</p>
+  <p>ThumbGate runs at layer 3 — pre-action hooks. The hook process intercepts tool calls from Claude Code and Cursor shell commands before they fire. In Cline and OpenCode the check is advisory (the agent has to call it), and Amp is feedback capture only. Three things make this layer worth the engineering minutes:</p>
   <ul>
     <li><strong>Context-eviction immunity.</strong> The hook runs in a different process. The agent can compress, forget, or hallucinate away the rule, and the rule still fires.</li>
     <li><strong>Cross-agent portability.</strong> One installation, every agent runtime the team uses. The rule "no force-push to main" applies whether today's session is Claude Code or Cursor.</li>
@@ -135,8 +137,8 @@
 
   <div class="cta-box">
     <h2 style="color:var(--text);font-size:1.3rem;margin:0 0 8px;">Pick the layer. Install it once. Move on.</h2>
-    <p>For AI coding agents, the hook layer is where the leverage is. ThumbGate ships as <code>npx thumbgate init</code> and is MIT-licensed at the core.</p>
-    <div class="cta-install">$ npx thumbgate init</div>
+    <p>For AI coding agents, the hook layer is where the leverage is. ThumbGate ships as <code>thumbgate init</code> and is MIT-licensed at the core.</p>
+    <div class="cta-install">$ thumbgate init</div>
   </div>
 
   <div class="related">
@@ -151,7 +153,7 @@
 
   <div class="sticky-cta">
     <span style="color:var(--muted)">Try it now:</span>
-    <code>npx thumbgate init</code>
+    <code>thumbgate init</code>
     <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub &rarr;</a>
   </div>
 </body>

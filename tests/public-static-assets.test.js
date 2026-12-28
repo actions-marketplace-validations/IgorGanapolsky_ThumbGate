@@ -1,3 +1,4 @@
+const { isNoindexPath } = require('../scripts/seo-index-policy');
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -26,6 +27,17 @@ test.after(async () => {
   handle.server.closeAllConnections?.();
   await new Promise((resolve) => handle.server.close(resolve));
 });
+
+
+// One table row by its label, so a verdict check never reads a later row.
+function coverageRow(html, label) {
+  const at = html.indexOf(label);
+  assert.ok(at >= 0, `row "${label}" is on the page`);
+  const start = html.lastIndexOf('<tr', at);
+  const end = html.indexOf('</tr>', at);
+  assert.ok(start >= 0 && end > at, `row "${label}" is inside a table row`);
+  return html.slice(start, end + 5);
+}
 
 test('GET /assets/instagram-card.png serves image/png without an API key', async () => {
   const res = await fetch(`${origin}/assets/instagram-card.png`);
@@ -91,6 +103,28 @@ test('GET /media/thumbgate-demo.gif serves the animated demo GIF without an API 
   assert.ok(Number(res.headers.get('content-length')) > 0);
 });
 
+test('GET /media/thumbgate-gate-demo.mp4 serves video/mp4 and answers Range requests (iOS Safari needs 206)', async () => {
+  const full = await fetch(`${origin}/media/thumbgate-gate-demo.mp4`, { method: 'HEAD' });
+  assert.equal(full.status, 200);
+  assert.equal(full.headers.get('content-type'), 'video/mp4');
+  assert.equal(full.headers.get('accept-ranges'), 'bytes');
+  const size = Number(full.headers.get('content-length'));
+  assert.ok(size > 1000);
+
+  const part = await fetch(`${origin}/media/thumbgate-gate-demo.mp4`, { headers: { Range: 'bytes=0-99' } });
+  assert.equal(part.status, 206);
+  assert.equal(part.headers.get('content-range'), `bytes 0-99/${size}`);
+  assert.equal((await part.arrayBuffer()).byteLength, 100);
+
+  const tail = await fetch(`${origin}/media/thumbgate-gate-demo.mp4`, { headers: { Range: 'bytes=-10' } });
+  assert.equal(tail.status, 206);
+  assert.equal((await tail.arrayBuffer()).byteLength, 10);
+
+  const bad = await fetch(`${origin}/media/thumbgate-gate-demo.mp4`, { headers: { Range: `bytes=${size + 5}-` } });
+  assert.equal(bad.status, 416);
+  assert.equal(bad.headers.get('content-range'), `bytes */${size}`);
+});
+
 test('GET /media/does-not-exist.gif returns 404', async () => {
   const res = await fetch(`${origin}/media/does-not-exist.gif`);
   assert.equal(res.status, 404);
@@ -118,27 +152,19 @@ test('landing page does not render empty revenue links', async () => {
   assert.doesNotMatch(html, /__SPRINT_DIAGNOSTIC_CHECKOUT_URL__|__WORKFLOW_SPRINT_CHECKOUT_URL__/);
   assert.doesNotMatch(html, /https:\/\/buy\.stripe\.com\/28E00j3Uge1E2dzgWL3sI2J/);
   assert.doesNotMatch(html, /https:\/\/buy\.stripe\.com\/6oU00j8aw2iWdWh9uj3sI2K/);
-  assert.match(html, /action="\/go\/diagnostic-pay" method="POST"/);
-  assert.match(html, /Buy the \$499 enterprise gate/);
-  assert.match(html, /\/checkout\/pro/);
-  assert.match(html, /Start Pro — \$19\/mo/);
-  assert.doesNotMatch(html, /\/go\/sprint|href="[^"]*workflow-sprint-intake/i);
-  assert.match(html, /id="workflow-sprint-intake"[^>]*data-legacy-intake-alias/);
+  assert.match(html, /href="\/checkout\/pro"[^>]*data-cta-id="homepage_pro_checkout"/);
+  assert.doesNotMatch(html, /\$499|Setup Sprint|diagnostic-pay/);
+  assert.doesNotMatch(html, /(?:href|action)="[^"]*workflow-sprint-intake/);
 });
 
-test('landing page presents Pro self-serve and fixed-price managed offer clearly', async () => {
+test('landing page presents configured self-serve Pro and free installation clearly', async () => {
   const res = await fetch(`${origin}/`);
   assert.equal(res.status, 200);
   const html = await res.text();
-
-  assert.match(html, /Enterprise Workflow Gate/);
-  assert.match(html, /One configured local gate and its regression test/);
-  assert.match(html, /Rollout and rollback proof within two business days/);
-  assert.match(html, /one supported local workflow/i);
-  assert.match(html, /\$19/);
-  assert.match(html, /\$149/);
-  assert.match(html, /\/checkout\/pro/);
-  assert.doesNotMatch(html, /\$1,500|\$3,000|\$10,000|\$15,000/);
+  assert.match(html, /Pro is about memory/);
+  assert.match(html, /href="\/checkout\/pro"/);
+  assert.match(html, /free local CLI/i);
+  assert.doesNotMatch(html, /\$499|Setup Sprint|two business days/);
 });
 
 test('landing page explains pre-action enforcement instead of passive logging', async () => {
@@ -146,15 +172,13 @@ test('landing page explains pre-action enforcement instead of passive logging', 
   assert.equal(res.status, 200);
   const html = await res.text();
 
-  assert.match(html, /Capture feedback/);
-  assert.match(html, /Remember locally/);
-  assert.match(html, /Rank and refine/);
-  assert.match(html, /Gate the next action/);
-  assert.match(html, />ALLOW</);
-  assert.match(html, />WARN</);
-  assert.match(html, />DENY</);
-  assert.match(html, /Detected secret exfiltration and gate-process bypass attempts are denied by default/);
-  assert.match(html, /Matching destructive actions warn by default and deny in strict mode/);
+  assert.match(fs.readFileSync(require('node:path').join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Capture feedback/);
+  assert.match(fs.readFileSync(require('node:path').join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Remember locally/);
+  assert.match(fs.readFileSync(require('node:path').join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Rank and refine/);
+  assert.match(fs.readFileSync(require('node:path').join(__dirname, '..', 'public', 'how-it-works.html'), 'utf8'), /Gate the next action/);
+  assert.match(html, /allowed, warned, or denied/);
+  assert.match(coverageRow(html, 'Sending a secret out'), /<td>Denied<\/td><td>Denied<\/td><\/tr>$/);
+  assert.match(html, /Other checks warn by default and deny in strict mode: they only warn unless you turn on strict mode/);
 });
 
 test('homepage and pricing surfaces expose canonical and LLM context links', async () => {
@@ -162,7 +186,6 @@ test('homepage and pricing surfaces expose canonical and LLM context links', asy
     ['/', `${origin}/`, `${origin}/llm-context.md`],
     ['/pricing', `${origin}/pricing`, `${origin}/llm-context.md`],
     ['/pro', `${origin}/pro`, `${origin}/llm-context.md`],
-    ['/diagnostic', `${origin}/diagnostic`, `${origin}/llm-context.md`],
     ['/partner-intake', `${origin}/partner-intake`, `${origin}/llm-context.md`],
   ];
 
@@ -191,35 +214,17 @@ test('GET /partner-intake serves a clean form-only partner handoff', async () =>
   assert.doesNotMatch(html, /\$\s*\d|Stripe|checkout|payment|data-revenue-cta/i);
 });
 
-test('GET /diagnostic serves the managed workflow gate checkout and fit page', async () => {
-  const res = await fetch(`${origin}/diagnostic`);
-  assert.equal(res.status, 200);
-  assert.match(res.headers.get('content-type') || '', /text\/html/);
-  const html = await res.text();
-  assert.match(html, /Enterprise Workflow Gate/);
-  assert.match(html, /Submit for fit check/);
-  assert.match(html, /action="\/v1\/intake\/workflow-sprint"/);
-  assert.match(html, /data-diagnostic-intake-form/);
-  assert.match(html, /diagnostic_page_submit/);
-  assert.match(html, /Buy the \$499 enterprise gate/);
-  assert.match(html, /Exactly what the \$499 Enterprise Workflow Gate includes/);
-  assert.match(html, /one 60-minute working review/i);
-  assert.match(html, /one configured local gate and regression test/i);
-  assert.match(html, /rollout and rollback proof within two business days/i);
-  assert.match(html, /order is refunded instead of being silently converted/i);
-  assert.doesNotMatch(html, /\$1500|public Workflow Hardening Sprint/i);
-  assert.doesNotMatch(html, /__WORKFLOW_SPRINT_PRICE_DOLLARS__|__SPRINT_DIAGNOSTIC_PRICE_DOLLARS__/);
-  assert.match(html, /action="\/go\/diagnostic-pay" method="POST"/);
-  assert.match(html, /name="customer_email"[^>]*required/);
-  assert.match(html, /data-cta-id="diagnostic_hero_paid"/);
-  assert.match(html, /\/v1\/telemetry\/ping/);
-  assert.doesNotMatch(html, /\/v1\/telemetry\/event/);
-  assert.match(html, /const inboundSource = search\.get\('utm_source'\) \|\| search\.get\('source'\)/);
-  assert.match(html, /paidForm\.querySelector\('input\[name="utm_source"\]'\)\.value = inboundSource\.trim\(\)/);
-  assert.doesNotMatch(html, /No cold payment link/);
+test('GET /diagnostic returns an explicit retirement response with current pricing', async () => {
+  const res = await fetch(`${origin}/diagnostic`, { redirect: 'manual' });
+  assert.equal(res.status, 410);
+  assert.match(res.headers.get('content-type') || '', /application\/json/);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.equal(res.headers.get('link'), '</pricing>; rel="alternate"');
+  assert.equal(res.headers.get('location'), null);
+  assert.deepEqual(await res.json(), { error: 'This offer has been retired.', pricingUrl: '/pricing' });
 });
 
-test('workflow diagnostic aliases serve the focused diagnostic page', async () => {
+test('workflow diagnostic aliases preserve the retirement response', async () => {
   const paths = [
     '/diagnostic.html',
     '/workflow-diagnostic',
@@ -236,12 +241,11 @@ test('workflow diagnostic aliases serve the focused diagnostic page', async () =
 
   for (const pathname of paths) {
     const res = await fetch(`${origin}${pathname}`, { redirect: 'manual' });
-    assert.equal(res.status, 200, `${pathname} should render diagnostic page`);
-    assert.match(res.headers.get('content-type') || '', /text\/html/);
-    const html = await res.text();
-    assert.match(html, /Enterprise Workflow Gate/);
-    assert.match(html, /Submit for fit check/);
-    assert.match(html, /<link rel="canonical" href="[^"]+\/diagnostic"/);
+    assert.equal(res.status, 410, `${pathname} should be retired`);
+    assert.match(res.headers.get('content-type') || '', /application\/json/);
+    assert.equal(res.headers.get('location'), null);
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+    assert.equal((await res.json()).pricingUrl, '/pricing');
   }
 });
 
@@ -253,22 +257,29 @@ test('GET /install serves the verified distribution and buyer path page', async 
     assert.equal(res.status, 200, `${pathname} should render install page`);
     assert.match(res.headers.get('content-type') || '', /text\/html/);
     const html = await res.text();
-    assert.match(html, /Install paths verified for v1\.27\.20/);
-    assert.match(html, /npm package/);
+    assert.match(html, /Registry versions checked/);
     assert.match(html, /VS Code Marketplace/);
     assert.match(html, /Open VSX/);
     assert.match(html, /MCP Registry/);
-    assert.match(html, /Cursor public Marketplace/);
-    assert.match(html, /\/diagnostic\?utm_source=install_page/);
-    assert.match(html, /Managed AI Agent Workflow Gate/);
+    assert.doesNotMatch(html, /Cursor public Marketplace|Marketplace Plugin Not Found/, 'no distribution-workflow notes on the install page');
+    assert.match(html, /id="grok"/);
+    assert.match(html, /id="hermes"/);
+    assert.match(html, /grok mcp add thumbgate/);
+    assert.match(html, /hermes-gate/);
+    assert.match(html, /\/pilot\?utm_source=install_page/);
+    assert.doesNotMatch(html, /href="\/diagnostic/, "no links to the retired /diagnostic page");
+    assert.match(html, /14-day free trial/);
+    assert.match(html, /pricing\?utm_source=install_page[^"]*#team-seats/);
+    assert.doesNotMatch(html, /\$499|Setup Sprint/);
   }
 });
 
-test('GET /sitemap.xml includes /diagnostic and /workflow-hardening-sprint at priority 0.9', async () => {
+test('GET /sitemap.xml lists current pricing and excludes retired service pages', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
-  for (const route of ['/diagnostic', '/workflow-hardening-sprint']) {
+  assert.doesNotMatch(xml, /<loc>[^<]*\/(?:diagnostic|workflow-hardening-sprint)<\/loc>/);
+  for (const route of ['/pricing']) {
     assert.match(xml, new RegExp(`<loc>[^<]*${route}<\\/loc>`), `sitemap must list ${route}`);
     const entry = xml.match(new RegExp(`<url>\\s*<loc>[^<]*${route}<\\/loc>[\\s\\S]*?<\\/url>`));
     assert.ok(entry, `${route} <url> block must exist`);
@@ -302,6 +313,18 @@ test('LLM discovery file is available at root and well-known paths with canonica
     assert.doesNotMatch(body, /thumbgate-production\.up\.railway\.app/);
     assert.doesNotMatch(body, /\/public\/llm-context\.md/);
   }
+});
+
+test('agent setup prompt is served as markdown and listed in the sitemap', async () => {
+  const res = await fetch(`${origin}/setup-prompt.md`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /text\/markdown/);
+  const body = await res.text();
+  assert.match(body, /^# You are setting up ThumbGate/m);
+  assert.match(body, /thumbgate init/);
+  assert.match(body, /thumbgate doctor/);
+  const xml = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.match(xml, /\/setup-prompt\.md<\/loc>/);
 });
 
 test('Agentic.ai domain verification file is publicly accessible without auth', async () => {
@@ -378,9 +401,9 @@ test('GET /chatgpt-app serves the ChatGPT app and GPT Action landing HTML', asyn
     const body = await res.text();
     assert.match(body, /ThumbGate for ChatGPT/);
     assert.match(body, /GPT Action schema/);
-    assert.match(body, /Open ThumbGate GPT/);
+    assert.match(body, /Connect ThumbGate to ChatGPT/);
     assert.match(body, /native thumbs rating buttons are not the ThumbGate memory path/i);
-    assert.match(body, /npx thumbgate init --agent codex/);
+    assert.match(body, /thumbgate init --agent codex/);
     assert.match(body, /does not claim official OpenAI marketplace approval/i);
   }
 });
@@ -398,8 +421,8 @@ test('public marketing directory aliases redirect to canonical pages', async () 
     ['/guides', '/learn'],
     ['/guides/', '/learn'],
     ['/guides.html', '/learn'],
-    ['/services', '/#workflow-sprint-intake'],
-    ['/services.html', '/#workflow-sprint-intake'],
+    ['/services', '/pricing'],
+    ['/services.html', '/pricing'],
   ];
 
   for (const [pathname, expectedLocation] of cases) {
@@ -444,9 +467,8 @@ test('/checkout/pro requires explicit email-backed intent before Stripe', async 
   const res = await fetch(`${origin}/checkout/pro`, { redirect: 'manual' });
   assert.equal(res.status, 200, 'expected intent confirmation page');
   const html = await res.text();
-  assert.match(html, /action="\/checkout\/pro" method="POST"/);
-  assert.match(html, /name="confirm" value="1"/);
-  assert.match(html, /name="customer_email"[^>]*required/);
+  assert.match(html, /action="\/go\/pro-direct" method="POST"/);
+  assert.match(html, /data-i="pro_checkout_direct_stripe"/);
   assert.doesNotMatch(html, /<form action="https:\/\/buy\.stripe\.com\//);
 });
 
@@ -469,15 +491,14 @@ test('HEAD /codex-enterprise responds 200 with html content-type (no body)', asy
   assert.match(res.headers.get('content-type') || '', /text\/html/);
 });
 
-test('GET /sitemap.xml includes /codex-enterprise at priority 0.85', async () => {
+test('GET /sitemap.xml leaves out the pruned /codex-enterprise', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
-  assert.match(xml, /<loc>[^<]*\/codex-enterprise<\/loc>/, 'sitemap must list /codex-enterprise');
+  assert.doesNotMatch(xml, /<loc>[^<]*\/codex-enterprise<\/loc>/, 'pruned from search in config/seo-index-policy.json');
   // The new entry uses priority 0.85 — guards against accidental priority drift.
   const entry = xml.match(/<url>\s*<loc>[^<]*\/codex-enterprise<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'codex-enterprise <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('GET /sitemap.xml includes /chatgpt-app at priority 0.85', async () => {
@@ -488,6 +509,210 @@ test('GET /sitemap.xml includes /chatgpt-app at priority 0.85', async () => {
   const entry = xml.match(/<url>\s*<loc>[^<]*\/chatgpt-app<\/loc>[\s\S]*?<\/url>/);
   assert.ok(entry, 'chatgpt-app <url> block must exist');
   assert.match(entry[0], /<priority>0\.85<\/priority>/);
+});
+
+test('the AI FinOps learn page is served, kept out of the sitemap, and claims no budget enforcement', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/ai-finops-agent-spend-guardrails<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/ai-finops-agent-spend-guardrails`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.doesNotMatch(html, /budget enforcement/i, 'ThumbGate caps no tokens or dollars, so the page must not claim budget enforcement');
+  assert.match(html, /does not cap tokens or dollars/i, 'the page says plainly what the gates do not do');
+});
+
+test('the review-then-post learn page is served, kept out of the sitemap, and names only the shipped send gate', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/review-then-post-agent-outbound-gate<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/review-then-post-agent-outbound-gate`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /outbound-[a-z]+-send/, 'names the shipped default gate');
+  assert.match(html, /tests\/gates-engine-outbound-[a-z]+\.test\.js/, 'links the tests behind the claim');
+  assert.match(html, /It does not judge what a message says/, 'says plainly what ThumbGate does not do');
+  assert.match(html, /not affiliated with or endorsed by HeyCatch/);
+});
+
+test('the Claude Ship rules learn page is served, kept out of the sitemap, and describes only shipped gates', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/claude-ship-agent-pr-rules<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/claude-ship-agent-pr-rules`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /scripts\/three-strikes-gate\.js/, 'points at the shipped three-strikes gate');
+  assert.match(html, /THUMBGATE_PR_DISCIPLINE=1/, 'says how to turn the gates on');
+  assert.match(html, /It does not review code or approve PRs/, 'says plainly what ThumbGate does not do');
+  assert.match(html, /not affiliated with or endorsed by Anthropic/);
+});
+
+test('the autonomous-attacker learn page is served, in the sitemap, cites Perplexity and says the checks warn by default', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.match(sitemap, /<loc>[^<]*\/learn\/autonomous-ai-attacker-agent-guardrails<\/loc>/);
+  const res = await fetch(`${origin}/learn/autonomous-ai-attacker-agent-guardrails`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /perplexity\.ai\/hub\/blog\/how-perplexity-defended-against-an-autonomous-ai-attacker/);
+  assert.match(html, /Both checks warn by default/);
+  assert.match(html, /THUMBGATE_HARD_BLOCK_GATES=cloud-metadata-ssrf,probe-storm/);
+  assert.match(html, /not affiliated with or endorsed by Perplexity/);
+});
+
+test('the Mellum reasoning-mode learn page is served, kept out of the sitemap, cites sources, and names the real env var', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/mellum-instruct-no-thinking-routing<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/mellum-instruct-no-thinking-routing`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /thenewstack\.io\/jetbrains-mellum2-1-instruct-coding-model/);
+  assert.match(html, /huggingface\.co\/JetBrains\/Mellum2\.1-12B-A2\.5B-Instruct/);
+  assert.match(html, /THUMBGATE_LOCAL_MODEL_FAMILY=mellum/);
+  assert.match(html, /not affiliated with or endorsed by JetBrains/);
+});
+
+test('the streamed lesson retrieval learn page is served, kept out of the sitemap, cites sources, and names the real env var', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/long-context-streamed-lesson-retrieval<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/long-context-streamed-lesson-retrieval`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /infoq\.com\/news\/2026\/11\/google-long-context-training/);
+  assert.match(html, /THUMBGATE_RETRIEVAL_SCAN=auto/);
+  assert.match(html, /It is off by default/);
+  assert.match(html, /not affiliated with or endorsed by Google/);
+});
+
+test('the Siren sandbox-escape learn page is served, kept out of the sitemap, cites the primary source, and names only real gates', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/siren-agent-sandbox-escape-gates<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/siren-agent-sandbox-escape-gates`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /safeguards\.anthropic\.com\/2026\/siren\//, 'every figure must trace to Anthropic\'s own post');
+  assert.match(html, /does not fix the sandbox/i, 'the page says what the gates do not do');
+  assert.match(html, /not affiliated with Anthropic/i);
+  const gateIds = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'gates', 'default.json'), 'utf8')).gates.map((g) => g.id);
+  const named = html.match(/sandbox-[a-z-]+(?=<\/code>)/g) || [];
+  assert.equal(new Set(named).size, 5, 'the page names the five sandbox gates');
+  for (const id of named) assert.ok(gateIds.includes(id), `page names ${id}, which must be a real default gate`);
+});
+
+test('the trigger-audit learn page is served, kept out of the sitemap, cites arXiv 2611.26450, and names a real CLI command', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/trigger-audit-learned-rules<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/trigger-audit-learned-rules`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /arxiv\.org\/abs\/2611\.26450/, 'every figure must trace to the paper');
+  assert.match(html, /does not edit model weights/i, 'the page says ThumbGate is not doing what the paper does');
+  assert.match(html, /not affiliated with the paper/i);
+  for (const figure of ['99.17%', '100.00%', '42.2%', '61.7%', '11,134', '12,800']) assert.ok(html.includes(figure), `page cites ${figure}`);
+  const { findCommand } = require('../scripts/cli-schema');
+  assert.ok(findCommand('gate-audit'), 'gate-audit must be a real CLI command');
+});
+
+test('the Shirudo learn page is served, kept out of the sitemap, cites OpenAI, and claims only shipped protection', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/openai-shirudo-shields-for-agent-actions<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/openai-shirudo-shields-for-agent-actions`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /openai\.com\/index\/introducing-shirudo\//, 'every Shirudo statement must trace to the OpenAI post');
+  assert.match(html, /not affiliated with OpenAI or Cisco/i);
+  assert.match(html, /What this does not do/);
+  assert.match(html, /is not shipped/, 'the tamper-evident record is labelled as not shipped');
+  const gateIds = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'config', 'gates', 'default.json'), 'utf8')).gates.map((g) => g.id);
+  assert.ok(gateIds.includes('self-protect-config'), 'the page names a real default gate');
+});
+
+test('the post-quantum receipts learn page is served, kept out of the sitemap, cites Fortinet and NIST, and names real commands', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/post-quantum-signed-agent-receipts<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/post-quantum-signed-agent-receipts`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /video\.fortinet\.com\/watch\/fortios-8-0-1-post-quantum/, 'FortiOS statements trace to Fortinet');
+  assert.match(html, /csrc\.nist\.gov\/pubs\/fips\/204/);
+  assert.match(html, /not affiliated with Fortinet/i);
+  assert.match(html, /What this does not do/);
+  assert.match(html, /Node 24\.6/, 'states the Node requirement');
+  const receipts = require('../scripts/action-receipts');
+  assert.deepEqual(receipts.ML_DSA_ALGS, ['ml-dsa-44', 'ml-dsa-65', 'ml-dsa-87'], 'the parameter sets the page names are the ones the code accepts');
+  assert.equal(typeof receipts.generateMlDsaKey, 'function');
+});
+
+test('the SubQ Savant learn page is served, kept out of the sitemap, cites SubQ docs, and names a real command', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/learn\/gate-long-context-agents-subq-savant<\/loc>/, 'pruned from search in config/seo-index-policy.json');
+  const res = await fetch(`${origin}/learn/gate-long-context-agents-subq-savant`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /docs\.subq\.ai\/using-the-api\/models\//, 'SubQ model and price statements trace to SubQ docs');
+  assert.match(html, /not affiliated with or endorsed by Subquadratic/i);
+  assert.match(html, /What this does not do/);
+  assert.match(html, /SubQ's own figures; we did not reproduce them/, 'vendor benchmarks are labelled as vendor claims');
+  const audit = require('../scripts/long-context-rule-audit');
+  assert.equal(audit.SUBQ_BASE_URL, 'https://api.subq.ai/v1', 'the endpoint the page names is the one the code calls');
+  assert.equal(typeof audit.runRuleAudit, 'function');
+});
+
+test('the Claude Code auto mode learn page is served, in the sitemap, cites Anthropic, and matches the code', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.match(sitemap, /<loc>[^<]*\/learn\/claude-code-auto-mode-default<\/loc>/);
+  const res = await fetch(`${origin}/learn/claude-code-auto-mode-default`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /claude\.com\/resources\/articles\/auto-mode-default-in-claude-code/, 'auto mode statements trace to Anthropic');
+  assert.match(html, /not affiliated with or endorsed by Anthropic/i);
+  assert.match(html, /The numbers are Anthropic's own; we did not reproduce them/);
+  assert.match(html, /What this does not do/);
+  const auto = require('../scripts/thumbs-up-auto-approve');
+  assert.equal(auto.isArbitraryCodeRunner('npx some-tool'), true, 'the page says npx is left to the classifier');
+  assert.equal(typeof require('../scripts/auto-mode-doctor').autoModeReport, 'function');
+});
+
+test('the Goldfish lesson-check learn page is served, in the sitemap, cites Google, and names commands that exist', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.match(sitemap, /<loc>[^<]*\/learn\/goldfish-check-agent-lessons<\/loc>/);
+  const res = await fetch(`${origin}/learn/goldfish-check-agent-lessons`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /opensource\.googleblog\.com\/2026\/10\/introducing-elephant-goldfish-model-plugin\.html/);
+  assert.match(html, /not affiliated with or endorsed by Google/i);
+  assert.match(html, /What this does not do/);
+  const schema = require('../scripts/cli-schema');
+  const names = (schema.CLI_COMMANDS || []).map((c) => c.name);
+  for (const cmd of ['lesson-goldfish', 'lesson-consolidate']) {
+    if (html.includes(`thumbgate ${cmd}`)) assert.ok(names.includes(cmd) || fs.readFileSync(path.join(__dirname, '..', 'bin', 'cli.js'), 'utf8').includes(`case '${cmd}'`), `${cmd} is a real command`);
+  }
+  const { checkLesson } = require('../scripts/lesson-goldfish');
+  assert.equal(typeof checkLesson, 'function');
+});
+
+test('the raw-log learn page is served, in the sitemap, cites Hatchery, and its commands are real', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.match(sitemap, /<loc>[^<]*\/learn\/raw-logs-agent-memory<\/loc>/);
+  const res = await fetch(`${origin}/learn/raw-logs-agent-memory`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /hatchery\.build\/blog\/the-bitter-lesson-for-agent-memory/);
+  assert.match(html, /What this does not do/);
+  assert.match(html, /not affiliated with or endorsed by Hatchery/);
+  const cli = fs.readFileSync(path.join(__dirname, '..', 'bin', 'cli.js'), 'utf8');
+  assert.ok(cli.includes("case 'log':") && cli.includes("case 'wiki':"), 'thumbgate log and thumbgate wiki are real commands');
+  assert.equal(typeof require('../scripts/raw-log').query, 'function');
+});
+
+test('the lesson dose learn page is served, in the sitemap, cites the paper, and names a real env var', async () => {
+  const sitemap = await (await fetch(`${origin}/sitemap.xml`)).text();
+  assert.match(sitemap, /<loc>[^<]*\/learn\/lesson-dose-in-context-examples<\/loc>/);
+  const res = await fetch(`${origin}/learn/lesson-dose-in-context-examples`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.match(html, /arxiv\.org\/abs\/2611\.40122/);
+  assert.match(html, /What this does not do/);
+  assert.match(html, /THUMBGATE_LESSON_DOSE/);
+  const promptLessons = require('../scripts/prompt-lessons');
+  assert.deepEqual(promptLessons.doseArms({ THUMBGATE_LESSON_DOSE: 'on' }), [1, 2, 3]);
 });
 
 test('GET /agents-cost-savings serves the FinOps-for-AI landing HTML', async () => {
@@ -513,13 +738,12 @@ test('HEAD /agents-cost-savings responds 200 with html content-type', async () =
   assert.match(res.headers.get('content-type') || '', /text\/html/);
 });
 
-test('GET /sitemap.xml includes /agents-cost-savings at priority 0.85', async () => {
+test('GET /sitemap.xml leaves out the pruned /agents-cost-savings', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/agents-cost-savings<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'agents-cost-savings <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('GET /ai-malpractice-prevention serves the legal-vertical landing HTML', async () => {
@@ -552,28 +776,24 @@ test('HEAD /ai-malpractice-prevention responds 200 with html content-type', asyn
   assert.match(res.headers.get('content-type') || '', /text\/html/);
 });
 
-test('GET /sitemap.xml includes /ai-malpractice-prevention at priority 0.9', async () => {
+test('GET /sitemap.xml leaves out the pruned /ai-malpractice-prevention', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/ai-malpractice-prevention<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'ai-malpractice-prevention <url> block must exist');
-  // Priority 0.9 (higher than 0.85 sibling pages) — this is our highest-value
-  // single landing surface because the legal-vertical TAM is large and the
-  // pages where the FAQ engages partners directly are gold for SEO.
-  assert.match(entry[0], /<priority>0\.9<\/priority>/);
+  // Pruned 2026-12-01: the buyer is the individual developer, not legal teams (config/seo-index-policy.json).
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
-test('GET /sitemap.xml includes background-agent control layer at priority 0.85', async () => {
+test('GET /sitemap.xml leaves out the pruned background-agent control layer', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/learn\/background-agent-control-layer<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'background-agent-control-layer <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
-test('GET /sitemap.xml includes enterprise and deterministic workflow learning pages', async () => {
+test('GET /sitemap.xml leaves out the pruned enterprise and deterministic workflow learning pages', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
@@ -582,8 +802,7 @@ test('GET /sitemap.xml includes enterprise and deterministic workflow learning p
     'deterministic-agent-workflows',
   ]) {
     const entry = xml.match(new RegExp(`<url>\\s*<loc>[^<]*/learn/${slug}</loc>[\\s\\S]*?</url>`));
-    assert.ok(entry, `${slug} <url> block must exist`);
-    assert.match(entry[0], /<priority>0\.85<\/priority>/);
+    assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
   }
 });
 
@@ -634,13 +853,12 @@ test('GET /compare/bumblebee serves the hand-written comparison page', async () 
   assert.match(html, /Output format/);
 });
 
-test('GET /sitemap.xml includes the bumblebee comparison page', async () => {
+test('GET /sitemap.xml leaves out the pruned bumblebee comparison page', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/compare\/bumblebee<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'compare/bumblebee <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('GET /compare/anthropic-containment serves the hand-written comparison page', async () => {
@@ -661,13 +879,12 @@ test('GET /compare/anthropic-containment serves the hand-written comparison page
   assert.match(html, /software you build yourself is often the weakest/);
 });
 
-test('GET /sitemap.xml includes the anthropic-containment comparison page', async () => {
+test('GET /sitemap.xml leaves out the pruned anthropic-containment comparison page', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/compare\/anthropic-containment<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'compare/anthropic-containment <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('comparison pages cross-link so crawlers can discover the full set', async () => {
@@ -701,13 +918,12 @@ test('GET /compare/oak-and-sparrow-gatekeeper serves the hand-written comparison
   assert.match(html, /deterministic enforcement/);
 });
 
-test('GET /sitemap.xml includes the oak-and-sparrow-gatekeeper comparison page', async () => {
+test('GET /sitemap.xml leaves out the pruned oak-and-sparrow-gatekeeper comparison page', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/compare\/oak-and-sparrow-gatekeeper<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'compare/oak-and-sparrow-gatekeeper <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('comparison pages link back to oak-and-sparrow-gatekeeper for discovery', async () => {
@@ -742,13 +958,12 @@ test('GET /learn/ac-dc-runtime-enforcement serves the hand-written learn page', 
   assert.match(html, /PreToolUse/);
 });
 
-test('GET /sitemap.xml includes /learn/ac-dc-runtime-enforcement at priority 0.85', async () => {
+test('GET /sitemap.xml leaves out the pruned /learn/ac-dc-runtime-enforcement', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/learn\/ac-dc-runtime-enforcement<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'ac-dc-runtime-enforcement <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('background-agent-control-layer links to ac-dc-runtime-enforcement for discovery', async () => {
@@ -776,13 +991,12 @@ test('GET /compare/arcjet serves the hand-written comparison page', async () => 
   assert.match(html, /outbound/);
 });
 
-test('GET /sitemap.xml includes the arcjet comparison page', async () => {
+test('GET /sitemap.xml leaves out the pruned arcjet comparison page', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/compare\/arcjet<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'compare/arcjet <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('comparison pages link back to arcjet for discovery', async () => {
@@ -834,7 +1048,7 @@ test('GET /sitemap.xml includes /learn/feedback-loop-vs-decision-layer at priori
   assert.match(entry[0], /<priority>0\.9<\/priority>/);
 });
 
-test('GET /guides/hermes-agent-guardrails serves the Hermes positioning guide and lists it in sitemap', async () => {
+test('GET /guides/hermes-agent-guardrails serves the Hermes positioning guide and keeps it out of the sitemap', async () => {
   const [guideRes, sitemapRes] = await Promise.all([
     fetch(`${origin}/guides/hermes-agent-guardrails`),
     fetch(`${origin}/sitemap.xml`),
@@ -850,10 +1064,10 @@ test('GET /guides/hermes-agent-guardrails serves the Hermes positioning guide an
 
   assert.equal(sitemapRes.status, 200);
   const sitemap = await sitemapRes.text();
-  assert.match(sitemap, /<loc>[^<]*\/guides\/hermes-agent-guardrails<\/loc>/);
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/guides\/hermes-agent-guardrails<\/loc>/, 'pruned from search in config/seo-index-policy.json');
 });
 
-test('GET /guides/agent-context-governance serves context governance guide and lists it in sitemap', async () => {
+test('GET /guides/agent-context-governance serves context governance guide and keeps it out of the sitemap', async () => {
   const [guideRes, sitemapRes] = await Promise.all([
     fetch(`${origin}/guides/agent-context-governance`),
     fetch(`${origin}/sitemap.xml`),
@@ -872,7 +1086,7 @@ test('GET /guides/agent-context-governance serves context governance guide and l
 
   assert.equal(sitemapRes.status, 200);
   const sitemap = await sitemapRes.text();
-  assert.match(sitemap, /<loc>[^<]*\/guides\/agent-context-governance<\/loc>/);
+  assert.doesNotMatch(sitemap, /<loc>[^<]*\/guides\/agent-context-governance<\/loc>/, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('background-agent-control-layer links to feedback-loop-vs-decision-layer for discovery', async () => {
@@ -898,13 +1112,12 @@ test('GET /compare/anthropic-claude-for-legal serves the hand-written comparison
   assert.match(html, /Rule promotion/);
 });
 
-test('GET /sitemap.xml includes the anthropic-claude-for-legal comparison page', async () => {
+test('GET /sitemap.xml leaves out the pruned anthropic-claude-for-legal comparison page', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/compare\/anthropic-claude-for-legal<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'compare/anthropic-claude-for-legal <url> block must exist');
-  assert.match(entry[0], /<priority>0\.9<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
 });
 
 test('comparison pages link back to anthropic-claude-for-legal for discovery', async () => {
@@ -985,7 +1198,7 @@ test('GET /sitemap.xml lists every public/compare/*.html page', async () => {
   assert.equal(res.status, 200);
   const xml = await res.text();
 
-  const missing = comparePages.filter(
+  const missing = comparePages.filter((p) => !isNoindexPath(p)).filter(
     (p) => !new RegExp(`<loc>[^<]*${p.replace(/[/-]/g, (c) => `\\${c}`)}</loc>`).test(xml),
   );
   assert.deepEqual(missing, [], `comparison pages missing from sitemap: ${missing.join(', ')}`);
@@ -1005,7 +1218,7 @@ test('GET /sitemap.xml lists every public/guides/*.html page', async () => {
   assert.equal(res.status, 200);
   const xml = await res.text();
 
-  const missing = guidePages.filter(
+  const missing = guidePages.filter((p) => !isNoindexPath(p)).filter(
     (p) => !new RegExp(`<loc>[^<]*${p.replace(/[/-]/g, (c) => `\\${c}`)}</loc>`).test(xml),
   );
   assert.deepEqual(missing, [], `guide pages missing from sitemap: ${missing.join(', ')}`);
@@ -1028,7 +1241,7 @@ test('GET /compare hub links to every public/compare/*.html page', async () => {
   assert.equal(res.status, 200);
   const html = await res.text();
 
-  const missing = comparePages.filter(
+  const missing = comparePages.filter((p) => !isNoindexPath(p)).filter(
     (p) => !new RegExp(`href="${p.replace(/[/-]/g, (c) => `\\${c}`)}"`).test(html),
   );
   assert.deepEqual(missing, [], `comparison pages missing from the /compare hub: ${missing.join(', ')}`);
@@ -1059,11 +1272,30 @@ test('GET /compare/cloudflare-writeguard serves the hand-written comparison page
   assert.match(html, /href="\/compare\/oak-and-sparrow-gatekeeper"/);
 });
 
-test('GET /sitemap.xml includes the cloudflare-writeguard comparison page', async () => {
+test('GET /sitemap.xml leaves out the pruned cloudflare-writeguard comparison page', async () => {
   const res = await fetch(`${origin}/sitemap.xml`);
   assert.equal(res.status, 200);
   const xml = await res.text();
   const entry = xml.match(/<url>\s*<loc>[^<]*\/compare\/cloudflare-writeguard<\/loc>[\s\S]*?<\/url>/);
-  assert.ok(entry, 'compare/cloudflare-writeguard <url> block must exist');
-  assert.match(entry[0], /<priority>0\.85<\/priority>/);
+  assert.equal(entry, null, 'pruned from search in config/seo-index-policy.json');
+});
+
+test('every URL in /sitemap.xml resolves locally (no 404s handed to crawlers)', async () => {
+  const xml = await (await fetch(`${origin}/sitemap.xml`)).text();
+  const paths = [...xml.matchAll(/<loc>([^<]+)<\/loc>/g)].map((m) => new URL(m[1]).pathname);
+  assert.ok(paths.length > 50, `expected a populated sitemap, got ${paths.length} entries`);
+  const broken = [];
+  for (const p of paths) {
+    const res = await fetch(`${origin}${p}`, { method: 'HEAD', redirect: 'manual' });
+    if (res.status === 404 || res.status >= 500) broken.push(`${res.status} ${p}`);
+  }
+  assert.deepEqual(broken, [], `sitemap lists pages that do not resolve:\n${broken.join('\n')}`);
+});
+
+test('GET /connectors serves the connectors page linked from /pricing', async () => {
+  const res = await fetch(`${origin}/connectors`);
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type') || '', /text\/html/);
+  const html = await res.text();
+  assert.match(html, /<link rel="canonical" href="https:\/\/thumbgate\.ai\/connectors">/);
 });

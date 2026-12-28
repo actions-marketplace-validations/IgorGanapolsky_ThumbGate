@@ -219,6 +219,8 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
+  "datePublished": "2026-08-05",
+  "dateModified": "2026-11-25",
   "headline": "Claude Code Hooks Explained: Events, Matchers, and Exit Codes",
   "description": "What Claude Code hooks are, every hook event, how matchers and exit codes work, and a working PreToolUse example that actually blocks a command - plus where hooks beat advisory prompt rules.",
   "about": [
@@ -277,7 +279,7 @@
       "name": "What is a Claude Code hook matcher?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "The matcher selects which tool calls the hook fires on. It is matched against the tool name - for example Bash, Edit, Write, or a pattern like Edit|Write. Omit it, or use *, to run the hook on every tool call."
+        "text": "The matcher selects which tool calls the hook fires on. It is matched against the tool name - for example Bash, Edit, Write, or a pattern like Edit|Write. Omit it, or use *, to run the hook for all tools."
       }
     },
     {
@@ -441,9 +443,9 @@ exit 0     # anything else runs normally</code></pre>
       that holds in every later session, including in subagents.</p>
       <p>Start with the free CLI and keep your own hooks; ThumbGate composes with them rather than replacing
       them. If you want the enforcement designed around your actual incidents instead of a generic deny-list,
-      the <strong>$499 Managed AI Agent Workflow Gate</strong> installs one hard, test-backed gate for
+      the <strong>14-day team pilot</strong> installs one hard, test-backed gate for
       the failure that is hurting you most -
-      <a href="/diagnostic?utm_source=guide&amp;utm_medium=organic&amp;utm_campaign=claude-code-hooks">see what it covers</a>.</p>
+      <a href="/pilot?utm_source=guide&amp;utm_medium=organic&amp;utm_campaign=claude-code-hooks">see what it covers</a>.</p>
     </section>
 
     <section class="detail-section">
@@ -467,7 +469,7 @@ exit 0     # anything else runs normally</code></pre>
         </div>
         <div class="card">
           <h3>What is a Claude Code hook matcher?</h3>
-          <p>The matcher selects which tool calls the hook fires on. It is matched against the tool name - for example Bash, Edit, Write, or a pattern like Edit|Write. Omit it, or use *, to run the hook on every tool call.</p>
+          <p>The matcher selects which tool calls the hook fires on. It is matched against the tool name - for example Bash, Edit, Write, or a pattern like Edit|Write. Omit it, or use *, to run the hook for all tools.</p>
         </div>
         <div class="card">
           <h3>Do Claude Code hooks work with subagents and background sessions?</h3>
@@ -487,6 +489,7 @@ exit 0     # anything else runs normally</code></pre>
         <li><a href="/guides/claude-code-prevent-repeated-mistakes">Stop Claude Code repeating the same mistake</a></li>
         <li><a href="/guides/claude-code-skills-guardrails">Turning Claude Code skills into enforced workflows</a></li>
         <li><a href="/guides/mcp-tool-governance">Governing MCP tools</a></li>
+        <li><a data-udemy-course href="https://www.udemy.com/course/claude-code-thumbgate-understand-the-gate-and-its-limits/?referralCode=FB94D82DF875072CBA42&amp;utm_source=thumbgate&amp;utm_medium=guide&amp;utm_campaign=udemy_course&amp;utm_content=claude-code-hooks" target="_blank" rel="noopener">Video course: what a Claude Code hook gate catches and misses (Udemy)</a></li>
       </ul>
     </section>
   </main>

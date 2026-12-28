@@ -23,11 +23,12 @@ const path = require('path');
 const { test, describe, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { PRO_MONTHLY_PAYMENT_LINK } = require('../scripts/commercial-offer');
-const { publishedCliShellCommand } = require('../scripts/published-cli');
 const PKG_VERSION = require('../package.json').version;
 
 const CLI = path.resolve(__dirname, '../bin/cli.js');
 const PKG_ROOT = path.resolve(__dirname, '..');
+// An exported CODEX_HOME would send Codex setup in these tests into the real profile.
+delete process.env.CODEX_HOME;
 const savedFunnelPath = process.env._TEST_FUNNEL_LEDGER_PATH;
 const savedHome = process.env.HOME;
 const savedUserProfile = process.env.USERPROFILE;
@@ -58,7 +59,7 @@ function assertPortableTomlMcpBlock(content) {
 }
 
 function assertDurableCodexCommand(command, subcommand) {
-  assert.equal(command, publishedCliShellCommand('latest', [subcommand]));
+  assert.match(command, new RegExp(`\\.thumbgate/bin/thumbgate-hook"? ${escapeRegExp(subcommand)}$`));
 }
 
 function assertDurableCodexTomlEntry(content, sectionName, subcommand) {
@@ -69,8 +70,12 @@ function assertDurableCodexTomlEntry(content, sectionName, subcommand) {
   const section = content.match(sectionPattern)?.[0];
   assert.ok(section, `missing TOML section ${sectionName}`);
   assert.match(section, /command = "sh"/);
-  assert.match(section, /\.thumbgate\/runtime/);
-  assert.match(section, /thumbgate@latest/);
+  if (sectionName === 'hooks.user_prompt_submit') {
+    assert.match(section, /\.thumbgate\/bin\/thumbgate-hook/);
+  } else {
+    assert.match(section, /\.thumbgate\/runtime/);
+    assert.match(section, /thumbgate@latest/);
+  }
   assert.match(section, new RegExp(escapeRegExp(subcommand)));
 }
 
@@ -276,6 +281,25 @@ function parseMcpMessage(buffer) {
   return line;
 }
 
+// Env vars that point a child CLI at the checkout's own .thumbgate store. npm sets PWD and INIT_CWD to the checkout.
+const PROJECT_POINTER_ENV = ['PWD', 'INIT_CWD', 'CLAUDE_PROJECT_DIR', 'THUMBGATE_PROJECT_DIR'];
+
+// Env for a child that must see only its own throwaway store: no pointer at the checkout, so thumbs other suites
+// left in the checkout's .thumbgate are never counted (main's push-only full suite read 2 thumbs instead of 1).
+function isolatedProjectEnv(overrides = {}) {
+  const env = { ...process.env, ...overrides };
+  for (const key of PROJECT_POINTER_ENV) delete env[key];
+  return env;
+}
+
+// process.env.X = undefined stores the string "undefined", so a restore must delete keys that were unset.
+function restoreEnv(saved) {
+  for (const [key, value] of Object.entries(saved)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+}
+
 function runCliSync(args, options = {}) {
   const { env: optEnv, timeoutMs, ...restOptions } = options;
   return spawnSync(process.execPath, [CLI, ...args], {
@@ -337,9 +361,11 @@ function unlicensedProEnv(homeDir, overrides = {}) {
 }
 
 function runServeHandshake(sendRequest, options = {}) {
+  // Without explicit options the server would write its lock and agent registry into the checkout's .thumbgate.
+  const scratchDir = options.cwd || options.env ? null : makeTmpDir();
   const child = spawn(process.execPath, [CLI, 'serve'], {
-    cwd: options.cwd,
-    env: options.env,
+    cwd: options.cwd || scratchDir || undefined,
+    env: options.env || (scratchDir ? isolatedProjectEnv({ THUMBGATE_FEEDBACK_DIR: path.join(scratchDir, 'feedback') }) : undefined),
     stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -356,6 +382,7 @@ function runServeHandshake(sendRequest, options = {}) {
       } catch (_) {
         // no-op
       }
+      if (scratchDir) fs.rmSync(scratchDir, { recursive: true, force: true });
       if (err) reject(err);
       else resolve(value);
     };
@@ -446,7 +473,7 @@ function runCliCommand(args, options = {}) {
       clearTimeout(timer);
       done(err);
     });
-    child.on('exit', (code, signal) => {
+    child.on('close', (code, signal) => {
       clearTimeout(timer);
       done(null, {
         status: code,
@@ -600,7 +627,7 @@ describe('bin/cli.js', () => {
       'oss-pr-opportunity-scout', 'chatgpt-ads-readiness-pack',
       'model-candidates', 'upstream-contributions',
       'deepseek-v4-runtime-guardrails', 'nvidia-specdecode-al-doctor',
-      'package-manager-honesty-doctor', 'openui-catalog-compose-honesty', 'allowlist-bridge-honesty', 'cobble-hot-store-split', 'token-shunt-honesty', 'typesafe-typed-questions', 'ci-gha-buildkite-patterns', 'deeppattern-discipline-honesty', 'colab-compute-honesty', 'llm-obs-honesty', 'board-loop', 'risk', 'export-dpo',
+      'agent-context-artifact', 'session-export-gate', 'coverage-gap', 'package-manager-honesty-doctor', 'openui-catalog-compose-honesty', 'allowlist-bridge-honesty', 'cobble-hot-store-split', 'token-shunt-honesty', 'ci-gha-buildkite-patterns', 'deeppattern-discipline-honesty', 'colab-compute-honesty', 'omp-coordination-honesty', 'llm-obs-honesty', 'board-loop', 'risk', 'export-dpo',
       'export-databricks', 'lessons', 'stats', 'north-star', 'eval',
       'rules', 'self-heal', 'prove', 'doctor', 'compass', 'dispatch',
       'background-governance', 'analytics', 'gate-check', 'statusline-render',
@@ -648,7 +675,8 @@ describe('bin/cli.js', () => {
       assert.match(result.stdout, new RegExp(`http://127\\.0\\.0\\.1:${port}/dashboard\\?project=`));
       assert.ok(pidMatch, 'dashboard --open should report the detached server pid when it starts one');
 
-      const dashboard = await fetchLocal(port, `/dashboard?project=${encodeURIComponent(projectDir)}`);
+      const dashboardPath = result.stdout.match(/http:\/\/127\.0\.0\.1:\d+(\/dashboard\?project=\S+)/)[1];
+      const dashboard = await fetchLocal(port, dashboardPath);
       assert.equal(dashboard.status, 200, 'started dashboard should serve /dashboard');
       assert.match(dashboard.body, /ThumbGate Dashboard/, 'served page should be the ThumbGate dashboard');
     } finally {
@@ -700,6 +728,7 @@ describe('bin/cli.js', () => {
     const result = runCliSync(['feedback-self-test', '--json', `--feedback-dir=${feedbackDir}`], {
       env: {
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -739,6 +768,7 @@ describe('bin/cli.js', () => {
       env: {
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -798,14 +828,18 @@ describe('bin/cli.js', () => {
   });
 
   test('hook-auto-capture records the user prompt and refreshes statusline counts', () => {
-    const feedbackDir = makeTmpDir();
+    // The child runs from its own project folder, so it never counts thumbs in the checkout's .thumbgate.
+    const projectDir = makeTmpDir();
+    const feedbackDir = path.join(projectDir, '.thumbgate');
+    fs.mkdirSync(feedbackDir, { recursive: true });
     const result = runCliSync(['hook-auto-capture'], {
-      env: {
-        ...process.env,
+      cwd: projectDir,
+      env: isolatedProjectEnv({
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         CLAUDE_USER_PROMPT: 'thumbs up Thorough PR review',
         THUMBGATE_NO_NUDGE: '1',
-      },
+        THUMBGATE_FORESIGHT: '0',
+      }),
     });
 
     assert.equal(result.status, 0, `hook-auto-capture failed:\n${result.stderr}`);
@@ -818,18 +852,22 @@ describe('bin/cli.js', () => {
     assert.equal(cache.thumbs_up, '1');
     assert.equal(cache.total_feedback, '1');
 
-    fs.rmSync(feedbackDir, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
   });
 
   test('hook-auto-capture renders thumbs down for down feedback', () => {
-    const feedbackDir = makeTmpDir();
+    // The child runs from its own project folder, so it never counts thumbs in the checkout's .thumbgate.
+    const projectDir = makeTmpDir();
+    const feedbackDir = path.join(projectDir, '.thumbgate');
+    fs.mkdirSync(feedbackDir, { recursive: true });
     const result = runCliSync(['hook-auto-capture'], {
-      env: {
-        ...process.env,
+      cwd: projectDir,
+      env: isolatedProjectEnv({
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         CLAUDE_USER_PROMPT: 'thumbs down This response skipped the required verification',
         THUMBGATE_NO_NUDGE: '1',
-      },
+        THUMBGATE_FORESIGHT: '0',
+      }),
     });
 
     assert.equal(result.status, 0, `hook-auto-capture failed:\n${result.stderr}`);
@@ -839,7 +877,7 @@ describe('bin/cli.js', () => {
     const cache = JSON.parse(fs.readFileSync(path.join(feedbackDir, 'statusline_cache.json'), 'utf8'));
     assert.equal(cache.thumbs_down, '1');
     assert.equal(cache.total_feedback, '1');
-    fs.rmSync(feedbackDir, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true });
   });
 
   test('hook-auto-capture uses recent context for a bare thumbs up', () => {
@@ -857,6 +895,7 @@ describe('bin/cli.js', () => {
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         CODEX_USER_PROMPT: 'thumbs up',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -882,6 +921,7 @@ describe('bin/cli.js', () => {
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         CODEX_USER_PROMPT: 'thumbss up evidence-backed verification was clear',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -907,6 +947,7 @@ describe('bin/cli.js', () => {
         ...process.env,
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -932,6 +973,7 @@ describe('bin/cli.js', () => {
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         CLAUDE_USER_PROMPT: 'thumbs up',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -1003,13 +1045,18 @@ describe('bin/cli.js', () => {
         THUMBGATE_PROJECT_DIR: projectDir,
         THUMBGATE_CLAUDE_HISTORY_PATH: historyPath,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
     assert.equal(result.status, 0, `statusline-render failed:\n${result.stderr}`);
     const cache = JSON.parse(fs.readFileSync(path.join(feedbackDir, 'statusline_cache.json'), 'utf8'));
+    // The missed thumbs-down is synced into the log, but a row read back from prompt history is a guess, not a typed
+    // thumb, so the counts leave it out (real thumbs only, 1 Dec 2026; docs/designs/2026-12-01-as-user-sends-and-honest-repeats.md).
+    const synced = fs.readFileSync(path.join(feedbackDir, 'feedback-log.jsonl'), 'utf8');
+    assert.match(synced, /claude-history-sync/, 'the missed thumb is synced into the log');
     assert.equal(cache.thumbs_up, '1');
-    assert.equal(cache.thumbs_down, '1');
+    assert.equal(cache.thumbs_down, '0');
 
     fs.rmSync(projectDir, { recursive: true, force: true });
     fs.rmSync(homeDir, { recursive: true, force: true });
@@ -1042,16 +1089,26 @@ describe('bin/cli.js', () => {
         THUMBGATE_PROJECT_DIR: projectDir,
         THUMBGATE_CLAUDE_HISTORY_PATH: historyPath,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
+        // Detached session-start background children can write into .thumbgate while the cleanup below deletes it.
+        THUMBGATE_SELF_IMPROVE: '0',
+        THUMBGATE_HOSTED_SYNC: '0',
+        THUMBGATE_HOSTED_SYNC_UP: '0',
+        THUMBGATE_TEAM_SYNC: '0',
+        THUMBGATE_AUTO_UPDATE: '0',
+        THUMBGATE_UPDATE_NOTICE: '0',
       },
     });
 
     assert.equal(result.status, 0, `session-start failed:\n${result.stderr}`);
     const cache = JSON.parse(fs.readFileSync(path.join(feedbackDir, 'statusline_cache.json'), 'utf8'));
-    assert.equal(cache.thumbs_up, '1');
-    assert.equal(cache.total_feedback, '1');
+    // Synced into the log and the cache refreshed, but a history-synced row is a guess and is not counted (real thumbs only).
+    assert.match(fs.readFileSync(path.join(feedbackDir, 'feedback-log.jsonl'), 'utf8'), /claude-history-sync/);
+    assert.equal(cache.thumbs_up, '0');
+    assert.equal(cache.total_feedback, '0');
 
-    fs.rmSync(projectDir, { recursive: true, force: true });
-    fs.rmSync(homeDir, { recursive: true, force: true });
+    fs.rmSync(projectDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    fs.rmSync(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
   test('pro command prints truthful local-first Pro offer info when unlicensed', () => {
@@ -1060,9 +1117,13 @@ describe('bin/cli.js', () => {
     });
     assert.strictEqual(result.status, 0, `Expected exit 0, got ${result.status}\n${result.stderr}`);
     assert.match(result.stdout, /Pro \(\$19\/mo or \$149\/yr\)/);
-    assert.match(result.stdout, /Personal recall: search lessons, rules, and proof/);
-    assert.match(result.stdout, /Managed adapters: Claude Code, Cursor, Codex, Gemini, Amp, Cline, OpenCode/);
-    assert.match(result.stdout, /Enterprise Workflow Gate: \$499 for one supported workflow; hosted team sync and org dashboard are not GA/);
+    assert.match(result.stdout, /Recall and lesson search: ask what the agent got wrong before/);
+    assert.match(result.stdout, /Every learned rule stays active \(free keeps 3\)/);
+    // adapters install free, so they are not sold as a Pro feature
+    assert.doesNotMatch(result.stdout, /Managed adapters/);
+    assert.match(result.stdout, /Separate from Pro:\n  - 14-day team pilot: request only, link below; hosted team sync and org dashboard are not GA/);
+    assert.match(result.stdout, /Team pilot\s*: https:\/\/thumbgate\.ai\/pilot/);
+    assert.doesNotMatch(result.stdout, /\$499|Setup Sprint/);
     assert.match(result.stdout, /personal local dashboard/i);
     assert.match(result.stdout, /Launch dashboard\s*:\s*npx thumbgate pro/);
     assert.match(result.stdout, /Activate \+ run\s*:\s*npx thumbgate pro --activate --key=YOUR_KEY/);
@@ -1078,6 +1139,7 @@ describe('bin/cli.js', () => {
       cwd: projectDir,
       env: unlicensedProEnv(homeDir, {
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       }),
     });
 
@@ -1123,6 +1185,7 @@ describe('bin/cli.js', () => {
         HOME: homeDir,
         USERPROFILE: homeDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_API_KEY: '',
         THUMBGATE_PRO_MODE: '',
         PORT: '0',
@@ -1148,6 +1211,7 @@ describe('bin/cli.js', () => {
         HOME: homeDir,
         USERPROFILE: homeDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_API_KEY: '',
         THUMBGATE_PRO_MODE: '',
         PORT: '0',
@@ -1204,6 +1268,7 @@ describe('bin/cli.js', () => {
         HOME: homeDir,
         USERPROFILE: homeDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -1258,6 +1323,7 @@ describe('bin/cli.js', () => {
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_API_KEY: 'tg_pro_test_lesson_search',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_API_URL: 'http://127.0.0.1:1',
       },
     });
@@ -1302,6 +1368,7 @@ describe('bin/cli.js', () => {
         ...process.env,
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
     assert.equal(result.status, 0, result.stderr);
@@ -1361,8 +1428,8 @@ describe('bin/cli.js', () => {
     });
     assert.equal(checkoutUrl, PRO_MONTHLY_PAYMENT_LINK, 'Pro command should include the attributed Pro checkout URL');
     assert.ok(result.stdout.includes('$19/mo or $149/yr'), 'Pro command should include current pricing');
-    assert.ok(result.stdout.includes('Personal recall: search lessons, rules, and proof'), 'Pro command should lead with personal recall');
-    assert.ok(result.stdout.includes('Enterprise Workflow Gate: $499 for one supported workflow; hosted team sync and org dashboard are not GA'), 'Pro command should separate the individual product from unavailable hosted team features');
+    assert.ok(result.stdout.includes('Recall and lesson search: ask what the agent got wrong before'), 'Pro command should list recall');
+    assert.ok(result.stdout.includes('14-day team pilot: request only, link below; hosted team sync and org dashboard are not GA'), 'Pro command should separate the individual product from unavailable hosted team features');
     assert.ok(result.stdout.includes('Launch dashboard: npx thumbgate pro'), 'Pro command should include the local dashboard launcher');
     assert.ok(result.stdout.includes('Private core    : ThumbGate-Core (private repo)'), 'Pro command should describe the current private-core split');
   });
@@ -1375,12 +1442,17 @@ describe('bin/cli.js', () => {
         ...process.env,
         THUMBGATE_NO_TELEMETRY: '1',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_API_URL: 'http://127.0.0.1:1',
         HOME: testHomeDir,
         USERPROFILE: testHomeDir,
       },
     });
     assert.strictEqual(result.status, 0, `init should succeed even with telemetry disabled: ${result.stderr}`);
+    // Activation: init must lead with the live-block walkthrough (7d: 11 of 40 installs reached a first block).
+    const out = String(result.stdout);
+    assert.match(out, /thumbgate quickstart/);
+    assert.ok(out.indexOf('thumbgate quickstart') < out.indexOf('thumbgate doctor'), 'quickstart comes before doctor');
     fs.rmSync(initDir, { recursive: true, force: true });
   });
 
@@ -1392,12 +1464,13 @@ describe('bin/cli.js', () => {
         ...process.env,
         THUMBGATE_NO_TELEMETRY: '1',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         HOME: testHomeDir,
         USERPROFILE: testHomeDir,
       },
     });
     assert.strictEqual(result.status, 0);
-    assert.match(result.stdout, /Usage: npx thumbgate init/);
+    assert.match(result.stdout, /Usage: thumbgate init/);
     assert.equal(fs.existsSync(path.join(initDir, '.thumbgate')), false, 'init --help must not scaffold .thumbgate');
     assert.equal(fs.existsSync(path.join(initDir, '.mcp.json')), false, 'init --help must not write MCP config');
     fs.rmSync(initDir, { recursive: true, force: true });
@@ -1414,11 +1487,11 @@ describe('bin/cli.js', () => {
       }),
     });
     assert.strictEqual(result.status, 0, `init should succeed: ${result.stderr}`);
-    assert.match(result.stdout, /npx thumbgate feedback-self-test/);
+    assert.match(result.stdout, /thumbgate feedback-self-test/);
     assert.match(result.stdout, /thumbs down: agent skipped verification/);
     assert.doesNotMatch(result.stdout, /--what-went-wrong/);
     assert.doesNotMatch(result.stdout, /--what-to-change/);
-    assert.match(result.stdout, /npx thumbgate init --email you@company\.com/);
+    assert.match(result.stdout, /thumbgate init --email you@company\.com/);
     assert.match(result.stdout, /7-day Pro trial active through \d{4}-\d{2}-\d{2}/);
     assert.match(result.stdout, /utm_source=cli_init/);
     fs.rmSync(initDir, { recursive: true, force: true });
@@ -1450,6 +1523,7 @@ describe('bin/cli.js', () => {
         env: unlicensedProEnv(homeDir, {
           THUMBGATE_NO_TELEMETRY: '1',
           THUMBGATE_NO_NUDGE: '1',
+          THUMBGATE_FORESIGHT: '0',
           THUMBGATE_INSTALL_EMAIL_ENDPOINT: `http://127.0.0.1:${port}/v1/marketing/install-email`,
         }),
         timeoutMs: 15000,
@@ -1478,6 +1552,8 @@ describe('bin/cli.js', () => {
       env: {
         ...process.env,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
+        THUMBGATE_TELEMETRY: '1',
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_API_URL: 'http://127.0.0.1:1',
         HOME: testHomeDir,
@@ -1541,6 +1617,7 @@ describe('bin/cli.js', () => {
       env: {
         ...process.env,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_MCP_PROFILE: 'default',
         container: '1',
       },
@@ -1581,6 +1658,7 @@ describe('bin/cli.js', () => {
       env: {
         ...process.env,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 
@@ -1700,6 +1778,7 @@ describe('bin/cli.js', () => {
       env: {
         ...process.env,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_METRICS_SOURCE: 'local',
         THUMBGATE_MCP_PROFILE: 'dispatch',
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
@@ -2162,12 +2241,38 @@ describe('bin/cli.js', () => {
       assert.equal(payload.summary.revenue.paidOrders, 1);
     } finally {
       await new Promise((resolve) => handle.server.close(resolve));
-      process.env.THUMBGATE_FEEDBACK_DIR = savedEnv.THUMBGATE_FEEDBACK_DIR;
-      process.env.THUMBGATE_API_KEY = savedEnv.THUMBGATE_API_KEY;
-      process.env._TEST_API_KEYS_PATH = savedEnv._TEST_API_KEYS_PATH;
-      process.env._TEST_FUNNEL_LEDGER_PATH = savedEnv._TEST_FUNNEL_LEDGER_PATH;
-      process.env._TEST_REVENUE_LEDGER_PATH = savedEnv._TEST_REVENUE_LEDGER_PATH;
+      restoreEnv(savedEnv);
       fs.rmSync(remoteDir, { recursive: true, force: true });
+    }
+  });
+
+  test('cfo drains a large hosted summary to piped stdout before exiting', async () => {
+    const summary = { detail: 'x'.repeat(1024 * 1024), lastField: 'complete' };
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(summary));
+    });
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const isolatedDir = makeTmpDir();
+    try {
+      const result = await runCliCommand(['cfo'], {
+        cwd: isolatedDir,
+        env: {
+          ...process.env,
+          THUMBGATE_BILLING_API_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+          THUMBGATE_OPERATOR_KEY: 'test-cfo-large-summary',
+          THUMBGATE_METRICS_SOURCE: 'hosted',
+        },
+      });
+      assert.equal(result.status, 0);
+      assert.deepEqual(JSON.parse(result.stdout), {
+        source: 'hosted',
+        fallbackReason: null,
+        summary,
+      });
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(isolatedDir, { recursive: true, force: true });
     }
   });
 
@@ -2262,7 +2367,7 @@ describe('bin/cli.js', () => {
   test('chatgpt-ads-readiness-pack prepares paid AI campaign proof gates', () => {
     const result = runCliSync([
       'chatgpt-ads-readiness-pack',
-      '--offer=Workflow Hardening Sprint',
+      '--offer=Setup Sprint',
       '--budget=750',
       '--json',
     ]);
@@ -2281,6 +2386,7 @@ describe('bin/cli.js', () => {
         ...process.env,
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
     assert.equal(result.status, 0, `model-candidates failed:\n${result.stderr}`);
@@ -2361,21 +2467,21 @@ describe('bin/cli.js', () => {
     });
 
     assert.equal(result.status, 0, `hook wiring failed:\n${result.stderr}`);
-    const settingsPath = path.join(isolatedHome, '.claude', 'settings.local.json');
+    const settingsPath = path.join(isolatedHome, '.claude', 'settings.json');
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     assert.match(result.stdout, /Added hooks for claude-code:/);
-    assert.equal(
-      settings.hooks.PreToolUse[0].hooks[0].command,
-      `node ${JSON.stringify(path.join(PKG_ROOT, 'bin', 'cli.js'))} gate-check`
-    );
-    assert.equal(
-      settings.hooks.Stop[0].hooks[0].command,
-      `node ${JSON.stringify(path.join(PKG_ROOT, 'bin', 'cli.js'))} claim-stop-check`
-    );
-    assert.equal(
-      settings.statusLine.command,
-      `node ${JSON.stringify(path.join(PKG_ROOT, 'bin', 'cli.js'))} statusline-render`
-    );
+    // A disposable worktree can disappear after merge. Hooks must survive it.
+    const gitDir = path.join(PKG_ROOT, '.git');
+    const stableSource = fs.existsSync(gitDir) && fs.statSync(gitDir).isDirectory()
+      && !/(^|\/)(?:worktrees|\.thumbgate-worktrees)\//.test(PKG_ROOT.split(path.sep).join('/'));
+    const launcher = path.join(isolatedHome, '.thumbgate', 'bin', 'thumbgate-hook');
+    if (!stableSource) fs.accessSync(launcher, fs.constants.X_OK);
+    const command = stableSource
+      ? `node ${JSON.stringify(path.join(PKG_ROOT, 'bin', 'cli.js'))}`
+      : JSON.stringify(launcher);
+    assert.equal(settings.hooks.PreToolUse[0].hooks[0].command, `${command} gate-check`);
+    assert.equal(settings.hooks.Stop[0].hooks[0].command, `${command} claim-stop-check`);
+    assert.equal(settings.statusLine.command, `${command} statusline-render`);
 
     fs.rmSync(isolatedDir, { recursive: true, force: true });
     fs.rmSync(isolatedHome, { recursive: true, force: true });
@@ -2394,6 +2500,7 @@ describe('bin/cli.js', () => {
         USERPROFILE: isolatedHome,
         PATH: '/usr/bin:/bin',
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
         THUMBGATE_PUBLISH_STATE: 'unpublished',
       },
     });
@@ -2401,7 +2508,7 @@ describe('bin/cli.js', () => {
     assert.equal(result.status, 0, `init failed:\n${result.stderr}`);
     assert.match(result.stdout, /Claude Code/);
 
-    const settingsPath = path.join(isolatedHome, '.claude', 'settings.local.json');
+    const settingsPath = path.join(isolatedHome, '.claude', 'settings.json');
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     assert.equal(settings.hooks.PreToolUse[0].matcher, '.*');
     assert.match(settings.hooks.PreToolUse[0].hooks[0].command, /gate-check/);
@@ -2435,10 +2542,11 @@ describe('bin/cli.js', () => {
     const settingsPath = path.join(isolatedHome, '.codex', 'config.json');
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
     assert.match(result.stdout, /Added hooks for codex:/);
-    assertDurableCodexCommand(settings.hooks.PreToolUse[0].hooks[0].command, 'gate-check');
-    assertDurableCodexCommand(settings.hooks.UserPromptSubmit[0].hooks[0].command, 'hook-auto-capture');
-    assertDurableCodexCommand(settings.hooks.PostToolUse[0].hooks[0].command, 'cache-update');
-    assertDurableCodexCommand(settings.hooks.SessionStart[0].hooks[0].command, 'session-start');
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(isolatedHome, '.codex', 'hooks.json'), 'utf8'));
+    assertDurableCodexCommand(hooks.PreToolUse[0].hooks[0].command, 'gate-check');
+    assertDurableCodexCommand(hooks.UserPromptSubmit[0].hooks[0].command, 'hook-auto-capture');
+    assertDurableCodexCommand(hooks.PostToolUse[0].hooks[0].command, 'cache-update');
+    assertDurableCodexCommand(hooks.SessionStart[0].hooks[0].command, 'session-start');
     assertDurableCodexCommand(settings.statusLine.command, 'statusline-render');
 
     fs.rmSync(isolatedDir, { recursive: true, force: true });
@@ -2482,10 +2590,12 @@ describe('bin/cli.js', () => {
 
     assert.equal(result.status, 0, `init failed:\n${result.stderr}`);
     const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-    assertDurableCodexCommand(settings.hooks.PreToolUse[0].hooks[0].command, 'gate-check');
-    assertDurableCodexCommand(settings.hooks.UserPromptSubmit[0].hooks[0].command, 'hook-auto-capture');
-    assertDurableCodexCommand(settings.hooks.PostToolUse[0].hooks[0].command, 'cache-update');
-    assertDurableCodexCommand(settings.hooks.SessionStart[0].hooks[0].command, 'session-start');
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(codexDir, 'hooks.json'), 'utf8'));
+    assert.equal(settings.hooks, undefined, 'stale config.json hooks are removed');
+    assertDurableCodexCommand(hooks.PreToolUse[0].hooks[0].command, 'gate-check');
+    assertDurableCodexCommand(hooks.UserPromptSubmit[0].hooks[0].command, 'hook-auto-capture');
+    assertDurableCodexCommand(hooks.PostToolUse[0].hooks[0].command, 'cache-update');
+    assertDurableCodexCommand(hooks.SessionStart[0].hooks[0].command, 'session-start');
     assertDurableCodexCommand(settings.statusLine.command, 'statusline-render');
 
     fs.rmSync(isolatedDir, { recursive: true, force: true });
@@ -2648,11 +2758,7 @@ describe('bin/cli.js', () => {
       assert.match(result.stdout, /Booked revenue\s*:\s*\$49\.00/);
     } finally {
       await new Promise((resolve) => handle.server.close(resolve));
-      process.env.THUMBGATE_FEEDBACK_DIR = savedEnv.THUMBGATE_FEEDBACK_DIR;
-      process.env.THUMBGATE_API_KEY = savedEnv.THUMBGATE_API_KEY;
-      process.env._TEST_API_KEYS_PATH = savedEnv._TEST_API_KEYS_PATH;
-      process.env._TEST_FUNNEL_LEDGER_PATH = savedEnv._TEST_FUNNEL_LEDGER_PATH;
-      process.env._TEST_REVENUE_LEDGER_PATH = savedEnv._TEST_REVENUE_LEDGER_PATH;
+      restoreEnv(savedEnv);
       fs.rmSync(remoteDir, { recursive: true, force: true });
     }
   });
@@ -2740,7 +2846,8 @@ describe('bin/cli.js', () => {
     const hooksPath = path.join(codexHome, 'config.json');
     const hooksConfig = JSON.parse(fs.readFileSync(hooksPath, 'utf8'));
     assertDurableCodexCommand(hooksConfig.statusLine.command, 'statusline-render');
-    assertDurableCodexCommand(hooksConfig.hooks.PostToolUse[0].hooks[0].command, 'cache-update');
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(codexHome, 'hooks.json'), 'utf8'));
+    assertDurableCodexCommand(hooks.PostToolUse[0].hooks[0].command, 'cache-update');
 
     fs.rmSync(isolatedDir, { recursive: true, force: true });
     fs.rmSync(isolatedHome, { recursive: true, force: true });
@@ -2806,7 +2913,7 @@ describe('bin/cli.js', () => {
     const isolatedDir = makeTmpDir();
     const result = runCliSync(['capture', '--feedback=up', '--context=cli test verification'], {
       cwd: isolatedDir,
-      env: { ...process.env, THUMBGATE_NO_RATE_LIMIT: '1' },
+      env: { ...process.env, HOME: isolatedDir, USERPROFILE: isolatedDir, THUMBGATE_API_KEY: 'tg_pro_cli_test_key' },
     });
     fs.rmSync(isolatedDir, { recursive: true, force: true });
     // Exit 0 (promoted) or 2 (signal logged only) are both valid
@@ -2817,7 +2924,7 @@ describe('bin/cli.js', () => {
     const isolatedDir = makeTmpDir();
     const result = runCliSync(
       ['capture', '--feedback=down', '--context=test failure', '--what-went-wrong=broke it'],
-      { cwd: isolatedDir, env: { ...process.env, THUMBGATE_NO_RATE_LIMIT: '1' } }
+      { cwd: isolatedDir, env: { ...process.env, HOME: isolatedDir, USERPROFILE: isolatedDir, THUMBGATE_API_KEY: 'tg_pro_cli_test_key' } }
     );
     fs.rmSync(isolatedDir, { recursive: true, force: true });
     assert.notEqual(result.status, 1, `capture should not exit 1:\n${result.stderr}`);
@@ -2827,7 +2934,7 @@ describe('bin/cli.js', () => {
     const isolatedDir = makeTmpDir();
     const result = runCliSync(
       ['capture', 'down', 'deleted prod config', 'ran rm on .env', 'never delete .env files'],
-      { cwd: isolatedDir, env: { ...process.env, THUMBGATE_NO_RATE_LIMIT: '1' } }
+      { cwd: isolatedDir, env: { ...process.env, HOME: isolatedDir, USERPROFILE: isolatedDir, THUMBGATE_API_KEY: 'tg_pro_cli_test_key' } }
     );
     fs.rmSync(isolatedDir, { recursive: true, force: true });
     assert.notEqual(result.status, 1, `capture should not exit 1:\n${result.stderr}`);
@@ -2842,9 +2949,12 @@ describe('bin/cli.js', () => {
         cwd: isolatedDir,
         env: {
           ...process.env,
+          HOME: isolatedDir,
+          USERPROFILE: isolatedDir,
           THUMBGATE_FEEDBACK_DIR: feedbackDir,
           THUMBGATE_NO_NUDGE: '1',
-          THUMBGATE_NO_RATE_LIMIT: '1',
+          THUMBGATE_FORESIGHT: '0',
+          THUMBGATE_API_KEY: 'tg_pro_cli_test_key',
         },
       }
     );
@@ -2857,7 +2967,9 @@ describe('bin/cli.js', () => {
       .split(/\r?\n/)
       .map((line) => JSON.parse(line));
     assert.equal(feedbackRows[0].context, 'skipped verification proof');
-    assert.equal(feedbackRows[0].reviewOrigin, 'human');
+    // The test runs the CLI without a terminal, so it is an agent's call: stored as an agent row, not the person's.
+    assert.equal(feedbackRows[0].reviewOrigin, 'automated');
+    assert.equal(feedbackRows[0].actor, 'agent');
     fs.rmSync(isolatedDir, { recursive: true, force: true });
     fs.rmSync(feedbackDir, { recursive: true, force: true });
   });
@@ -2881,6 +2993,7 @@ describe('bin/cli.js', () => {
         ...process.env,
         THUMBGATE_FEEDBACK_DIR: feedbackDir,
         THUMBGATE_NO_NUDGE: '1',
+        THUMBGATE_FORESIGHT: '0',
       },
     });
 

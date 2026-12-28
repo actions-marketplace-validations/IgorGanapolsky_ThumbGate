@@ -135,3 +135,84 @@ test('every plugin hook command path is anchored to ${CLAUDE_PLUGIN_ROOT}', () =
     }
   }
 });
+
+// AGENT-3838: a plugin install must deny what an npm install denies. scripts/hook-pre-tool-use.js alone let
+// `git push --force` and `rm -rf /` through; `thumbgate init` wires `gate-check`, so the plugin runs it too.
+test('PreToolUse runs the full gate check (same gates as an npm install)', () => {
+  const hooks = collectHooks(loadLifecycles().PreToolUse);
+  assert.ok(
+    hooks.some((hook) => hook.command === 'node'
+      && hook.args?.[0] === '${CLAUDE_PLUGIN_ROOT}/bin/cli.js'
+      && hook.args?.[1] === 'gate-check'),
+    'PreToolUse must run bin/cli.js gate-check via ${CLAUDE_PLUGIN_ROOT}',
+  );
+});
+
+// GHSA-8rxm-722f-5g35: since Claude Code 2.1.295 (2026-10-08,
+// https://github.com/anthropics/claude-code/releases/tag/v2.1.295), command/HTTP
+// PreToolUse hooks support onFailure: "block". Older versions (2.1.292-2.1.294)
+// ignore onFailure and fail OPEN on crashes, timeouts, or invalid JSON.
+test('every PreToolUse plugin hook fails closed with onFailure="block" and bounded timeout', () => {
+  const hooks = collectHooks(loadLifecycles().PreToolUse);
+  assert.ok(hooks.length >= 2, 'PreToolUse must declare both hook-pre-tool-use.js and gate-check');
+  for (const hook of hooks) {
+    assert.equal(
+      hook.onFailure,
+      'block',
+      `PreToolUse hook ${JSON.stringify(hook.args)} must set onFailure: "block"`,
+    );
+    assert.ok(
+      typeof hook.timeout === 'number' && hook.timeout > 0 && hook.timeout <= 30,
+      `PreToolUse hook ${JSON.stringify(hook.args)} must set a bounded timeout <= 30s (got ${hook.timeout})`,
+    );
+  }
+});
+
+test('active install and doc surfaces require Claude Code 2.1.295+ for fail-closed onFailure (issue #6975)', () => {
+  const surfaces = [
+    'README.md',
+    'public/index.html',
+    'public/install.html',
+    'public/js/connect-panel.js',
+    'public/whitepaper.html',
+    'marketing/videos/scenes2.js',
+  ];
+  for (const rel of surfaces) {
+    const content = fs.readFileSync(path.join(root, rel), 'utf8');
+    assert.doesNotMatch(
+      content,
+      /\b2\.1\.29[2-4]\b/,
+      `${rel} must not advertise Claude Code 2.1.292-2.1.294 (fail-open; onFailure: "block" landed in v2.1.295)`,
+    );
+    assert.match(
+      content,
+      /\b2\.1\.295\b/,
+      `${rel} must state Claude Code 2.1.295+ minimum`,
+    );
+  }
+});
+
+test('the plugin copy denies a force push and rm -rf / with no npm and no node_modules', () => {
+  const cp = require('node:child_process');
+  const os = require('node:os');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-plugin-home-'));
+  try {
+    for (const command of ['git push --force origin main', 'rm -rf /']) {
+      const out = cp.execFileSync(process.execPath, [path.join(root, 'bin', 'cli.js'), 'gate-check'], {
+        input: JSON.stringify({ session_id: 's', hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command }, cwd: home }),
+        env: { ...process.env, HOME: home, USERPROFILE: home, CLAUDE_PLUGIN_ROOT: root, THUMBGATE_NO_AUTO_UPDATE: '1' },
+        encoding: 'utf8',
+        timeout: 30000,
+      });
+      assert.equal(JSON.parse(out).hookSpecificOutput?.permissionDecision, 'deny', `${command} must be denied: ${out}`);
+    }
+  } finally {
+    fs.rmSync(home, { recursive: true, force: true });
+  }
+});
+
+test('the marketplace install command names this marketplace', () => {
+  const market = readJson('.claude-plugin/marketplace.json');
+  const entry = market.plugins.find((p) => p.name === 'thumbgate');
+  assert.equal(entry.installCommand, `/plugin install thumbgate@${market.name}`);
+});

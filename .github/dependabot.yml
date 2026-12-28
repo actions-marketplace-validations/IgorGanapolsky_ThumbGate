@@ -7,7 +7,7 @@ updates:
       day: "monday"
       time: "09:00"
     cooldown:
-      default-days: 7
+      default-days: 1
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
@@ -15,7 +15,20 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
-
+    # Group all npm dependencies into one PR to reduce churn.
+    # Security advisories are still split into individual PRs by Dependabot.
+    groups:
+      npm-dependencies:
+        patterns:
+          - "*"
+    ignore:
+      # @lancedb/lancedb@0.40.0 requires peer apache-arrow@">=15.0.0 <=18.1.0"
+      - dependency-name: "apache-arrow"
+        versions: [">= 19.0.0"]
+      # better-sqlite3@13 needs node >=22 and segfaults on the CI Node 20 job
+      # (see tests/deployment.test.js). Stay on 12.x until CI drops Node 20.
+      - dependency-name: "better-sqlite3"
+        versions: [">= 13.0.0"]
   - package-ecosystem: "npm"
     directory: "/workers"
     schedule:
@@ -23,7 +36,7 @@ updates:
       day: "monday"
       time: "09:05"
     cooldown:
-      default-days: 7
+      default-days: 1
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
@@ -32,6 +45,10 @@ updates:
     commit-message:
       prefix: "chore"
       include: "scope"
+    groups:
+      workers-dependencies:
+        patterns:
+          - "*"
 
   - package-ecosystem: "github-actions"
     directory: "/"
@@ -40,7 +57,7 @@ updates:
       day: "monday"
       time: "09:15"
     cooldown:
-      default-days: 7
+      default-days: 1
     open-pull-requests-limit: 10
     labels:
       - "dependencies"
@@ -49,4 +66,8 @@ updates:
       codeql-action:
         patterns:
           - "github/codeql-action*"
-
+      github-actions:
+        patterns:
+          - "*"
+        exclude-patterns:
+          - "github/codeql-action*"

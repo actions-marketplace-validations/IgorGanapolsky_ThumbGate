@@ -14,7 +14,15 @@ Pre-action gates and reliability memory for AI coding agents in Google Antigravi
 Antigravity uses VS Code-compatible extensions. Install the ThumbGate VSIX:
 
 ```bash
-npx thumbgate init --agent antigravity
+curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh
+thumbgate init --agent antigravity
+```
+
+The script installs the newest GitHub release after checking its SHA-256 (macOS, Linux and WSL). On native Windows PowerShell (5.1+), run each command on its own line (or separated with `;`):
+
+```powershell
+irm https://thumbgate.ai/install.ps1 | iex
+thumbgate init --agent antigravity
 ```
 
 Or install the VSIX manually from the [latest release](https://github.com/IgorGanapolsky/ThumbGate/releases/latest).
@@ -27,8 +35,8 @@ Add to your workspace `.vscode/mcp.json`:
 {
   "servers": {
     "thumbgate": {
-      "command": "npx",
-      "args": ["--yes", "--package", "thumbgate@latest", "thumbgate", "serve"]
+      "command": "thumbgate",
+      "args": ["serve"]
     }
   }
 }
@@ -36,6 +44,6 @@ Add to your workspace `.vscode/mcp.json`:
 
 ## Links
 
-- [Documentation](https://thumbgate-production.up.railway.app/guide?utm_source=antigravity)
-- [Pro Plan](https://thumbgate-production.up.railway.app/pricing?utm_source=antigravity)
+- [Documentation](https://thumbgate.ai/guide?utm_source=antigravity)
+- [Pro Plan](https://thumbgate.ai/pricing?utm_source=antigravity)
 - [GitHub](https://github.com/IgorGanapolsky/ThumbGate)

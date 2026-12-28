@@ -16,6 +16,10 @@
 //      `git commit` on a non-main branch, registers a "thread-resolution-
 //      verified" claim_gate before allowing the commit through. Subsequent
 //      tool calls must satisfy that gate.
+//   5. (Always unless THUMBGATE_OBSERVED_FAILURES=off) Evaluates promoted
+//      observed-failure patterns on Bash calls via scripts/observed-failure-learner.js:
+//      emits pre-action reminders on allow, supports `# thumbgate:proceed`, and
+//      enforces opt-in same-session retry deny when THUMBGATE_OBSERVED_FAILURE_BLOCK=1.
 //
 // Hook I/O contract (Claude Code):
 //   stdin  : JSON { session_id, tool_name, tool_input, hook_event_name, cwd }
@@ -85,14 +89,32 @@ function respond(output) {
   process.exit(0);
 }
 
-function allow() {
-  respond({});
+// Defer a baseline ask until later checks run so an independent denial still wins.
+let pendingAsk = '';
+let financialCheckPending = false;
+function askOutput(additionalContext) {
+  return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'ask', permissionDecisionReason: pendingAsk, ...(additionalContext ? { additionalContext } : {}) } };
 }
 
-function block(reason) {
+function allow() {
+  respond(pendingAsk ? askOutput() : {});
+}
+
+// What the current call is, for the one-line block log (scripts/block-log.js).
+const blockLogContext = { tool: '', toolInput: {}, sessionId: '', test: false };
+
+function block(reason, personMessage) {
+  try {
+    const gate = (/\[GATE:([\w:.-]+)\]/.exec(String(reason)) || /^([a-z][\w-]{2,40}):\s/.exec(String(reason)) || [])[1] || 'plugin-hook';
+    require('./block-log').appendBlockLine({ decision: 'block', gate, host: 'claude-plugin', tool: blockLogContext.tool, toolInput: blockLogContext.toolInput, reason, sessionId: blockLogContext.sessionId, test: blockLogContext.test });
+  } catch (err) {
+    failOpen(err);
+  }
   respond({
     decision: 'block',
     reason,
+    // A person-only line (an approve-once code) rides in systemMessage, which the host shows the person, not the model.
+    ...(personMessage ? { systemMessage: String(personMessage) } : {}),
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
       permissionDecision: 'deny',
@@ -102,6 +124,7 @@ function block(reason) {
 }
 
 function allowWithContext(additionalContext) {
+  if (pendingAsk) return respond(askOutput(additionalContext));
   respond({
     hookSpecificOutput: {
       hookEventName: 'PreToolUse',
@@ -138,13 +161,15 @@ function extractActionContext(toolName, toolInput) {
   return JSON.stringify(toolInput).slice(0, MAX_ACTION_CONTEXT_LEN);
 }
 
-function retrieveLessons(toolName, actionContext) {
+function retrieveLessons(toolName, actionContext, options = {}) {
   try {
     const pkgRoot = path.resolve(__dirname, '..');
     const { retrieveWithRerankingSync } = require(path.join(pkgRoot, 'scripts', 'cross-encoder-reranker'));
     const results = retrieveWithRerankingSync(toolName, actionContext, {
       candidateCount: 20,
       maxResults: MAX_LESSONS,
+      cwd: options.cwd,
+      project: options.project,
     });
     return Array.isArray(results) ? results : [];
   } catch (err) {
@@ -505,11 +530,73 @@ const {
   getFinancialControlRuntimeOptions,
 } = require('./financial-control-plane');
 
+function pairedWithGateCheck(argv = process.argv, env = process.env) {
+  if (argv.includes('--with-gate-check')) return true;
+  if (env.THUMBGATE_HOOK_PAIRED === '1') return true;
+  const pluginRoot = env.CLAUDE_PLUGIN_ROOT;
+  if (!pluginRoot) return false;
+  try { return fs.realpathSync(pluginRoot) === fs.realpathSync(path.resolve(__dirname, '..')); } catch { return false; }
+}
+
+/** Declarative block gates, then the security baseline: { decision: 'deny'|'ask', reason } or null. Never throws. */
+function settingsOnlyFloor(toolName, toolInput, input = {}, checked = false) {
+  const payload = { tool_name: toolName, tool_input: toolInput || {}, ...(input.cwd ? { cwd: input.cwd } : {}), session_id: input.session_id || input.sessionId || '' };
+  try {
+    const gates = require('./gates-engine');
+    // Rechecking a single-use secret grant on a reduced payload would discard the call identity.
+    const hit = checked ? gates.evaluateDeclarativeBlocks(payload)
+      : gates.evaluateBlockingFloor(payload, { skipFinancial: true });
+    if (hit && hit.decision === 'deny') {
+      const msg = String(hit.message || 'Blocked by a ThumbGate gate.');
+      return { decision: 'deny', reason: /\[GATE:/.test(msg) ? msg : '[GATE:' + (hit.gate || 'thumbgate') + '] ' + msg };
+    }
+    const systemHit = gates.applyEnforcementPosture(gates.evaluateTaskScopeSystemGate(toolName, gates.loadGovernanceState()));
+    if (systemHit && systemHit.decision === 'deny') {
+      return { decision: 'deny', reason: '[GATE:' + systemHit.gate + '] ' + String(systemHit.message || 'Blocked by the task scope.') };
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+  try {
+    const base = require('./security-baseline').evaluateSecurityBaseline(payload, { env: process.env });
+    if (base && base.top && (base.decision === 'deny' || base.decision === 'ask')) {
+      return { decision: base.decision, reason: '[GATE:' + base.top.gate + '] ' + base.top.message + ' (security baseline; policy pack v1)' };
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+  return null;
+}
+
 function main() {
   const input = readStdinSync() || {};
-  const toolName = input.tool_name || input.toolName || process.env.CLAUDE_TOOL_NAME || '';
-  const effectiveInput = resolveEffectiveInput(input.tool_input ?? input.toolInput ?? null);
+  const resolvedInput = resolveEffectiveInput(input.tool_input ?? input.toolInput ?? null);
+  const { toolName, toolInput: effectiveInput } = require('./harness-tool-names').canonicalizeToolCall(
+    input.tool_name || input.toolName || process.env.CLAUDE_TOOL_NAME || '',
+    resolvedInput
+  );
+  blockLogContext.tool = toolName;
+  blockLogContext.toolInput = effectiveInput;
+  blockLogContext.sessionId = input.session_id || input.sessionId || '';
+  blockLogContext.test = input.test === true || input.thumbgate_test === true;
+  // A read-like call may still carry explicit economic metadata.
+  financialCheckPending = true;
   const economicAction = detectEconomicAction(toolName, effectiveInput);
+  financialCheckPending = economicAction;
+  try {
+    const fast = economicAction ? null : require('./read-only-fast-path').decideReadOnly({ ...input, tool_name: toolName, tool_input: effectiveInput });
+    if (fast !== null) {
+      // Read-only is not harmless on its own (gh auth token, printenv, a keychain read): settings-only, the baseline still runs.
+      if (!pairedWithGateCheck()) {
+        const verdict = settingsOnlyFloor(toolName, effectiveInput, input);
+        if (verdict && verdict.decision === 'deny') return block(verdict.reason);
+        if (verdict && verdict.decision === 'ask') pendingAsk = verdict.reason;
+      }
+      return allow();
+    }
+  } catch (err) {
+    failOpen(err);
+  }
 
   // Legacy model-token spend tracking remains advisory because a stale
   // budget-state.json once blocked every Bash/Edit/Write call, including the
@@ -537,12 +624,27 @@ function main() {
   // The plugin hook and `thumbgate gate-check` share one hard-floor evaluator.
   // Environment bypasses may skip advisory gates, but not secrets, critical
   // security findings, or changes that disable the guardrail itself.
+  let hardFloorChecked = false;
   let hardFloorOutput;
   try {
     hardFloorOutput = runHardFloor(
-      { tool_name: toolName, tool_input: effectiveInput },
+      {
+        tool_name: toolName,
+        tool_input: effectiveInput,
+        session_id: input.session_id || input.sessionId || '',
+        tool_use_id: input.tool_use_id || input.toolUseId || '',
+        // Claude Code payload fields: with CLAUDECODE=1 they mark a person-run session (scripts/secret-approve-once.js).
+        ...(input.permission_mode ? { permission_mode: input.permission_mode } : {}),
+        ...(input.transcript_path ? { transcript_path: input.transcript_path } : {}),
+        ...(input.cwd ? { cwd: input.cwd } : {}),
+        // This hook forwards only refusals, so the hard floor must not answer "ask" here (it would fall through).
+        thumbgate_plugin_hook: true,
+        agent_id: input.agent_id || input.agentId || '',
+        conversation_id: input.conversation_id || input.conversationId || '',
+      },
       getFinancialControlRuntimeOptions()
     );
+    hardFloorChecked = hardFloorOutput === null;
   } catch (error) {
     if (economicAction) {
       return block(`financial-control unavailable; economic action denied: ${error.message}`);
@@ -552,9 +654,14 @@ function main() {
   if (hardFloorOutput) {
     try {
       const parsed = JSON.parse(hardFloorOutput);
+      hardFloorChecked = true;
       const hook = parsed.hookSpecificOutput || {};
       if (hook.permissionDecision === 'deny') {
-        return block(hook.permissionDecisionReason || 'ThumbGate hard floor denied this action.');
+        if (parsed.continue === false) {
+          process.stdout.write(hardFloorOutput.endsWith('\n') ? hardFloorOutput : `${hardFloorOutput}\n`);
+          process.exit(0);
+        }
+        return block(hook.permissionDecisionReason || 'ThumbGate hard floor denied this action.', parsed.systemMessage);
       }
     } catch (err) {
       if (economicAction) {
@@ -564,8 +671,43 @@ function main() {
     }
   }
 
+  // In standalone settings this hook also owns the declarative gates and baseline.
+  // It also owns the contact guard's advice and send record, which gate-check gives a paired hook.
+  let standaloneContact = null;
+  if (!pairedWithGateCheck()) {
+    const verdict = settingsOnlyFloor(toolName, effectiveInput, input, hardFloorChecked);
+    if (verdict && verdict.decision === 'deny') return block(verdict.reason);
+    if (verdict && verdict.decision === 'ask') pendingAsk = verdict.reason;
+    // The whole hook input, so the guard sees the same agent identity (session_id or conversation_id) and workspace as the hard floor.
+    standaloneContact = { ...input, conversation_id: input.conversation_id || input.conversationId, tool_name: toolName, tool_input: effectiveInput };
+  }
+
+  try {
+    const { evaluateEmailStrategyPretool } = require('./email-strategy-pretool');
+    const strategy = evaluateEmailStrategyPretool({ toolName, toolInput: effectiveInput });
+    if (strategy && strategy.ok === false && isTrueEnv(process.env.THUMBGATE_HOOKS_ENFORCE)) {
+      return block(`email-strategy: ${(strategy.blockers || []).join('; ')}`);
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+
   const actionContext = extractActionContext(toolName, effectiveInput);
-  const lessons = retrieveLessons(toolName, actionContext);
+  const hookCwd = input.cwd || process.cwd();
+  if (input.cwd) require('./feedback-paths').noteActiveProject(input.cwd);
+  const { resolveProjectFromCwd } = require('./project-scope');
+  const { selectInjectableLessons, formatInjectableReminder } = require('./lesson-hook-relevance');
+  const hookProject = resolveProjectFromCwd(hookCwd);
+  // Lessons go in once per prompt, not before every tool call; THUMBGATE_HOOK_LESSONS=1 restores per-call lessons.
+  const retrieved = isTrueEnv(process.env.THUMBGATE_HOOK_LESSONS)
+    ? retrieveLessons(toolName, actionContext, { cwd: hookCwd, project: hookProject })
+    : [];
+  const lessons = selectInjectableLessons(retrieved, {
+    toolName,
+    actionContext,
+    project: hookProject && hookProject.projectId ? hookProject.projectId : hookProject,
+    sessionId: input.session_id || input.sessionId || '',
+  });
 
   try {
     const { evaluatePreToolUse } = require('./token-shunt-honesty');
@@ -581,17 +723,91 @@ function main() {
     failOpen(err);
   }
 
+  try {
+    const { evaluateReliefSeekingAction } = require('./model-distress-detector');
+    const distressEval = evaluateReliefSeekingAction({
+      toolName,
+      toolInput: effectiveInput,
+    });
+    if (distressEval && distressEval.decision === 'BLOCK') {
+      return block(`model-distress: ${distressEval.violation || 'destructive relief-seeking behavior interdicted'}`);
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+
+  try {
+    const { evaluateSirenToolCall, SIREN_MCP_TOOLS } = require('./siren-mcp-governance');
+    const normalizedToolName = toolName.replace(/^(?:mcp__)?(?:siren|mysiren)[._]+/i, '');
+    if (SIREN_MCP_TOOLS[normalizedToolName] || SIREN_MCP_TOOLS[toolName]) {
+      const sirenTarget = SIREN_MCP_TOOLS[normalizedToolName] ? normalizedToolName : toolName;
+      const sirenResult = evaluateSirenToolCall(sirenTarget, effectiveInput || {}, {
+        strict: process.env.THUMBGATE_HOOKS_ENFORCE === '1',
+      });
+      if (sirenResult && !sirenResult.allowed) {
+        return block(`siren-governance: ${sirenResult.reasons.join('; ')}`);
+      }
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+
+  try {
+    // Schema layer: malformed MCP arguments, checked only when the inputSchema is known locally.
+    const { checkMcpToolInput, recordSchemaDenial } = require('./tool-contract-validator');
+    const schemaCheck = checkMcpToolInput(toolName, resolvedInput);
+    if (schemaCheck.checked && !schemaCheck.valid) {
+      const reason = `[GATE:schema] ${toolName} arguments do not match its inputSchema: ${schemaCheck.errors.slice(0, 3).join('; ')}`;
+      if (isTrueEnv(process.env.THUMBGATE_STRICT_ENFORCEMENT)) { recordSchemaDenial(toolName); return block(reason); }
+      process.stderr.write(`${reason} (warn mode; THUMBGATE_STRICT_ENFORCEMENT=1 denies)\n`);
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+
+  try {
+    const { evaluateVulnerabilityRisk } = require('./vulnerability-pre-action-diode');
+    const isShell = ['bash', 'shell', 'exec', 'run_command', 'terminal'].includes(toolName.toLowerCase());
+    const command = effectiveInput.command || effectiveInput.cmd || (isShell ? effectiveInput.input : null);
+    if (command && typeof command === 'string') {
+      const vulnResult = evaluateVulnerabilityRisk({ toolName, command });
+      if (vulnResult && vulnResult.verdict === 'block') {
+        return block(`vulnerability-diode: ${vulnResult.reason}`);
+      }
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+
   const blockReason = maybeBlockOnRisk(lessons);
   if (blockReason) return block(blockReason);
 
-  // This is the final allow boundary for the standalone hook. A valid purchase
-  // reservation is consumed only now, after learned-risk checks have passed.
+  // Autonomous zero-thumb failure learner: evaluate read-only first so a downstream financial
+  // block or user-declined ask never mutates reminder/override counters.
+  let observedEval = null;
+  try {
+    observedEval = require('./observed-failure-learner').evaluate({
+      tool_name: toolName,
+      tool_input: effectiveInput,
+      session_id: input.session_id || input.sessionId || input.conversation_id || input.conversationId || '',
+    }, { dryRun: true });
+    if (observedEval && observedEval.deny) {
+      const reason = observedEval.message
+        ? `[GATE:observed-failure] ${observedEval.message}`
+        : '[GATE:observed-failure] Repeated failing command blocked.';
+      return block(reason);
+    }
+  } catch (err) {
+    failOpen(err);
+  }
+
+  // Consume the reservation once before prompting. Preserve the current page until navigation is allowed.
   let financialAuthorization;
   try {
     financialAuthorization = finalizeFinancialAuthorization({
       tool_name: toolName,
       tool_input: effectiveInput,
-    });
+    }, { navigationPending: Boolean(pendingAsk) });
   } catch (error) {
     if (economicAction) {
       return block(`financial-control authorization failed; economic action denied: ${error.message}`);
@@ -602,14 +818,54 @@ function main() {
     return block(financialAuthorization.message || 'ThumbGate financial control denied this action.');
   }
 
+  financialCheckPending = false;
   const autogate = maybeRegisterPrCommitGate(toolName, effectiveInput);
 
-  if (lessons.length > 0 || autogate) {
-    return allowWithContext(formatLessonsAsReminder(lessons, {
-      autogate,
-      toolName,
-      toolInput: effectiveInput,
-    }));
+  const contextParts = [];
+  if (lessons.length > 0) {
+    // Shared with gate-check and the prompt hook: a lesson another hook already showed this session is not repeated.
+    try {
+      const { text } = require('./context-budget').budgetText(formatInjectableReminder(lessons), { sessionId: input.session_id || input.sessionId || '' });
+      if (text) contextParts.push(text);
+    } catch (err) {
+      failOpen(err);
+    }
+  }
+  if (observedEval && !pendingAsk) {
+    if (typeof observedEval.commit === 'function') {
+      try {
+        observedEval.commit();
+      } catch (err) {
+        failOpen(err);
+      }
+    }
+    if (observedEval.message) {
+      contextParts.push(observedEval.message);
+    }
+  }
+  if (autogate) {
+    contextParts.push([
+      '<system-reminder>',
+      `ThumbGate auto-registered claim gate "${autogate.gate}" on branch ${autogate.branch}.`,
+      'You MUST satisfy this gate (show gh pr view output with 0 unresolved threads) before merging.',
+      '</system-reminder>',
+    ].join('\n'));
+  }
+  if (standaloneContact) {
+    try {
+      const guard = require('./contact-guard');
+      // A call that waits on the user's approval is not yet a send: advise only. Otherwise record the send; the record
+      // judges the contact under its lock and returns that finding, which becomes the advice.
+      const advice = pendingAsk ? guard.evaluateForHook(standaloneContact, { record: false }) : guard.recordAllowed(standaloneContact);
+      // Do-not-contact found under the lock (it was added after the hard floor read) still refuses: the tool has not run yet.
+      if (advice && advice.alwaysBlock) return block(`[GATE:${advice.gate}] ${advice.message}`);
+      if (advice && advice.message) contextParts.push(`ThumbGate contact check (${advice.gate}): ${advice.message} (advice only: this send goes ahead, so do not send it again. THUMBGATE_CONTACT_GUARD=block makes this refuse the send.)`);
+    } catch (err) {
+      failOpen(err);
+    }
+  }
+  if (contextParts.length > 0) {
+    return allowWithContext(contextParts.join('\n\n'));
   }
 
   return allow();
@@ -634,7 +890,8 @@ if (isEntryPoint()) {
   try {
     main();
   } catch (err) {
-    // Hook must never deadlock the agent. Fail open.
+    if (financialCheckPending) block('financial-control unavailable; economic action denied');
+    // Keep the advisory fallback only after the financial check.
     failOpen(err);
     allow();
   }
@@ -643,6 +900,8 @@ if (isEntryPoint()) {
 // Exported for unit tests. Not part of the hook stdin/stdout contract.
 module.exports = {
   failOpen,
+  pairedWithGateCheck,
+  settingsOnlyFloor,
   readStdinSync,
   isTrueEnv,
   respond,

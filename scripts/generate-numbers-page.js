@@ -95,7 +95,7 @@ function renderNumbersPage(input) {
     applicationCategory: 'DeveloperApplication',
     operatingSystem: 'Cross-platform, Node.js >=18.18.0',
     softwareVersion: version,
-    url: 'https://thumbgate-production.up.railway.app/numbers',
+    url: 'https://thumbgate.ai/numbers',
     dateModified: nowDate,
     creator: {
       '@type': 'Person',
@@ -114,7 +114,7 @@ function renderNumbersPage(input) {
     name: 'ThumbGate Operational Snapshot',
     description:
       'First-party operational snapshot from the ThumbGate pre-action check runtime: configured checks, recorded block/warn events, estimated token savings from recorded blocks, and Bayes error rate when the sample supports it.',
-    url: 'https://thumbgate-production.up.railway.app/numbers',
+    url: 'https://thumbgate.ai/numbers',
     license: 'https://opensource.org/licenses/MIT',
     creator: softwareLd.creator,
     dateModified: nowDate,
@@ -202,16 +202,17 @@ function renderNumbersPage(input) {
 <meta name="generator" content="ThumbGate">
 <meta name="author" content="Igor Ganapolsky">
 <title>ThumbGate — The Numbers | First-Party Data Snapshot</title>
+<meta name="robots" content="noindex, nofollow">
 <meta name="description" content="ThumbGate's generated first-party operational snapshot: configured pre-action checks, recorded block/warn events, estimated LLM token savings when events exist, and scorer calibration when the sample supports it.">
 <meta property="og:title" content="ThumbGate — The Numbers">
 <meta property="og:description" content="Generated first-party operational snapshot: configured gates, recorded interventions, and explicit zero-evidence caveats.">
 <meta property="og:type" content="website">
-<meta property="og:url" content="https://thumbgate-production.up.railway.app/numbers">
+<meta property="og:url" content="https://thumbgate.ai/numbers">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="canonical" href="https://thumbgate-production.up.railway.app/numbers">
+<link rel="canonical" href="https://thumbgate.ai/numbers">
 <link rel="icon" type="image/png" href="/thumbgate-icon.png">
 <link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<script defer data-domain="thumbgate-production.up.railway.app" src="https://plausible.io/js/script.js"></script>
+<script defer data-domain="thumbgate.ai" src="https://plausible.io/js/script.js"></script>
 
 <script type="application/ld+json">
 ${JSON.stringify(softwareLd, null, 2)}
@@ -308,9 +309,7 @@ ${JSON.stringify(datasetLd, null, 2)}
   <a class="brand" href="/">ThumbGate</a>
   <a href="/learn">Learn</a>
   <a href="/compare">Compare</a>
-  <a href="/numbers">Numbers</a>
   <a href="/dashboard">Dashboard</a>
-  <a href="/pro">Pro</a>
 </nav>
 
 <main class="container">
@@ -389,7 +388,7 @@ ${JSON.stringify(datasetLd, null, 2)}
   </div>
 
   <div class="cta">
-    <a href="https://www.npmjs.com/package/thumbgate">Install ThumbGate — npx thumbgate init</a>
+    <a href="https://thumbgate.ai/install">Install ThumbGate</a>
     <div class="footer-note">Prefer the raw feed? See <a href="https://github.com/IgorGanapolsky/ThumbGate">GitHub</a> or run <code>npm run gate:stats</code> locally.</div>
     <div class="footer-note">Generated at ${escapeHtml(nowIso)} UTC.</div>
   </div>

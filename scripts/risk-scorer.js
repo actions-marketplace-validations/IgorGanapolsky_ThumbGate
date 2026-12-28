@@ -6,6 +6,7 @@ const path = require('path');
 const { resolveFeedbackDir: resolveSharedFeedbackDir } = require('./feedback-paths');
 const { requireLearnedModelsEntitlement } = require('./entitlement');
 const { stratifiedSplit, evaluate, roundReport } = require('./model-eval');
+const { fitRiskGuard, applyRiskGuard } = require('./risk-guard');
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const DEFAULT_FEEDBACK_DIR = resolveSharedFeedbackDir();
@@ -119,8 +120,28 @@ function deriveActionNegativeRate(actionPatterns) {
   return average(rates);
 }
 
+/**
+ * Reward history that was knowable BEFORE this row's own verdict.
+ *
+ * feedback-loop.js writes `rewardSequence` as [...recentEntries, currentEntry], so for a stored
+ * training row the LAST element is the row's own thumb (true for 495 of 495 rows on the real
+ * corpus, checked 2026-12-16). Features derived from it (trend, negative count) therefore
+ * contained the label: the model scored AUC 0.89 by reading the answer, and at inference time,
+ * where buildRiskCandidate supplies history only, that signal does not exist. Stored rows are
+ * detected by `targetReward`, which candidates never carry.
+ */
+function priorRewardSequence(row) {
+  const sequence = toArray(row.features && row.features.rewardSequence);
+  const hasStoredVerdict = row.targetReward !== undefined && row.targetReward !== null;
+  if (hasStoredVerdict && sequence.length > 0 && Number(sequence[sequence.length - 1]) === Number(row.targetReward)) {
+    return sequence.slice(0, -1);
+  }
+  return sequence;
+}
+
 function extractFeatureMap(row, registry) {
-  const rewardSequence = toArray(row.features && row.features.rewardSequence);
+  const rewardSequence = priorRewardSequence(row);
+  const isStoredRow = row.targetReward !== undefined && row.targetReward !== null;
   const timeGaps = toArray(row.features && row.features.timeGaps);
   const currentTags = toArray(row.targetTags || row.tags).map((tag) => String(tag).trim().toLowerCase());
   const currentSkill = String(row.skill || '').trim().toLowerCase();
@@ -135,7 +156,7 @@ function extractFeatureMap(row, registry) {
   const weightedScore = Number(rubric.weightedScore);
 
   const features = {
-    recentTrend: Number(row.features && row.features.recentTrend || 0),
+    recentTrend: rewardSequence.length > 0 ? average(rewardSequence.slice(-5)) : 0,
     sequenceLength: rewardSequence.length,
     recentNegativeCount: countNegatives(rewardSequence),
     recentPositiveCount: countPositives(rewardSequence),
@@ -149,7 +170,9 @@ function extractFeatureMap(row, registry) {
     failingCriteriaCount: failingCriteria.length,
     failingGuardrailsCount: failingGuardrails.length,
     judgeDisagreementCount: judgeDisagreements.length,
-    actionNegativeRate: deriveActionNegativeRate(row.features && row.features.actionPatterns),
+    // actionPatterns of a stored row include the row's own action, and candidates carry {}. Zero for
+    // stored rows keeps train and serve identical until the writer records pre-verdict patterns.
+    actionNegativeRate: isStoredRow ? 0 : deriveActionNegativeRate(row.features && row.features.actionPatterns),
     containsRiskWord: RISK_WORD_RE.test(context) ? 1 : 0,
     containsVerificationWord: VERIFY_WORD_RE.test(context) ? 1 : 0,
     containsSafetyWord: SAFETY_WORD_RE.test(context) ? 1 : 0,
@@ -242,7 +265,28 @@ function trainingAccuracy(model, examples) {
   return correct / examples.length;
 }
 
+// Field report, 8 Dec 2026: "the risk model tags nearly everything high-risk (anti-babysitting 14/14, 89% of examples)".
+// The label is "this event was thumbed down or not accepted", so a tag that is only ever used on a thumbs-down is
+// 100% "high-risk" by construction and says nothing. A bucket is flagged only when it is clearly worse than the base
+// rate: at least MIN_PATTERN_TOTAL events, a rate at least MIN_PATTERN_LIFT above the base rate, and a Wilson lower
+// bound above the base rate. When the base rate is already near 1 the model cannot tell anything apart and flags nothing.
+const MIN_PATTERN_TOTAL = 5;
+const MIN_PATTERN_LIFT = 0.15;
+const UNINFORMATIVE_BASE_RATE = 0.85;
+
+function wilsonLower(k, n) {
+  if (n === 0) return 0;
+  const z = 1.96;
+  const p = k / n;
+  const den = 1 + (z * z) / n;
+  const mid = (p + (z * z) / (2 * n)) / den;
+  const half = (z * Math.sqrt((p * (1 - p)) / n + (z * z) / (4 * n * n))) / den;
+  return Math.max(0, mid - half);
+}
+
 function buildPatternSummary(rows) {
+  const baseRate = rows.length ? rows.reduce((n, row) => n + deriveTargetRisk(row), 0) / rows.length : 0;
+  const uninformative = baseRate >= UNINFORMATIVE_BASE_RATE;
   function summarize(valuesFn) {
     const buckets = new Map();
     rows.forEach((row) => {
@@ -257,18 +301,23 @@ function buildPatternSummary(rows) {
         bucket.highRisk += deriveTargetRisk(row);
       });
     });
+    if (uninformative) return [];
 
     return [...buckets.values()]
-      .filter((bucket) => bucket.total >= 2)
+      .filter((bucket) => bucket.total >= MIN_PATTERN_TOTAL)
       .map((bucket) => ({
         ...bucket,
         riskRate: Math.round((bucket.highRisk / bucket.total) * 1000) / 1000,
+        lift: Math.round((bucket.highRisk / bucket.total - baseRate) * 1000) / 1000,
       }))
-      .sort((left, right) => right.riskRate - left.riskRate || right.total - left.total || left.key.localeCompare(right.key))
+      .filter((bucket) => bucket.lift >= MIN_PATTERN_LIFT && wilsonLower(bucket.highRisk, bucket.total) > baseRate)
+      .sort((left, right) => right.lift - left.lift || right.total - left.total || left.key.localeCompare(right.key))
       .slice(0, 5);
   }
 
   return {
+    baseRate: Math.round(baseRate * 1000) / 1000,
+    calibration: uninformative ? 'uninformative' : 'informative',
     tags: summarize((row) => toArray(row.targetTags || row.tags)),
     domains: summarize((row) => [row.domain || row.richContext && row.richContext.domain || 'general']),
     skills: summarize((row) => row.skill ? [row.skill] : []),
@@ -408,6 +457,32 @@ function holdoutEvaluation(examples, registry, options = {}) {
   };
 }
 
+/** Action type used for group-held-out splits: rows sharing it never straddle train and test. */
+function actionGroupKey(row) {
+  return JSON.stringify([row && row.context, row && row.domain, row && row.skill, row && row.targetTags]);
+}
+
+/** Fit a probe on trainRows (vocabulary from trainRows only) and score testRows. */
+function probeProbabilities(trainRows, testRows, options = {}) {
+  return fitProbe(trainRows, testRows, options).probabilities;
+}
+
+/** Same as probeProbabilities, but also returns the fitted probe so a guard can keep it. */
+function fitProbe(trainRows, testRows, options = {}) {
+  const registry = buildFeatureRegistry(trainRows, options);
+  const examples = trainRows.map((row) => ({
+    row,
+    label: deriveTargetRisk(row) === 1 ? 1 : -1,
+    features: extractFeatureMap(row, registry),
+  }));
+  const probe = fitBoostedModel(examples, registry, { ...options, patterns: undefined });
+  const probabilities = testRows.map((row) => predictRisk(probe, row).probability);
+  return {
+    probabilities,
+    model: { algorithm: probe.algorithm, baseRate: probe.baseRate, featureRegistry: probe.featureRegistry, learners: probe.learners },
+  };
+}
+
 function trainRiskModel(rows, options = {}) {
   requireLearnedModelsEntitlement({
     ...(options.entitlement || {}),
@@ -447,12 +522,19 @@ function trainRiskModel(rows, options = {}) {
     model.metrics.holdout = holdoutEvaluation(examples, registry, options);
     model.metrics.holdoutNovelContext = holdoutEvaluation(examples, registry, {
       ...options,
-      groupKeyFn: (example) => JSON.stringify([
-        example.row && example.row.context,
-        example.row && example.row.domain,
-        example.row && example.row.skill,
-        example.row && example.row.targetTags,
-      ]),
+      groupKeyFn: (example) => actionGroupKey(example.row),
+    });
+  }
+  if (options.skipGuard !== true && options.skipHoldout !== true) {
+    // Calibration + split-conformal abstention, fitted on whole action types held out from the
+    // fit. If the model cannot beat the base rate there, the guard is untrusted and every
+    // advisory is "ask". See scripts/risk-guard.js and docs/ML-EVALUATION.md.
+    model.guard = fitRiskGuard(rows, {
+      scoreRows: (trainRows, testRows) => fitProbe(trainRows, testRows, options),
+      groupKey: actionGroupKey,
+      labelOf: (row) => deriveTargetRisk(row) === 1,
+      alpha: options.alpha,
+      salt: options.splitSalt ? 'risk-guard:' + options.splitSalt : 'risk-guard',
     });
   }
   return model;
@@ -479,11 +561,21 @@ function predictRisk(model, row) {
   const probability = model.learners && model.learners.length > 0
     ? 1 / (1 + Math.exp(-2 * score))
     : Number(model.baseRate || 0);
-  return {
+  const prediction = {
     score: Math.round(score * 1000) / 1000,
     probability: Math.round(probability * 1000) / 1000,
     label: probability >= 0.5 ? 'high-risk' : 'low-risk',
   };
+  // Advisory only: deterministic rules decide blocks. With a guard, the advisory carries a
+  // calibrated probability and says "ask" when the model is unsure or untrusted.
+  // The guard was calibrated on its own probe's scores, so the advisory scores the probe.
+  let advisory = null;
+  if (model && model.guard) {
+    const guardInput = model.guard.probe ? predictRisk(model.guard.probe, row).probability : prediction.probability;
+    advisory = applyRiskGuard(model.guard, guardInput);
+  }
+  if (advisory) prediction.advisory = advisory;
+  return prediction;
 }
 
 function buildRiskCandidate(params = {}, historyRows = []) {
@@ -554,11 +646,22 @@ function getRiskSummary(feedbackDir) {
   if (rows.length === 0) return null;
 
   const model = loadRiskModel(resolvedDir) || trainRiskModel(rows);
+  // A model saved before calibration existed carries uncalibrated patterns. Recompute them from the rows already loaded
+  // instead of reporting them as if they had passed the new thresholds (review of #5929).
+  if (!model.patterns || !model.patterns.calibration) {
+    const rebuilt = buildPatternSummary(rows);
+    model.patterns = rebuilt;
+    model.baseRate = rebuilt.baseRate != null ? rebuilt.baseRate : model.baseRate;
+  }
   return {
     exampleCount: model.exampleCount,
     baseRate: Math.round((model.baseRate || 0) * 1000) / 1000,
     mode: model.metrics.mode,
     trainingAccuracy: Math.round((model.metrics.trainingAccuracy || 0) * 1000) / 1000,
+    calibration: model.patterns.calibration || 'informative',
+    calibrationNote: model.patterns.calibration === 'uninformative'
+      ? `${Math.round((model.baseRate || 0) * 100)}% of examples are labelled high-risk (the label is "thumbed down or not accepted"), so no tag, domain or skill is flagged.`
+      : 'Tags, domains and skills are flagged only when clearly worse than the base rate.',
     highRiskTags: model.patterns.tags,
     highRiskDomains: model.patterns.domains,
     highRiskSkills: model.patterns.skills,
@@ -570,6 +673,7 @@ module.exports = {
   DEFAULT_SEQUENCE_PATH,
   buildFeatureRegistry,
   buildRiskCandidate,
+  buildPatternSummary,
   deriveTargetRisk,
   extractFeatureMap,
   loadRiskModel,
@@ -581,6 +685,9 @@ module.exports = {
   trainAndPersistRiskModel,
   trainRiskModel,
   getRiskSummary,
+  actionGroupKey,
+  probeProbabilities,
+  fitProbe,
   // Exported for the evaluation harness (scripts/eval-risk-model.js) and its tests: measuring
   // this model requires fitting it on a fold, which requires reaching the fit step directly.
   fitBoostedModel,

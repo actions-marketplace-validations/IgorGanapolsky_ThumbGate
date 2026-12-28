@@ -281,7 +281,7 @@ Framework: GSD
 - Page type: guide
 - Opportunity score: 83
 - CTA: Go Pro — $19/mo
-- Summary: Pre-action gates stop the risky move before the agent executes it. ThumbGate uses thumbs-up/down feedback to decide what should be reinforced, warned, or blocked.
+- Summary: Pre-action gates stop the risky move before the agent executes it. ThumbGate saves thumbs-up/down feedback as lessons and turns repeated thumbs-downs into checks that warn or block.
 ### 23. AI Agent Harness Optimization | Progressive Disclosure + Pre-Action Checks
 
 - Path: /guides/agent-harness-optimization
@@ -326,7 +326,7 @@ Framework: GSD
 - Page type: guide
 - Opportunity score: 83
 - CTA: Start the governance sprint
-- Summary: ThumbGate turns one repeated AI-agent failure into approval boundaries, pre-action checks, rollback safety, and rollout proof in a focused 48-hour Workflow Hardening Sprint.
+- Summary: ThumbGate turns one repeated AI-agent failure into approval boundaries, pre-action checks, rollback safety, and rollout proof in a focused 48-hour Setup Sprint.
 ### 28. How to Stop AI Coding Agents From Repeating Mistakes | ThumbGate
 
 - Path: /guides/stop-repeated-ai-agent-mistakes

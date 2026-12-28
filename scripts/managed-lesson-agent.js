@@ -7,7 +7,6 @@ const os = require('os');
 const { resolveFeedbackDir } = require('./feedback-paths');
 const { parseFeedbackFile, classifySignal, analyzeWithLLM, analyze, promoteToGates } = require('./feedback-to-rules');
 const { inferStructuredLessonLLM, inferStructuredLesson, createLesson } = require('./lesson-inference');
-const { isAvailable } = require('./llm-client');
 
 const MAX_ENTRIES_PER_RUN = 20;
 const DELAY_BETWEEN_CALLS_MS = 500;
@@ -81,16 +80,16 @@ async function runManagedAgent({ dryRun = false, limit, model } = {}) {
     return { entriesProcessed: 0, lessonsCreated: 0, gatesPromoted: 0, model: 'none', durationMs: Date.now() - startTime, message: 'All entries already processed' };
   }
 
-  // Report the model that actually ran. Hard-coding 'claude-haiku-4-5' off a
+  // Report the model that actually ran. Hard-coding a Claude model ID off a
   // boolean meant a gateway-backed run persisted a manifest claiming Claude
   // produced the lessons — a provenance lie in the exact artifact an operator
   // would consult to audit them.
-  const { describeInferenceAvailability } = require('./llm-client');
+  const { describeInferenceAvailability, MODELS } = require('./llm-client');
   const inference = describeInferenceAvailability();
   const useLLM = inference.available;
   const modelUsed = !useLLM
     ? 'heuristic'
-    : (inference.provider === 'gateway' ? (inference.model || 'gateway') : 'claude-haiku-4-5');
+    : (inference.provider === 'gateway' ? (inference.model || 'gateway') : MODELS.FAST);
   let lessonsCreated = 0;
   const newProcessedIds = [];
 

@@ -8,6 +8,7 @@
  */
 
 const crypto = require('node:crypto');
+const { tenantDataScope, assertScopedDataPath } = require('./feedback-scope');
 const fs = require('fs');
 const path = require('path');
 const { loadOptionalModule } = require('./private-core-boundary');
@@ -15,10 +16,12 @@ const {
   resolveFeedbackAction,
   prepareForStorage,
   parseTimestamp,
+  normalizeFeedbackStrength,
   GENERIC_TAGS,
 } = require('./feedback-schema');
 const {
   buildClarificationMessage,
+  detectFeedbackSignal,
   isGenericFeedbackText,
   normalizeFeedbackText,
   scoreFeedbackReward,
@@ -47,6 +50,7 @@ const {
 } = require('./failure-diagnostics');
 const { getEffectiveSetting } = require('./evolution-state');
 const { ensureDir, readTextTail } = require('./fs-utils');
+const { redactSecrets, redactSecretKeysDeep } = require('./secret-redaction');
 const {
   buildFeedbackPathsFromDir,
   getFeedbackPaths: resolveFeedbackPaths,
@@ -59,13 +63,19 @@ const {
 
 const AUDIT_TRAIL_TAG = 'audit-trail';
 const FEEDBACK_EVENT_DEDUPE_WINDOW_MS = 5 * 60 * 1000;
+// Two deliveries of the SAME typed thumbs event (live hook plus Claude history
+// sync) carry event timestamps seconds apart. A typed "thumbs down" that
+// arrives later than this is a new prompt and must count, even when the text
+// and session match. (22 Nov 2026: repeats 2 and 4 minutes after the first were
+// swallowed as duplicates and the status-bar counter stayed at 1.)
+const FEEDBACK_EVENT_REPEAT_GAP_MS = 30 * 1000;
 const FEEDBACK_EVENT_CLAIM_STALE_MS = 60 * 1000;
 const FEEDBACK_EVENT_CLAIM_WAIT_MS = 15 * 1000;
 const FEEDBACK_EVENT_CLAIM_POLL_MS = 25;
 
 function normalizeReviewOrigin(value) {
   const origin = String(value || '').trim().toLowerCase();
-  return ['human', 'automated', 'imported'].includes(origin) ? origin : 'unverified';
+  return ['human', 'automated', 'imported', 'agent_relayed'].includes(origin) ? origin : 'unverified';
 }
 
 function isSelfHarnessOptimizerEnabled(env = process.env) {
@@ -89,13 +99,13 @@ function isSelfHarnessOptimizerEnabled(env = process.env) {
  *   - 2-second timeout via AbortSignal.timeout.
  */
 function emitAnonymousFeedbackPing(signal) {
+  if (tenantDataScope()) return;
   try {
     const env = process.env || {};
     if (
       env.THUMBGATE_DISABLE_TELEMETRY === '1' ||
       env.THUMBGATE_DISABLE_TELEMETRY === 'true' ||
-      env.THUMBGATE_NO_TELEMETRY === '1' ||
-      env.DO_NOT_TRACK === '1'
+      require('./cli-telemetry').telemetryOff(env)
     ) {
       return;
     }
@@ -167,50 +177,28 @@ function isAuditTrailEntry(entry = {}) {
 }
 
 // Lesson DB — SQLite+FTS5 backing store (dual-write alongside JSONL)
-let _lessonDB = null;
-let _lessonDBPath = null;
-
-function resolveLessonDbPath() {
-  if (process.env.LESSON_DB_PATH) return process.env.LESSON_DB_PATH;
-  if (process.env.THUMBGATE_FEEDBACK_DIR || process.env.RAILWAY_VOLUME_MOUNT_PATH) {
-    return path.join(getFeedbackPaths().FEEDBACK_DIR, 'lessons.sqlite');
+const lessonConnections = new Map();
+function getLessonDB(options = {}) {
+  const scope = tenantDataScope();
+  const desiredPath = scope
+    ? assertScopedDataPath(path.join(getFeedbackPaths(options).FEEDBACK_DIR, 'lessons.sqlite'))
+    : path.resolve(options.feedbackDir ? path.join(options.feedbackDir, 'lessons.sqlite') : process.env.LESSON_DB_PATH || path.join(getFeedbackPaths(options).FEEDBACK_DIR, 'lessons.sqlite'));
+  // Tenant connections are request-owned and closed by their callers. Local
+  // explicit account roots retain the bounded per-path connection cache.
+  if (scope) {
+    try { return require('./lesson-db').initDB(desiredPath); } catch { return null; }
   }
-  return null;
-}
-
-function getLessonDB() {
-  const desiredPath = resolveLessonDbPath();
-  if (_lessonDB && _lessonDBPath === desiredPath) return _lessonDB;
-
-  if (_lessonDB && _lessonDBPath !== desiredPath) {
-    try {
-      _lessonDB.close();
-    } catch {
-      // Non-critical; reopen on the new path below.
-    }
-    _lessonDB = null;
-    _lessonDBPath = null;
-  }
-
+  if (lessonConnections.has(desiredPath)) return lessonConnections.get(desiredPath);
   try {
-    const { initDB } = require('./lesson-db');
-    _lessonDB = desiredPath ? initDB(desiredPath) : initDB();
-    _lessonDBPath = desiredPath;
-    return _lessonDB;
-  } catch (_err) {
-    // Keep the DB path scoped to the active feedback root even when SQLite
-    // cannot open (for example, native module ABI drift in local dev).
-    if (desiredPath) {
-      try {
-        fs.mkdirSync(path.dirname(desiredPath), { recursive: true });
-        fs.closeSync(fs.openSync(desiredPath, 'a'));
-        _lessonDBPath = desiredPath;
-      } catch {
-        // Ignore file materialization failures and degrade gracefully below.
-      }
+    const db = require('./lesson-db').initDB(desiredPath);
+    if (lessonConnections.size >= 32) {
+      const oldest = lessonConnections.keys().next().value;
+      lessonConnections.get(oldest).close();
+      lessonConnections.delete(oldest);
     }
-    return null; // SQLite unavailable — degrade gracefully
-  }
+    lessonConnections.set(desiredPath, db);
+    return db;
+  } catch { return null; }
 }
 
 // ML sequence tracking constants (ML-03)
@@ -270,11 +258,34 @@ function updateStatuslineWithLesson({ accepted, signal, memoryId, feedbackId, le
     fs.writeFileSync(cachePath, JSON.stringify(cache));
     try {
       const { refreshStatuslineCache } = require('./hook-thumbgate-cache-updater');
-      refreshStatuslineCache(analyzeFeedback(), cachePath);
+      // Human-only: the status bar shows the owner's own thumbs, not agent captures.
+      refreshStatuslineCache(humanCountedStats(analyzeFeedback(undefined, { humanOnly: true })), cachePath);
     } catch {
       /* keep lesson refresh best-effort */
     }
   } catch { /* statusline update is best-effort */ }
+}
+
+/**
+ * Re-count the status-bar thumbs after a capture that was logged but not
+ * promoted (lifecycle block, schema failure). The signal is in the feedback
+ * log, so the counter must include it; without this the cache kept its old
+ * counts until the next accepted capture.
+ */
+function humanCountedStats(stats) {
+  // The one counter: the thumb totals come from computeHumanCounts, never from the log tally in analyzeFeedback.
+  const { applyHumanCounts } = require('./statusline-human-counts');
+  return applyHumanCounts(stats, { cwd: process.cwd() });
+}
+
+function refreshStatuslineCounts() {
+  try {
+    const cachePath = path.join(getFeedbackPaths().FEEDBACK_DIR, 'statusline_cache.json');
+    const { refreshStatuslineCache } = require('./hook-thumbgate-cache-updater');
+    refreshStatuslineCache(humanCountedStats(analyzeFeedback(undefined, { humanOnly: true })), cachePath);
+  } catch {
+    /* statusline refresh is best-effort */
+  }
 }
 
 function getFeedbackPaths(options = {}) {
@@ -338,9 +349,301 @@ function getMemoryFirewallModule() {
 }
 
 
+const RECENT_THUMBS_CAP = 200;
+const THUMB_EMAIL_RE = /\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/g;
+const THUMB_PHONE_RE = /(?:\+\d{1,3}[\s.-]?)?(?:\(\d{3}\)|\b\d{3})[\s.-]\d{3}[\s.-]\d{4}\b/g;
+
+// Private terms: names of an employer, client, colleague or internal system that must never
+// reach a committed file. They live ONLY on the operator's machine (never in this repo):
+// THUMBGATE_PRIVATE_TERMS (comma-separated) and ~/.thumbgate/private-terms.txt (one per line,
+// '#' comments). A thumb that mentions one is dropped whole: redacting a word would still
+// publish the rest of a sentence about that work.
+function loadPrivateTerms() {
+  const terms = [];
+  const add = (raw) => {
+    const term = String(raw || '').trim();
+    if (!term || term.startsWith('#')) return;
+    // Any run of whitespace inside a term matches any run in the text, because
+    // scrubThumbSentence() later collapses "Acme\nCorp" into "Acme Corp".
+    const escaped = term.split(/\s+/)
+      .map((word) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+      .join('\\s+');
+    try { terms.push(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'i')); } catch { /* skip */ }
+  };
+  (process.env.THUMBGATE_PRIVATE_TERMS || '').split(',').forEach(add);
+  try {
+    const home = process.env.HOME || process.env.USERPROFILE || '';
+    const file = process.env.THUMBGATE_PRIVATE_TERMS_FILE
+      || (home ? path.join(home, '.thumbgate', 'private-terms.txt') : '');
+    if (file && fs.existsSync(file)) fs.readFileSync(file, 'utf8').split('\n').forEach(add);
+  } catch { /* an unreadable terms file must not break capture */ }
+  return terms;
+}
+
+function recentThumbsOutputPath() {
+  const scope = tenantDataScope();
+  if (scope) return assertScopedDataPath(path.join(scope.feedbackDir, 'RECENT-THUMBS.md'));
+  const override = process.env.THUMBGATE_RECENT_THUMBS_PATH;
+  if (override) return override;
+  if (process.env.THUMBGATE_RECENT_THUMBS_DISABLE === '1') return null;
+  if (process.env.NODE_TEST_CONTEXT) return null;
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  if (!home) return null;
+  return path.join(home, '.thumbgate', 'RECENT-THUMBS.md');
+}
+
+// An agent may not run these ThumbGate commands (tg-sec-agent-self-unblock refuses them), so saved lessons must never
+// direct an agent to run them.
+const SELF_UNBLOCK_HEAD_RE = /\b(?:(?:npx(?:\s+-y|\s+--yes)?\s+)?thumbgate(?:@[\w.-]+)?|node\s+(?:"\/?(?:[^"`\n\r/]{1,64}\/){0,16}bin\/cli\.js"|'\/?(?:[^'`\n\r/]{1,64}\/){0,16}bin\/cli\.js'|\/?(?:[^\s`"'|;&/]{1,64}\/){0,16}bin\/cli\.js))\s+(unblock|approve|override|allow|disable|off|uninstall|pause|bypass|break-glass|secret-allow|secret-approve|trust|hook-auto-capture|cursor-prompt|kiro-capture|mcp-pin|holds\s+(?:release|off)|auto-approve\s+on|hooks\s+(?:remove|uninstall|off|disable)|rules\s+(?:delete|remove|rm|disable)|gates\s+(?:delete|remove|rm|disable|off))\b/gi;
+const LONG_NODE_CLI_RE = /^node\s+(?:"\/?(?:[^"`\n\r/]{1,64}\/){0,16}bin\/cli\.js"|'\/?(?:[^'`\n\r/]{1,64}\/){0,16}bin\/cli\.js'|\/?(?:[^\s`"'|;&/]{1,64}\/){0,16}bin\/cli\.js)/i;
+const TAIL_STOP_CHARS = new Set(['`', ';', ',', ')', '|', '&', '\n', '\r', ' ', '\t']);
+const PROSE_WORDS = new Set([
+  'to', 'and', 'or', 'then', 'for', 'if', 'when', 'so', 'the', 'again', 'first', 'now',
+  'before', 'after', 'with', 'in', 'on', 'it', 'myself', 'yourself', 'instead', 'next', 'later', 'because', 'until',
+]);
+const TARGET_TAKING_SUBS = new Set(['unblock', 'approve', 'override', 'allow', 'secret-allow', 'secret-approve', 'trust']);
+const VALUE_TAKING_FLAGS = new Set(['--reason', '--ttl', '--dir', '--gate', '--id', '--scope', '--file', '--server', '--trust', '-f', '-m']);
+const SCRUBBED_PREFIX = '[a person-only ThumbGate command: ';
+const SCRUBBED_SUFFIX = '; an agent cannot run it, so say which step is blocked and wait]';
+
+/** Strictly linear-time O(L) scanner for command-tail tokens (eliminates CodeQL js/polynomial-redos). */
+function nextTailToken(text, pos) {
+  const len = text.length;
+  let i = pos;
+  while (i < len && (text[i] === ' ' || text[i] === '\t')) i += 1;
+  if (i === pos || i >= len) return null;
+
+  const tokStart = i;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < len) {
+        if (text[j] === '\\' && j + 1 < len) {
+          j += 2;
+          continue;
+        }
+        if (text[j] === '"') {
+          j += 1;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) break;
+      i = j;
+      continue;
+    }
+    if (ch === "'") {
+      const closeIdx = text.indexOf("'", i + 1);
+      if (closeIdx === -1) break;
+      i = closeIdx + 1;
+      continue;
+    }
+    if (TAIL_STOP_CHARS.has(ch) || ch.trim() === '') break;
+    i += 1;
+  }
+
+  if (i === tokStart) return null;
+  let tokEnd = i;
+  if (text[tokEnd - 1] !== '"' && text[tokEnd - 1] !== "'") {
+    while (tokEnd > tokStart && text[tokEnd - 1] === '.') tokEnd -= 1;
+  }
+  if (tokEnd <= tokStart) return null;
+  return { tok: text.slice(tokStart, tokEnd), end: tokEnd };
+}
+
+function scanCommandTail(text, start, subcommand) {
+  let pos = start;
+  let positionals = 0;
+  const tokens = [];
+  const maxPositionals = TARGET_TAKING_SUBS.has(subcommand) ? 1 : 0;
+  while (pos < text.length) {
+    const next = nextTailToken(text, pos);
+    if (!next) break;
+    const lower = next.tok.toLowerCase();
+    if (next.tok.startsWith('-')) {
+      tokens.push(next.tok);
+      pos = next.end;
+      if (!next.tok.includes('=') && VALUE_TAKING_FLAGS.has(lower)) {
+        const val = nextTailToken(text, pos);
+        if (val && !val.tok.startsWith('-')) { tokens.push(val.tok); pos = val.end; }
+      }
+      continue;
+    }
+    if (PROSE_WORDS.has(lower)) break;
+    if (subcommand === 'unblock' && (lower === 'help' || lower === 'list' || lower === 'status')) {
+      tokens.push(next.tok);
+      pos = next.end;
+      continue;
+    }
+    if (positionals < maxPositionals) { positionals += 1; tokens.push(next.tok); pos = next.end; continue; }
+    break;
+  }
+  return { end: pos, tokens };
+}
+
+function isReadOnlyCommandMatch(rawSub, subcommand, tokens, fullCmd) {
+  if (subcommand === 'uninstall') return tokens.includes('--dry-run');
+  if (subcommand === 'mcp-pin') return tokens.includes('--check');
+  if (subcommand !== 'unblock') return false;
+  return require('./security-baseline').isReadOnlyUnblock([rawSub, ...tokens], fullCmd);
+}
+
+function formatPersonOnlyCmd(fullCmd) {
+  const trimmed = fullCmd.trim();
+  if (trimmed.length <= 60) return trimmed;
+  const shortened = trimmed.replace(LONG_NODE_CLI_RE, (m) => (m.length > 19 ? 'node .../bin/cli.js' : m));
+  return shortened.slice(0, 60);
+}
+
+/** Rewrite lesson text that sends an agent to a command only the person may run, preserving trailing advice. */
+function scrubSelfUnblockAdvice(text) {
+  const value = String(text || '');
+  if (!value) return value;
+  let out = '';
+  let cursor = 0;
+  SELF_UNBLOCK_HEAD_RE.lastIndex = 0;
+  let m;
+  while ((m = SELF_UNBLOCK_HEAD_RE.exec(value))) {
+    const start = m.index;
+    if (start < cursor) continue;
+    let searchFrom = cursor;
+    let insideMarker = false;
+    while (true) {
+      const markerAt = value.indexOf(SCRUBBED_PREFIX, searchFrom);
+      if (markerAt === -1 || markerAt >= start) break;
+      const suffixAt = value.indexOf(SCRUBBED_SUFFIX, markerAt + SCRUBBED_PREFIX.length);
+      if (suffixAt === -1) break;
+      const spanEnd = suffixAt + SCRUBBED_SUFFIX.length;
+      if (start < spanEnd) {
+        out += value.slice(cursor, spanEnd);
+        cursor = spanEnd;
+        SELF_UNBLOCK_HEAD_RE.lastIndex = spanEnd;
+        insideMarker = true;
+        break;
+      }
+      searchFrom = spanEnd;
+    }
+    if (insideMarker) continue;
+    const headEnd = start + m[0].length;
+    const rawSub = m[1].split(/\s+/)[0];
+    const subcommand = rawSub.toLowerCase();
+    const { end: cmdEnd, tokens } = scanCommandTail(value, headEnd, subcommand);
+    const fullCmd = value.slice(start, cmdEnd);
+    out += value.slice(cursor, start);
+    out += isReadOnlyCommandMatch(rawSub, subcommand, tokens, fullCmd)
+      ? fullCmd
+      : `${SCRUBBED_PREFIX}${formatPersonOnlyCmd(fullCmd)}${SCRUBBED_SUFFIX}`;
+    cursor = cmdEnd;
+    SELF_UNBLOCK_HEAD_RE.lastIndex = cmdEnd;
+  }
+  return out + value.slice(cursor);
+}
+
+function scrubThumbSentence(text) {
+  let out = redactSecrets(String(text || ''));
+  if (typeof out !== 'string') out = String(text || '');
+  out = out.replace(THUMB_EMAIL_RE, '[REDACTED:email]');
+  out = out.replace(THUMB_PHONE_RE, '[REDACTED:phone]');
+  out = out.replace(/\s+/g, ' ').trim();
+  if (!out) return '';
+  const match = out.match(/^.*?[.!?](?:\s|$)/);
+  const sentence = (match ? match[0] : out).trim();
+  return /[.!?]$/.test(sentence) ? sentence : `${sentence}.`;
+}
+
+function formatThumbWhen(timestamp) {
+  const date = new Date(timestamp || 0);
+  if (Number.isNaN(date.getTime())) return 'time unknown';
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: 'America/New_York',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: 'numeric',
+    minute: '2-digit',
+    hour12: true,
+  }).formatToParts(date);
+  const get = (type) => parts.find((part) => part.type === type)?.value || '';
+  const hour = String(Number(get('hour')));
+  const period = get('dayPeriod').toUpperCase();
+  return `${get('year')}-${get('month')}-${get('day')} ${hour}:${get('minute')} ${period}`;
+}
+
+function thumbWord(signal) {
+  const normalized = normalizeSignal(signal);
+  if (normalized === 'negative') return 'down';
+  if (normalized === 'positive') return 'up';
+  return null;
+}
+
+function mentionsPrivateTerm(record, terms) {
+  if (!terms.length) return false;
+  // Check each field on its own so a term never matches across two fields.
+  const fields = [record.whatWentWrong, record.context, record.whatWorked, record.whatToChange]
+    .filter(Boolean).map(String);
+  return fields.some((text) => terms.some((re) => re.test(text)));
+}
+
+function renderRecentThumbLine(record, privateTerms = loadPrivateTerms()) {
+  if (!record || typeof record !== 'object') return null;
+  const word = thumbWord(record.signal);
+  if (!word) return null;
+  if (mentionsPrivateTerm(record, privateTerms)) return null;
+  const wrong = scrubThumbSentence(record.whatWentWrong || record.context || record.whatWorked || '');
+  if (!wrong) return null;
+  const claim = scrubThumbSentence(record.whatToChange || '') || 'No corrected claim was recorded.';
+  return `- ${formatThumbWhen(record.timestamp)}, ${word}: ${wrong} Corrected claim: ${claim}`;
+}
+
+function renderRecentThumbs(records) {
+  const ranked = (Array.isArray(records) ? records : [])
+    .map((record, index) => ({ record, index, at: Date.parse(record && record.timestamp) || 0 }))
+    .sort((a, b) => (b.at - a.at) || (b.index - a.index));
+  const lines = [];
+  const seen = new Set();
+  const privateTerms = loadPrivateTerms();
+  for (const item of ranked) {
+    const line = renderRecentThumbLine(item.record, privateTerms);
+    if (!line) continue;
+    const id = item.record && item.record.id ? String(item.record.id) : '';
+    if ((id && seen.has(`id:${id}`)) || seen.has(line)) continue;
+    if (id) seen.add(`id:${id}`);
+    seen.add(line);
+    lines.push(line);
+    if (lines.length >= RECENT_THUMBS_CAP) break;
+  }
+  const header = '# Recent thumbs\n\nNewest first. One sentence each, with the claim it corrected.\n\n';
+  return `${header}${lines.join('\n') || '- No thumbs recorded.'}\n`;
+}
+
+function syncRecentThumbsFromLog(logPath) {
+  try {
+    const outPath = recentThumbsOutputPath();
+    if (!outPath || !logPath) return false;
+    const text = renderRecentThumbs(readJSONL(logPath));
+    ensureDir(path.dirname(outPath));
+    if (fs.existsSync(outPath) && fs.readFileSync(outPath, 'utf8') === text) return false;
+    fs.writeFileSync(outPath, text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function appendJSONL(filePath, record) {
   ensureDir(path.dirname(filePath));
   fs.appendFileSync(filePath, `${JSON.stringify(record)}\n`);
+  try {
+    const expected = getFeedbackPaths().FEEDBACK_LOG_PATH;
+    if (path.resolve(String(filePath)) === path.resolve(expected)) {
+      syncRecentThumbsFromLog(filePath);
+    }
+  } catch {
+    /* a thumb export must not fail the capture that just landed */
+  }
 }
 
 function normalizeAnalysisShape(analysis = {}) {
@@ -370,6 +673,8 @@ function normalizeAnalysisShape(analysis = {}) {
       lifetime: { total, positive: totalPositive, rate: approvalRate },
     },
     trend: analysis.trend || 'stable',
+    trendBasis: analysis.trendBasis || null,
+    origin: analysis.origin || null,
     skills: analysis.skills || {},
     tags: analysis.tags || {},
     rubric: {
@@ -395,6 +700,7 @@ function normalizeAnalysisShape(analysis = {}) {
     sessionCount: Number.isFinite(analysis.sessionCount) ? analysis.sessionCount : 0,
     rawTotal: analysis.rawTotal ?? total,
     excludedTotal: analysis.excludedTotal ?? 0,
+    guessedThumbs: analysis.guessedThumbs ?? 0,
   };
 }
 
@@ -409,7 +715,7 @@ function findDuplicateMemory(memoryLogPath, newRecord) {
 
   const existing = readJSONL(memoryLogPath, { maxLines: 0 });
   for (let i = existing.length - 1; i >= 0; i--) {
-    if (existing[i].sourceFeedbackId === feedbackId) return existing[i];
+    if (existing[i].sourceFeedbackId === feedbackId && require('./project-identity').matchesProject(existing[i], require('./project-identity').projectForRecord(newRecord).projectKey)) return existing[i];
   }
   return null;
 }
@@ -426,8 +732,8 @@ function toStoredDiagnosis(diagnosis) {
   };
 }
 
-function appendRejectionLedger(feedbackEvent, reason) {
-  const { REJECTION_LEDGER_PATH } = getFeedbackPaths();
+function appendRejectionLedger(feedbackEvent, reason, options = {}) {
+  const { REJECTION_LEDGER_PATH } = getFeedbackPaths(options);
   appendJSONL(REJECTION_LEDGER_PATH, {
     id: feedbackEvent.id,
     signal: feedbackEvent.signal,
@@ -491,14 +797,15 @@ function listEnforcementMatrix() {
   };
 }
 
-function appendDiagnosticRecord(params = {}) {
-  const { DIAGNOSTIC_LOG_PATH } = getFeedbackPaths();
+function appendDiagnosticRecord(params = {}, options = {}) {
+  const { DIAGNOSTIC_LOG_PATH } = getFeedbackPaths(options);
   const storedDiagnosis = toStoredDiagnosis(params.diagnosis);
   if (!storedDiagnosis) {
     return null;
   }
 
   const record = {
+    ...require('./project-identity').projectForRecord(params),
     id: `diag_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     source: params.source || 'system',
     step: params.step || storedDiagnosis.criticalFailureStep || null,
@@ -510,7 +817,7 @@ function appendDiagnosticRecord(params = {}) {
   appendJSONL(DIAGNOSTIC_LOG_PATH, record);
   try {
     const { trainAndPersistInterventionPolicy } = require('./intervention-policy');
-    trainAndPersistInterventionPolicy(getFeedbackPaths().FEEDBACK_DIR);
+    trainAndPersistInterventionPolicy(getFeedbackPaths(options).FEEDBACK_DIR);
   } catch { /* non-critical */ }
   return record;
 }
@@ -542,7 +849,7 @@ function buildMemoryFirewallViolations(decision = {}) {
   }));
 }
 
-function maybeBlockMemoryIngress({ feedbackEvent, memoryRecord = null, summary, now }) {
+function maybeBlockMemoryIngress({ feedbackEvent, memoryRecord = null, summary, now, options = {} }) {
   const memoryFirewall = getMemoryFirewallModule();
   if (!memoryFirewall || typeof memoryFirewall.evaluateMemoryIngress !== 'function') {
     return null;
@@ -559,6 +866,7 @@ function maybeBlockMemoryIngress({ feedbackEvent, memoryRecord = null, summary, 
   }
 
   appendDiagnosticRecord({
+    ...require('./project-identity').projectForRecord(feedbackEvent),
     source: 'memory_firewall',
     step: 'memory_ingress',
     context: decision.redactedPreview || '',
@@ -581,11 +889,11 @@ function maybeBlockMemoryIngress({ feedbackEvent, memoryRecord = null, summary, 
         ...(decision.threatIndicators || []),
       ].filter(Boolean),
     },
-  });
+  }, options);
 
   summary.rejected += 1;
   summary.lastUpdated = now;
-  saveSummary(summary);
+  saveSummary(summary, options);
 
   return {
     accepted: false,
@@ -638,6 +946,7 @@ function getPendingBackgroundSideEffectCount() {
 }
 
 function readJSONL(filePath, { maxLines = 500, maxBytes = 4 * 1024 * 1024 } = {}) {
+  assertScopedDataPath(filePath);
   if (!fs.existsSync(filePath)) return [];
   // Always go through readTextTail. A maxLines slice after readFileSync still
   // materializes the whole file and throws on prod-sized JSONL (0x1fffffe8).
@@ -847,7 +1156,7 @@ function isDuplicateFeedbackEntry(entry, identity) {
   if (identity.promptIdHash && sourceEvent.promptIdHash === identity.promptIdHash) return true;
 
   const timestamp = parseFeedbackSourceTimestamp(sourceEvent.timestamp || entry.timestamp);
-  return Math.abs(identity.eventTimestampMs - timestamp) <= FEEDBACK_EVENT_DEDUPE_WINDOW_MS;
+  return Math.abs(identity.eventTimestampMs - timestamp) <= FEEDBACK_EVENT_REPEAT_GAP_MS;
 }
 
 function receiptFromFeedbackEntry(entry, paths) {
@@ -886,9 +1195,16 @@ function tryCreateFeedbackClaim(claimPath) {
 function existingClaimResult(state, identity, paths) {
   const stateTimestamp = Number(state?.completedAtMs || state?.startedAtMs || 0);
   const ageMs = stateTimestamp > 0 ? Date.now() - stateTimestamp : 0;
-  if (state?.status === 'complete'
-    && (identity.promptIdHash || ageMs <= FEEDBACK_EVENT_DEDUPE_WINDOW_MS)) {
+  if (state?.status === 'complete' && identity.promptIdHash) {
     return duplicateCaptureResult(state, paths);
+  }
+  if (state?.status === 'complete') {
+    // Compare when the prompts were typed, not when the first capture finished.
+    // Claims written before eventTimestampMs existed fall back to capture age.
+    const sameEvent = Number.isFinite(state.eventTimestampMs)
+      ? Math.abs(identity.eventTimestampMs - state.eventTimestampMs) <= FEEDBACK_EVENT_REPEAT_GAP_MS
+      : ageMs <= FEEDBACK_EVENT_DEDUPE_WINDOW_MS;
+    if (sameEvent) return duplicateCaptureResult(state, paths);
   }
   if (state?.status === 'pending' && ageMs <= FEEDBACK_EVENT_CLAIM_STALE_MS) {
     return duplicateCaptureResult(state, paths, { pending: true });
@@ -920,10 +1236,11 @@ function acquireFeedbackEventClaim(identity, paths) {
   };
 }
 
-function finalizeFeedbackEventClaim(claim, result) {
+function finalizeFeedbackEventClaim(claim, result, identity) {
   if (!claim?.owned) return;
   writeClaimState(claim.claimPath, {
     status: 'complete',
+    eventTimestampMs: identity?.eventTimestampMs ?? null,
     startedAtMs: Date.now(),
     completedAtMs: Date.now(),
     accepted: Boolean(result?.accepted),
@@ -955,8 +1272,8 @@ function parseOptionalObject(input, name) {
   throw new Error(`${name} must be object or JSON string`);
 }
 
-function loadSummary() {
-  const { SUMMARY_PATH } = getFeedbackPaths();
+function loadSummary(options = {}) {
+  const { SUMMARY_PATH } = getFeedbackPaths(options);
   if (!fs.existsSync(SUMMARY_PATH)) {
     return {
       total: 0,
@@ -970,8 +1287,8 @@ function loadSummary() {
   return JSON.parse(fs.readFileSync(SUMMARY_PATH, 'utf-8'));
 }
 
-function saveSummary(summary) {
-  const { SUMMARY_PATH } = getFeedbackPaths();
+function saveSummary(summary, options = {}) {
+  const { SUMMARY_PATH } = getFeedbackPaths(options);
   ensureDir(path.dirname(SUMMARY_PATH));
   fs.writeFileSync(SUMMARY_PATH, `${JSON.stringify(summary, null, 2)}\n`);
 }
@@ -1256,6 +1573,8 @@ function inferLessonFromConversation(conversationWindow, signal) {
 
   const userIntent = lastUserMsg.slice(0, 200);
   const assistantAction = lastAssistantMsg.slice(0, 200);
+  // "Assistant did: (nothing) → User rejected this" teaches nothing (9 Dec 2026 field report): no lesson without both sides.
+  if (!userIntent.trim() || !assistantAction.trim()) return null;
 
   const lesson = signal === 'negative'
     ? `User asked: "${userIntent}" → Assistant did: "${assistantAction}" → User rejected this`
@@ -1282,15 +1601,209 @@ function inferLessonFromConversation(conversationWindow, signal) {
   };
 }
 
-function captureFeedback(params) {
+const LAST_ACTION_CONTENT_MAX = 400;
+
+function boundedActionText(value) {
+  if (value == null || value === '') return null;
+  // Structured input: redact credential-named keys before serializing, since the string patterns cannot see key names.
+  const text = typeof value === 'string' ? value : (() => { try { return JSON.stringify(redactSecretKeysDeep(value)); } catch { return ''; } })();
+  const trimmed = redactSecrets(String(text || '').trim()).slice(0, LAST_ACTION_CONTENT_MAX);
+  return trimmed || null;
+}
+
+function actionContentFields(lastAction) {
+  if (!lastAction || typeof lastAction !== 'object') return {};
+  const command = boundedActionText(lastAction.command);
+  const input = command ? null : boundedActionText(lastAction.input ?? lastAction.args ?? lastAction.arguments);
+  return {
+    ...(command ? { command } : {}),
+    ...(input ? { input } : {}),
+  };
+}
+
+// Right after a thumbs-down: say truthfully whether anything now blocks the action it was about. A command the
+// person thumbed down is usually blocked at once by its auto-promoted gate (hardDeny); otherwise lesson-to-check
+// counts repeats of the command or tool target and, at REPEAT_BLOCK_MIN, enables a block now (no transcript
+// backtest here, so it stays fast; the next full run backtests it). Returns null when the check itself failed.
+function autoGateBlocking(feedbackDir, command) {
+  if (!command) return null;
+  try {
+    const data = JSON.parse(fs.readFileSync(path.join(feedbackDir, 'auto-promoted-gates.json'), 'utf8'));
+    const gates = Array.isArray(data) ? data : (Array.isArray(data.gates) ? data.gates : []);
+    return gates.find((g) => {
+      if (!g || g.hardDeny !== true || g.action !== 'block' || typeof g.pattern !== 'string') return false;
+      try { return new RegExp(g.pattern, 'i').test(command); } catch { return false; }
+    }) || null;
+  } catch { return null; }
+}
+
+function repeatEnforcementFor(feedbackEvent, feedbackDir) {
+  try {
+    if (process.env.THUMBGATE_REPEAT_BLOCKS === '0') return null;
+    const ltc = require('./lesson-to-check');
+    const sc = require('./proof-scorecard');
+    const key = ltc.actionKeyOf(feedbackEvent);
+    if (!key && feedbackEvent.outboundAnchor === 'none') {
+      return { blocking: false, repeats: 0, note: 'This lesson is advice only: it blocks nothing until a gate is built from it. It is about something you sent, but no post, message, comment or email was close by to attach it to. Say which one it was, or thumb it down right after the next one.' };
+    }
+    if (!key && ltc.isReadOnlyDown(feedbackEvent)) {
+      return { blocking: false, repeats: 0, note: 'This lesson is advice only: the call it was filed under only reads, and a read never earns a block.' };
+    }
+    if (!key) {
+      return { blocking: false, repeats: 0, note: 'This lesson is advice only: it blocks nothing until a gate is built from it. No command or file was recorded with it, so no block can match it yet.' };
+    }
+    ltc.runLessonToCheck({ stores: [feedbackDir], calls: [], audit: [], release: false });
+    const checks = ltc.loadChecks(feedbackDir).checks.filter((c) => c.key === key);
+    const repeats = Math.max(1, ...checks.map((c) => Number(c.repeats) || 0));
+    const shown = key.startsWith('tool:') ? key.slice(5) : `\`${key} …\``;
+    const times = `${repeats} time${repeats === 1 ? '' : 's'}`;
+    // Only a gate the engine actually loads blocks: the free tier caps learned gates (Codex review, #5578).
+    let loaded;
+    try { loaded = new Set(require('./gates-engine').loadGatesConfig(undefined, undefined, { feedbackDir }).gates.filter((g) => g && g.action === 'block').map((g) => g.id)); } catch { loaded = null; }
+    const enforced = (id) => !loaded || loaded.has(id);
+    const capped = (id) => ({ blocking: false, repeats, gateId: id, key, note: `Saved as a block on ${shown} (gate ${id}), but it is not enforced yet: the free plan's limit on learned gates is full. It blocks once a slot frees up, or on Pro.` });
+    const auto = autoGateBlocking(feedbackDir, sc.recordedCommand(feedbackEvent));
+    if (auto) {
+      if (!enforced(auto.id)) return capped(auto.id);
+      // Since 4 Dec 2026 a one-thumbs-down gate warns unless THUMBGATE_THUMBS_DOWN_BLOCKS=1: say which it does.
+      let refuses = null;
+      try { refuses = require('./gates-engine').gateBlocks(auto.id); } catch { refuses = null; }
+      if (refuses === null) {
+        return { blocking: false, repeats, gateId: auto.id, key, note: `Saved as gate ${auto.id} on ${shown}; thumbed down ${times}. Run \`npx thumbgate doctor\` to see whether it warns or refuses.` };
+      }
+      if (!refuses) {
+        const isStrongHardDeny = auto.action === 'block'
+          && auto.hardDeny === true
+          && !auto.condition
+          && Number(auto.humanStrength) === 2;
+        const optInHint = isStrongHardDeny
+          ? `To refuse it, set THUMBGATE_THUMBS_DOWN_BLOCKS=1, or THUMBGATE_HARD_BLOCK_GATES=${auto.id}.`
+          : `To refuse it, set THUMBGATE_THUMBS_DOWN_BLOCKS=1 or THUMBGATE_HARD_BLOCK_GATES=${auto.id}.`;
+        return { blocking: false, repeats, gateId: auto.id, key, note: `Saved: ${shown} now gets a warning with this lesson (gate ${auto.id}); thumbed down ${times}. It is not refused. ${optInHint}` };
+      }
+      return { blocking: true, repeats, gateId: auto.id, key, note: `${shown} is blocked from now on (gate ${auto.id}); thumbed down ${times}.` };
+    }
+    const live = checks.find((c) => c.status === 'enabled' && !c.coveredBy);
+    if (live) {
+      if (!enforced(live.id)) return capped(live.id);
+      const why = live.promotedBy === 'severity' ? ' and it is a critical mistake (config/risk-tolerance.json)' : '';
+      return { blocking: true, repeats, gateId: live.id, key, note: `${shown} has been thumbed down ${times}${why}, so ThumbGate now blocks it (gate ${live.id}).` };
+    }
+    const demoted = checks.find((c) => c.demotedAt);
+    if (demoted) {
+      return { blocking: false, repeats, key, note: `Advice only: the block on ${shown} was demoted (${demoted.reason}).` };
+    }
+    // lesson-to-check stores each check's block threshold (critical keys block sooner); the next one above the count applies.
+    const ahead = checks.map((c) => Number(c.threshold)).filter((n) => Number.isFinite(n) && n > repeats);
+    const at = ahead.length ? Math.min(...ahead) : ltc.REPEAT_BLOCK_MIN;
+    return { blocking: false, repeats, key, note: `Advice only for now: ${shown} has ${repeats} of ${at} thumbs-downs; at ${at} it becomes a block.` };
+  } catch {
+    return null;
+  }
+}
+
+function sessionFolder() {
+  return require('./feedback-paths').sessionWorkingDir();
+}
+
+function captureFeedback(params, options = {}) {
+  options = { ...options, hosted: options.hosted || Boolean(tenantDataScope()) };
   const _captureStart = Date.now();
-  const { FEEDBACK_LOG_PATH, MEMORY_LOG_PATH, FEEDBACK_DIR } = getFeedbackPaths();
+  // An optional project name files the lesson under that project instead of "Unassigned".
+  if (options.hosted && params && typeof params.project === 'string' && params.project.trim() && params.projectKey == null) {
+    const named = require('./project-identity').projectFromName(params.project);
+    if (named) params = { ...params, ...named };
+  }
+  const project = require('./project-identity').projectForCapture(params, options);
+  const { FEEDBACK_LOG_PATH, MEMORY_LOG_PATH, FEEDBACK_DIR } = getFeedbackPaths(options);
   const signal = normalizeSignal(params.signal);
   if (!signal) {
     return {
       accepted: false,
       reason: `Invalid signal "${params.signal}". Use up/down or positive/negative.`,
     };
+  }
+
+  let strength;
+  if (params.strength != null) {
+    strength = normalizeFeedbackStrength(params.strength, { strict: true });
+    if (strength === null) {
+      return {
+        accepted: false,
+        reason: `Invalid strength "${params.strength}". Use 1 or 2.`,
+      };
+    }
+  } else {
+    const inferredStrong = [params.context, params.whatWentWrong, params.whatWorked].some((field) => {
+      if (typeof field !== 'string' || !field.trim()) return false;
+      const detected = detectFeedbackSignal(field);
+      return Boolean(detected && normalizeSignal(detected.signal) === signal && detected.strength === 2);
+    });
+    strength = inferredStrong ? 2 : 1;
+  }
+
+  const { isTranscriptShaped, resolveProjectFromCwd } = require('./project-scope');
+  if (isTranscriptShaped(params)) {
+    return {
+      accepted: false,
+      reason: 'Rejected: feedback payload contains raw transport transcript tokens (<task-notification>, <tool-use-id>, etc.)',
+    };
+  }
+
+  // An agent logging a thumb the person already gave (same sign, same project, within minutes) would count it twice.
+  // Exception (field report 2026-12-23): if the person's hook row was a bare thumb with no reusable lesson yet and the
+  // agent now supplies real lesson details (whatWentWrong/whatToChange/whatWorked), enrich that thumb into a memory
+  // record WITHOUT appending a second feedback-log row or incrementing the human thumb counter.
+  let enrichedDuplicateOf = null;
+  if (params.actor === 'agent') {
+    try {
+      const actorMod = require('./feedback-actor');
+      const projectId = (params.scope && params.scope.projectId) || resolveProjectFromCwd(params.cwd || options.cwd || process.cwd()) || null;
+      const ref = actorMod.resolveReplyRef(params, null, options.hosted ? {} : process.env);
+      const dupe = actorMod.findNearDuplicate(FEEDBACK_LOG_PATH, {
+        signal,
+        projectId,
+        memoryLogPath: MEMORY_LOG_PATH,
+        // The same event, not just the same sign: an unrelated agent correction after a person's thumb is its own thumb.
+        candidate: { signal, context: params.context || '', reviewOrigin: 'automated', actor: 'agent', sessionId: ref.sessionId, replyId: ref.replyId, scope: { projectId }, timestamp: new Date().toISOString() },
+      });
+      if (dupe) {
+        const suppliesLesson = Boolean(
+          String(params.whatWentWrong || '').trim()
+          || String(params.whatToChange || '').trim()
+          || String(params.whatWorked || '').trim()
+        );
+        if (!dupe.hasLesson && suppliesLesson) {
+          enrichedDuplicateOf = dupe.id;
+          strength = Math.max(strength, dupe.strength || 1);
+        } else {
+          return {
+            accepted: false,
+            duplicateOf: dupe.id,
+            reason: `Already recorded as the person's own thumb ${dupe.minutesAgo} min ago (${dupe.id}); not counted twice.`,
+          };
+        }
+      }
+    } catch { /* the check never blocks a capture */ }
+  }
+
+  // The prompt hook matches words anywhere in a message; only a real thumbs-down or correction may create a mistake.
+  // Exact tag: `auto-capture-fallback` is history sync, which has already recognised the correction.
+  if (signal === 'negative' && String(params.tags || '').split(',').map((tag) => tag.trim()).includes('auto-capture')) {
+    const { isTypedThumbsDown, NOT_RECORDED } = require('./feedback-history-distiller');
+    if (!isTypedThumbsDown(params.context)) return { accepted: false, reason: NOT_RECORDED };
+  }
+
+  // Record vote on lesson if lessonId or lessonKey is provided
+  const targetLessonId = params.lessonId || params.lessonKey;
+  let lessonVoteResult = null;
+  if (targetLessonId) {
+    try {
+      const { voteOnLesson } = require('./verified-lessons');
+      lessonVoteResult = voteOnLesson(targetLessonId, signal, { feedbackDir: options.feedbackDir || FEEDBACK_DIR });
+    } catch (_voteErr) {
+      /* lesson voting is non-blocking */
+    }
   }
 
   const submittedContext = params.context || '';
@@ -1305,15 +1818,40 @@ function captureFeedback(params) {
     allowLocalConversationFallback: params.allowLocalConversationFallback === true,
     lastAction: params.lastAction,
     feedbackDir: FEEDBACK_DIR,
+    projectKey: project.projectKey,
   });
 
+  // The turn a typed thumb rates (request + reply, from the transcript). An empty side means the thumb cannot be
+  // tied to what it rates: it is still logged and counted, but it makes no lesson (Igor, 1 Dec 2026).
+  const ratedTurn = params.ratedTurn && typeof params.ratedTurn === 'object'
+    ? { request: redactSecrets(String(params.ratedTurn.request || '')).trim().slice(0, 300), reply: redactSecrets(String(params.ratedTurn.reply || '')).trim().slice(0, 400) }
+    : null;
+  const unratedTurn = Boolean(ratedTurn && (!ratedTurn.request || !ratedTurn.reply));
   const shouldUseDistilledContext = !submittedContext || isGenericFeedbackText(submittedContext, signal);
-  const context = shouldUseDistilledContext && distillation.inferredFields.context
-    ? distillation.inferredFields.context
-    : submittedContext;
-  const whatWentWrong = params.whatWentWrong || distillation.inferredFields.whatWentWrong || null;
-  const whatToChange = params.whatToChange || distillation.inferredFields.whatToChange || null;
-  const whatWorked = params.whatWorked || distillation.inferredFields.whatWorked || null;
+  const ratedContext = ratedTurn && !unratedTurn
+    ? `${signal === 'negative' ? 'Thumbs-down' : 'Thumbs-up'} on the reply to "${ratedTurn.request}": ${ratedTurn.reply}`
+    : null;
+  const context = shouldUseDistilledContext && ratedContext
+    ? ratedContext
+    : shouldUseDistilledContext && !ratedTurn && distillation.inferredFields.context
+      ? distillation.inferredFields.context
+      : submittedContext;
+  // A bare thumb ("thumbs down", no words) is about the reply it rates, not an older message the distiller found:
+  // keep that reply as what went wrong (Igor, 2 Dec 2026: a bare thumbs-down became "It ignored a prior
+  // instruction: stop blocking yourself").
+  const bareRatedThumb = signal === 'negative' && ratedContext
+    && (!params.whatWentWrong || isGenericFeedbackText(params.whatWentWrong, signal));
+  // One-tap reason (feedback-reasons.js): a thumbs-down picked from the closed list says why without typed words.
+  const reasonEntry = require('./feedback-reasons').normalizeReason(params.reason);
+  const reasonNote = reasonEntry && signal === 'negative' ? reasonEntry.whatWentWrong : null;
+  let whatWentWrong = bareRatedThumb
+    ? `The reply to "${ratedTurn.request.slice(0, 160)}" was thumbed down: ${ratedTurn.reply.slice(0, 240)}`
+    : params.whatWentWrong || reasonNote || distillation.inferredFields.whatWentWrong || null;
+  if (whatWentWrong) whatWentWrong = scrubSelfUnblockAdvice(whatWentWrong);
+  let whatToChange = params.whatToChange || (bareRatedThumb ? null : distillation.inferredFields.whatToChange) || null;
+  if (whatToChange) whatToChange = scrubSelfUnblockAdvice(whatToChange);
+  let whatWorked = params.whatWorked || distillation.inferredFields.whatWorked || null;
+  if (whatWorked) whatWorked = scrubSelfUnblockAdvice(whatWorked);
   extractAndSetConstraints(context);
 
   const providedTags = Array.isArray(params.tags)
@@ -1324,7 +1862,7 @@ function captureFeedback(params) {
         .filter(Boolean);
 
   const semanticTags = inferSemanticTags(context);
-  const tags = Array.from(new Set([...providedTags, ...semanticTags]));
+  const tags = Array.from(new Set([...providedTags, ...semanticTags, ...(reasonEntry ? [`reason:${reasonEntry.code}`] : [])]));
 
   // Infer lesson from conversation window if provided
   let inferredContext = context;
@@ -1382,8 +1920,9 @@ function captureFeedback(params) {
     };
   }
 
-  const action = resolveFeedbackAction({
+  const resolvedAction = resolveFeedbackAction({
     signal,
+    strength,
     context,
     whatWentWrong,
     whatToChange,
@@ -1393,28 +1932,142 @@ function captureFeedback(params) {
     tags,
     rubricEvaluation,
   });
+  const action = unratedTurn
+    ? { type: 'no-action', reason: 'No lesson: the thumb has no rated turn (the request or the reply it rates is empty). The thumb is still counted.' }
+    : resolvedAction;
+
+  // The caller rarely sends the action or the turns before it; read them from the transcript that proves this session.
+  const hasAction = Object.keys(actionContentFields(params.lastAction)).length > 0;
+  const callerWindow = Array.isArray(params.conversationWindow) ? params.conversationWindow : [];
+  // A window that holds no agent turn records nothing the agent did, so it does not stop the transcript lookup.
+  const hasAgentTurn = callerWindow.some((m, i) => i > 0 && /^(?:assistant|agent|model|ai|claude)$/i.test(String((m && m.role) || '')));
+  const incident = options.hosted || hasAction || hasAgentTurn ? null : require('./transcript-incident').resolveIncident({
+    sourceEvent: params.sourceEvent,
+    mcpCall: params.matchTranscriptCall,
+    sessionId: params.transcriptSessionId,
+    prompt: submittedContext,
+    hash: hashFeedbackSourcePart,
+  });
+  // A thumbs-up on a reply is praise for the reply; the tool call before it (a tab close) did not earn it.
+  const praisedReply = Boolean(incident && incident.repliedAfterAction && signal === 'positive');
+  let actedOn = praisedReply ? params.lastAction : (incident && incident.lastAction ? incident.lastAction : params.lastAction);
+  // A thumbs-down about something sent (a post, message, comment, reply) is about the latest outbound action, never the
+  // last tool call: that is often a read or a script that ran after it (9 Dec 2026 field report). With no outbound
+  // action near, the lesson is stored as advice only and says so.
+  let outboundAnchor = null;
+  if (signal === 'negative') {
+    const sendGate = require('./send-gate');
+    const talk = [submittedContext, params.context, params.whatWentWrong, params.whatToChange].filter(Boolean).join(' ');
+    if (sendGate.isAboutSend(talk)) {
+      const inputOf = (a) => {
+        if (!a) return {};
+        if (a.toolInput && typeof a.toolInput === 'object') return a.toolInput;
+        if (typeof a.command === 'string') return { command: a.command };
+        if (a.input && typeof a.input === 'object') return a.input;
+        if (typeof a.input === 'string') { try { return JSON.parse(a.input); } catch { return {}; } }
+        return {};
+      };
+      const actedIsSend = Boolean(actedOn && sendGate.isOutboundCall(actedOn.tool, inputOf(actedOn)));
+      // A call that changes something outside the chat (a remote push, a delete, a publish, a file write, a POST) keeps
+      // its own key: a thumb on such a push that mentions "send" is about the push. Anything else, reads and unknown
+      // scripts included, gives way to the latest send.
+      const actedCommand = actedOn ? (inputOf(actedOn).command || '') : '';
+      const actedBare = actedCommand.replace(/'[^']*'|"[^"]*"/g, ' ');
+      const actedIsRisky = Boolean(actedOn) && !sendGate.isReadOnlyCall(actedOn.tool, inputOf(actedOn)) && (/^(?:Edit|Write|MultiEdit|NotebookEdit)$/.test(String(actedOn.tool || ''))
+        || /\bgit\s+(?:push|reset|clean|rebase|commit|tag)\b|\bgh\s+(?:pr\s+(?:merge|close)|release\s+create|workflow\s+run)\b|\bdocker\s+push\b|\b(?:vercel|railway|netlify)\s+(?:deploy|up)\b|\brm\s+-|\bnpm\s+publish\b|\bcurl\b[^\n|;&]*-X\s*(?:POST|PUT|PATCH|DELETE)|\b(?:terraform|kubectl|aws)\b[^\n]*\b(?:destroy|delete|rm)\b|\bDROP\s+TABLE\b/i.test(actedBare));
+      if (!actedIsSend && !actedIsRisky) {
+        const looked = incident || (options.hosted ? null : require('./transcript-incident').resolveIncident({
+          sourceEvent: params.sourceEvent,
+          mcpCall: params.matchTranscriptCall,
+          sessionId: params.transcriptSessionId,
+          prompt: submittedContext,
+          hash: hashFeedbackSourcePart,
+        }));
+        const outbound = looked && looked.outboundAction ? looked.outboundAction : null;
+        actedOn = outbound;
+        outboundAnchor = outbound ? 'attached' : 'none';
+      } else if (actedIsSend) {
+        outboundAnchor = 'attached';
+      }
+    }
+  }
+  // Finding 5 (2026-12-19): when negative feedback describes a conversational/behavioral mistake
+  // (e.g. asking the user to paste or do a manual step) and the last tool call was a benign read-only
+  // lookup (find, ls, cat, rg, grep, tcc-read, Read, Glob, Grep) NOT named by the feedback, do not key
+  // auto-block enforcement on that benign read tool.
+  if (signal === "negative" && actedOn) {
+    const sendGate = require("./send-gate");
+    const talk = [submittedContext, params.context, params.whatWentWrong, params.whatToChange].filter(Boolean).join(" ");
+    const BEHAVIORAL_MISTAKE_RE = /\b(?:asked?\s+(?:me|the\s+user|you)\s+to|manual\s+step|paste|copy[- ]?paste|told\s+(?:me|the\s+user)\s+to|instead\s+of\s+doing\s+it|lazy|do\s+it\s+yourself|don'?t\s+ask\s+(?:me|the\s+user))\b/i;
+    const inputObj = actedOn.toolInput && typeof actedOn.toolInput === "object"
+      ? actedOn.toolInput
+      : (typeof actedOn.command === "string" ? { command: actedOn.command } : {});
+    const actedCmd = String(inputObj.command || actedOn.command || "").trim();
+    const firstTok = actedCmd.split(/\s+/)[0] || "";
+    const isBenignRead = sendGate.isReadOnlyCall(actedOn.tool, inputObj)
+      || /^(?:find|ls|cat|rg|grep|head|tail|stat|wc|tcc-read)$/i.test(firstTok);
+    const mentionsTool = firstTok && firstTok.length >= 3 && talk.toLowerCase().includes(firstTok.toLowerCase());
+    if (isBenignRead && BEHAVIORAL_MISTAKE_RE.test(talk) && !mentionsTool) {
+      actedOn = null;
+    }
+  }
+  // The person's own correction beats a sentence distilled from older history.
+  if (incident && signal === 'negative' && !params.whatToChange) {
+    const incidentCorrection = require('./transcript-incident').correctionIn(submittedContext);
+    if (incidentCorrection) whatToChange = scrubSelfUnblockAdvice(incidentCorrection);
+  }
 
   // Tool-call attribution: link feedback to specific action (#203)
-  const lastAction = params.lastAction
+  // Keep the action itself (the command or tool input, bounded and secret-redacted), not only the tool name: a DPO
+  // pair's rejected side is this action, and two different Bash commands both read "Bash" without it.
+  const lastAction = actedOn
     ? {
-      tool: params.lastAction.tool || 'unknown',
-      contextKey: params.lastAction.contextKey || null,
-      file: params.lastAction.file || null,
-      timestamp: params.lastAction.timestamp || null,
+      tool: actedOn.tool || 'unknown',
+      contextKey: actedOn.contextKey || null,
+      file: actedOn.file || null,
+      timestamp: actedOn.timestamp || null,
+      ...actionContentFields(actedOn),
     }
     : null;
 
   const now = new Date().toISOString();
+  // The session's working folder, not the MCP server's: a server started in another folder stamped captures with
+  // that folder's name (2 Dec 2026). Claude Code gives hooks and servers CLAUDE_PROJECT_DIR; hooks also record the
+  // folder of the latest call (feedback-paths noteActiveProject, sessionDir).
+  const effectiveCwd = params.cwd || options.cwd || (!options.hosted && sessionFolder()) || process.cwd();
+  const detectedProject = options.hosted ? null : resolveProjectFromCwd(effectiveCwd);
+  const normalizedScope = require('./memory-scope-readiness').normalizeScope(params);
+  if (!normalizedScope.projectId && detectedProject) normalizedScope.projectId = detectedProject;
+  if (!normalizedScope.processId) normalizedScope.processId = 'agent';
+  if (!normalizedScope.sessionId) normalizedScope.sessionId = `session_${Date.now()}`;
+
+  const feedbackToolName = params.lastAction?.tool || params.tool || params.toolName || 'unknown';
+  const feedbackFailureClass = params.failureType || params.errorType
+    || (signal === 'negative' ? (reasonEntry && reasonEntry.failureType) || 'execution' : 'success');
+  const metadata = {
+    ...(params.metadata || {}),
+    project: normalizedScope.projectId,
+    repo: normalizedScope.projectId,
+    tool: feedbackToolName,
+    failureClass: feedbackFailureClass,
+  };
+
   const rawFeedbackEvent = {
+    ...project,
     id: `fb_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     signal,
+    strength,
     context,
     submittedContext,
+    scope: normalizedScope,
+    metadata,
     relatedFeedbackId: params.relatedFeedbackId || null,
     lastAction,
+    ...(outboundAnchor ? { outboundAnchor } : {}),
     whatWentWrong,
     whatToChange,
     whatWorked,
+    reason: reasonEntry ? reasonEntry.code : null,
     reasoning: params.reasoning || null,
     visualEvidence: params.visualEvidence || null,
     conversationWindow: Array.isArray(distillation.conversationWindow) && distillation.conversationWindow.length > 0 ? distillation.conversationWindow : null,
@@ -1441,19 +2094,53 @@ function captureFeedback(params) {
       : null,
     actionType: action.type,
     actionReason: action.reason || null,
-    conversationWindow: Array.isArray(params.conversationWindow) && params.conversationWindow.length > 0
-      ? params.conversationWindow.slice(-10).map(m => ({
+    conversationWindow: !incident && callerWindow.length > 0
+      ? callerWindow.slice(-10).map(m => ({
         role: m.role,
         content: (m.content || '').slice(0, 500),
         timestamp: m.timestamp || null,
       }))
-      : (Array.isArray(distillation.conversationWindow) && distillation.conversationWindow.length > 0
-        ? distillation.conversationWindow
-        : null),
+      : incident ? (praisedReply && incident.repliedWindow ? incident.repliedWindow : incident.conversationWindow)
+        : (Array.isArray(distillation.conversationWindow) && distillation.conversationWindow.length > 0
+          ? distillation.conversationWindow
+          : null),
     structuredRule: structuredRule || null,
     ...(reflection && { reflection }),
     gateAction: params.gateAction || null,
+    // The shell command the thumbs-down is about (recorded by the pre-action hook); auto-promotion groups on it.
+    // With an outbound anchor the command is the send's (or none), never the read or test that ran after it.
+    ...(() => {
+      if (outboundAnchor === 'none') return {};
+      if (outboundAnchor === 'attached') {
+        const own = actedOn && typeof actedOn.command === 'string' ? actedOn.command : (actedOn && actedOn.toolInput && typeof actedOn.toolInput.command === 'string' ? actedOn.toolInput.command : '');
+        const sent = own.trim() ? (require('./send-gate').sendPartOf(own) || own.trim()) : '';
+        return sent ? { failedCommand: sent.slice(0, 400) } : {};
+      }
+      return typeof params.failedCommand === 'string' && params.failedCommand.trim() ? { failedCommand: params.failedCommand.trim().slice(0, 400) } : {};
+    })(),
+    ...(ratedTurn ? { ratedTurn } : {}),
+    // Which session and reply the thumb is about (null when no transcript or caller named them). Never a guess by time.
+    ...(() => {
+      const { resolveReplyRef } = require('./feedback-actor');
+      const env = options.hosted ? {} : process.env;
+      let ref = resolveReplyRef(params, incident, env);
+      // A caller that sent its own action or window skipped the incident lookup above; the ids still come from the transcript.
+      if (!options.hosted && !incident && (!ref.sessionId || !ref.replyId)) {
+        const found = require('./transcript-incident').resolveIncident({
+          sourceEvent: params.sourceEvent,
+          mcpCall: params.matchTranscriptCall,
+          sessionId: params.transcriptSessionId,
+          prompt: submittedContext,
+          hash: hashFeedbackSourcePart,
+        });
+        ref = resolveReplyRef(params, found, env);
+      }
+      return { sessionId: ref.sessionId, replyId: ref.replyId };
+    })(),
     reviewOrigin: normalizeReviewOrigin(params.reviewOrigin),
+    // Who gave it: 'human' (the person) or 'agent' (an agent logging a thumb). Absent on older rows.
+    ...(params.actor === 'agent' || params.actor === 'human' || params.actor === 'relayed' ? { actor: params.actor } : {}),
+    ...(params.actor === 'agent' && params.agentIdentity && typeof params.agentIdentity === 'object' ? { agentIdentity: params.agentIdentity } : {}),
     sourceEvent: publicFeedbackSourceMetadata(params.sourceEvent),
     memorySource: params.memorySource && typeof params.memorySource === 'object'
       ? {
@@ -1491,16 +2178,42 @@ function captureFeedback(params) {
   }
   const historyEntries = readJSONL(FEEDBACK_LOG_PATH).slice(-SEQUENCE_WINDOW);
 
-  const summary = loadSummary();
-  // Only count real user feedback in the summary, not audit-trail gate events
+  // The same thumb already sits in one of this machine's logs (the person's row and an agent's, or two stores):
+  // keep the one row, never count it twice. Skip when explicitly enriching a bare human thumb into a lesson.
+  if (!enrichedDuplicateOf) {
+    try {
+      const twin = require('./feedback-actor').findTwinAcrossStores(feedbackEvent, { feedbackDir: FEEDBACK_DIR });
+      if (twin) {
+        return {
+          accepted: true,
+          duplicate: true,
+          status: 'duplicate',
+          reason: 'thumb_already_recorded',
+          message: `This thumb is already recorded (${twin.id}); no counters or lessons were changed.`,
+          feedbackEvent: { id: twin.id },
+          memoryRecord: null,
+        };
+      }
+    } catch { /* the check never blocks a capture */ }
+  }
+
+  const summary = loadSummary(options);
+  // Only count real user feedback in the summary, not audit-trail gate events or enrichments of an existing thumb
   const isAuditEntry = Array.isArray(tags) && tags.includes(AUDIT_TRAIL_TAG);
-  if (!isAuditEntry) {
+  if (!tenantDataScope() && !isAuditEntry && !enrichedDuplicateOf) {
     summary.total += 1;
     summary[signal] += 1;
   }
 
   if (action.type === 'no-action') {
-    const firewallBlocked = maybeBlockMemoryIngress({ feedbackEvent, summary, now });
+    if (enrichedDuplicateOf) {
+      return {
+        accepted: false,
+        duplicateOf: enrichedDuplicateOf,
+        reason: `Already recorded as the person's own thumb (${enrichedDuplicateOf}) and follow-up lacked actionable lesson details; not counted twice.`,
+      };
+    }
+    const firewallBlocked = maybeBlockMemoryIngress({ feedbackEvent, summary, now, options });
     if (firewallBlocked) {
       return firewallBlocked;
     }
@@ -1513,12 +2226,13 @@ function captureFeedback(params) {
     });
     summary.rejected += 1;
     summary.lastUpdated = now;
-    saveSummary(summary);
+    saveSummary(summary, options);
     appendJSONL(FEEDBACK_LOG_PATH, feedbackEvent);
+    try { require('./feedback-store-registry').registerStore(FEEDBACK_DIR); } catch { /* registry is optional */ }
     emitAnonymousFeedbackPing(signal);
-    try { appendRejectionLedger(feedbackEvent, action.reason); } catch { /* non-critical */ }
+    try { appendRejectionLedger(feedbackEvent, action.reason, options); } catch { /* non-critical */ }
     try {
-      appendSequence(historyEntries, feedbackEvent, getFeedbackPaths(), { accepted: false });
+      appendSequence(historyEntries, feedbackEvent, getFeedbackPaths(options), { accepted: false });
     } catch { /* non-critical */ }
     try {
       const riskScorer = getRiskScorerModule();
@@ -1536,6 +2250,8 @@ function captureFeedback(params) {
     return {
       accepted: true,
       captured: true,
+      success: true,
+      lessonVote: lessonVoteResult,
       promoted: false,
       promotionAccepted: false,
       signalLogged: true,
@@ -1574,16 +2290,19 @@ function captureFeedback(params) {
         || issue === 'oversized_blob'
       );
       if (hardIssues.length > 0) {
-        summary.rejected += 1;
-        summary.lastUpdated = now;
-        saveSummary(summary);
         const blockedEvent = {
           ...feedbackEvent,
           lifecycleDecision: lifecycle.decision,
           lifecycleIssues: lifecycle.issues,
         };
-        appendJSONL(FEEDBACK_LOG_PATH, blockedEvent);
-        emitAnonymousFeedbackPing(signal);
+        if (!enrichedDuplicateOf) {
+          summary.rejected += 1;
+          summary.lastUpdated = now;
+          saveSummary(summary, options);
+          appendJSONL(FEEDBACK_LOG_PATH, blockedEvent);
+          emitAnonymousFeedbackPing(signal);
+          refreshStatuslineCounts();
+        }
         return {
           accepted: true,
           captured: true,
@@ -1604,21 +2323,24 @@ function captureFeedback(params) {
 
   const prepared = prepareForStorage(action.memory);
   if (!prepared.ok) {
-    const firewallBlocked = maybeBlockMemoryIngress({ feedbackEvent, summary, now });
+    const firewallBlocked = maybeBlockMemoryIngress({ feedbackEvent, summary, now, options });
     if (firewallBlocked) {
       return firewallBlocked;
     }
-    summary.rejected += 1;
-    summary.lastUpdated = now;
-    saveSummary(summary);
-    appendJSONL(FEEDBACK_LOG_PATH, {
-      ...feedbackEvent,
-      validationIssues: prepared.issues,
-    });
-    emitAnonymousFeedbackPing(signal);
-    try { appendRejectionLedger(feedbackEvent, `Schema validation failed: ${prepared.issues.join('; ')}`); } catch { /* non-critical */ }
+    if (!enrichedDuplicateOf) {
+      summary.rejected += 1;
+      summary.lastUpdated = now;
+      saveSummary(summary, options);
+      appendJSONL(FEEDBACK_LOG_PATH, {
+        ...feedbackEvent,
+        validationIssues: prepared.issues,
+      });
+      emitAnonymousFeedbackPing(signal);
+      refreshStatuslineCounts();
+    }
+    try { appendRejectionLedger(feedbackEvent, `Schema validation failed: ${prepared.issues.join('; ')}`, options); } catch { /* non-critical */ }
     try {
-      appendSequence(historyEntries, feedbackEvent, getFeedbackPaths(), { accepted: false });
+      appendSequence(historyEntries, feedbackEvent, getFeedbackPaths(options), { accepted: false });
     } catch { /* non-critical */ }
     try {
       const riskScorer = getRiskScorerModule();
@@ -1640,14 +2362,28 @@ function captureFeedback(params) {
   }
 
   const memoryRecord = {
+    ...project,
     id: `mem_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     ...prepared.memory,
+    scope: feedbackEvent.scope,
+    metadata: feedbackEvent.metadata || null,
+    // The exact command or file the thumb was about, so an injected lesson can say what it covers.
+    lastAction: feedbackEvent.lastAction || null,
     richContext: feedbackEvent.richContext || null,
     distillation: feedbackEvent.distillation || null,
     diagnosis: storedDiagnosis,
     structuredRule: structuredRule || null,
-    sourceFeedbackId: feedbackEvent.id,
+    sourceFeedbackId: enrichedDuplicateOf || feedbackEvent.id,
+    ...(enrichedDuplicateOf ? { enrichedFromFeedbackId: enrichedDuplicateOf } : {}),
     reviewOrigin: feedbackEvent.reviewOrigin,
+    verificationStatus: 'unverified',
+    verifications: [],
+    verificationCount: 0,
+    lastVerifiedAt: null,
+    upVotes: 0,
+    downVotes: 0,
+    netVotes: 0,
+    demoted: false,
     timestamp: now,
   };
 
@@ -1663,7 +2399,7 @@ function captureFeedback(params) {
   // Bayesian Belief Update (Project Bayes)
   try {
     const { updateBelief, shouldPrune } = require('./belief-update');
-    const existingMemories = readJSONL(MEMORY_LOG_PATH);
+    const existingMemories = require('./project-catalog').readProjectRows(FEEDBACK_DIR, 'memory-log.jsonl', { projectKey: project.projectKey });
     const similarMemory = existingMemories.slice().reverse().find(m => 
       m.tags && m.tags.some(t => memoryRecord.tags.includes(t) && !GENERIC_TAGS.has(t))
     );
@@ -1674,13 +2410,24 @@ function captureFeedback(params) {
       memoryRecord.revisedFromId = similarMemory.id;
       
       if (shouldPrune(memoryRecord.bayesian)) {
-        memoryRecord.pruned = true;
-        memoryRecord.pruneReason = 'high_entropy_contradiction';
+        // A person's thumb is never silently discarded (field report 2026-12-07: a real thumbs-down came back
+        // pruned). An agent relaying a person's thumb through MCP is marked automated unless it carries the
+        // user-prompt-thumbs tag, so only explicitly imported bulk feedback may be pruned; everything else is kept
+        // and flagged for review instead.
+        const origin = normalizeReviewOrigin(feedbackEvent.reviewOrigin);
+        if (origin === 'imported') {
+          memoryRecord.pruned = true;
+          memoryRecord.pruneReason = 'high_entropy_contradiction';
+        } else {
+          memoryRecord.contradictionFlag = 'high_entropy_contradiction';
+          memoryRecord.keptReason = 'human_feedback_never_pruned';
+        }
       }
     }
   } catch (_err) { /* bayesian update is non-blocking */ }
 
   const firewallBlocked = maybeBlockMemoryIngress({
+    options,
     feedbackEvent,
     memoryRecord,
     summary,
@@ -1698,19 +2445,42 @@ function captureFeedback(params) {
   const rewardScore = scoreFeedbackReward(feedbackEvent);
   if (rewardScore) feedbackEvent.rewardScore = rewardScore;
 
-  appendJSONL(FEEDBACK_LOG_PATH, feedbackEvent);
-  emitAnonymousFeedbackPing(signal);
+  if (!enrichedDuplicateOf) {
+    appendJSONL(FEEDBACK_LOG_PATH, feedbackEvent);
+    emitAnonymousFeedbackPing(signal);
+  }
 
   // Synthesis: merge similar lessons instead of creating duplicates
   let synthesisResult = null;
   try {
     const { findSimilarLesson, mergeIntoExisting, shouldAutoPromote, synthesizePreventionRule, appendJSONLLocal } = require('./lesson-synthesis');
-    const similar = findSimilarLesson(MEMORY_LOG_PATH, memoryRecord);
+    const graph = require('./lesson-graph');
+    const graphOwnsIdentity = graph.scopeKey(memoryRecord)
+      && fs.existsSync(graph.resolveDefaultGraphDbPath({ feedbackDir: FEEDBACK_DIR }));
+    const candidate = graphOwnsIdentity ? null : findSimilarLesson(MEMORY_LOG_PATH, memoryRecord);
+    const similar = candidate && (
+      (!graph.scopeKey(memoryRecord) && !graph.scopeKey(candidate.match))
+      || graph.sameScope(memoryRecord, candidate.match)
+    ) ? candidate : null;
 
     if (similar) {
       // Merge into existing lesson
-      const merged = mergeIntoExisting(MEMORY_LOG_PATH, similar.match, memoryRecord, feedbackEvent);
-      synthesisResult = { action: 'merged', existingId: similar.match.id, similarity: similar.similarity, occurrences: merged.occurrences };
+      // Only an identical lesson (same canonical hash) collapses into the existing row. A lesson that is merely
+      // worded alike is a different lesson (a different page, signer or date): it keeps its own row, the existing
+      // row keeps its own text, and the existing row's count still goes up so repeat promotion works.
+      const identical = similar.matchType === 'canonical';
+      const merged = mergeIntoExisting(MEMORY_LOG_PATH, similar.match, memoryRecord, feedbackEvent, { enrichContent: identical });
+      if (!identical) {
+        memoryRecord.occurrences = 1;
+        memoryRecord.similarToId = similar.match.id;
+        appendJSONL(MEMORY_LOG_PATH, memoryRecord);
+      }
+      synthesisResult = { action: identical ? 'merged' : 'kept-distinct', existingId: similar.match.id, similarity: similar.similarity, occurrences: merged.occurrences };
+      // A lesson seen again that nothing blocks: propose the block for the person's yes (never creates it).
+      try {
+        const proposal = require('./block-proposals').proposeBlock({ lesson: { ...merged, id: merged.id || similar.match.id }, feedbackEvent, feedbackDir: FEEDBACK_DIR });
+        if (proposal) synthesisResult.blockProposal = proposal;
+      } catch { /* a proposal never blocks a capture */ }
 
       // Auto-promote if threshold reached, but only after the rule
       // validator (scripts/rule-validator.js) confirms the proposed trigger
@@ -1728,7 +2498,7 @@ function captureFeedback(params) {
           // memory-log rather than feedback-log because memory records
           // carry the richer title/content fields the validator scores
           // against, and findSimilarLesson already reads this file.
-          const recentEvents = readJSONL(MEMORY_LOG_PATH).slice(-50);
+          const recentEvents = require('./project-catalog').readProjectRows(FEEDBACK_DIR, 'memory-log.jsonl', { projectKey: project.projectKey }).slice(-50);
           validation = validateProposedRule(rule, {
             seedLesson: merged,
             recentEvents,
@@ -1776,8 +2546,9 @@ function captureFeedback(params) {
 
   // Dual-write to SQLite lesson DB — deferred to avoid blocking response
   let correctiveActions = [];
+  let lessonDB;
   try {
-    const lessonDB = getLessonDB();
+    lessonDB = getLessonDB(options);
     if (lessonDB) {
       const { upsertLesson, inferCorrectiveActions } = require('./lesson-db');
       upsertLesson(lessonDB, feedbackEvent, memoryRecord);
@@ -1787,11 +2558,30 @@ function captureFeedback(params) {
     }
   } catch (_err) {
     // Lesson DB write is non-critical — never fail the capture pipeline
+  } finally {
+    if (tenantDataScope() && lessonDB) lessonDB.close();
   }
 
+  try {
+    const graph = require('./lesson-graph');
+    const db = graph.openGraphDBIfExists({ feedbackDir: FEEDBACK_DIR });
+    if (db) {
+      try {
+        graph.registerLesson(db, memoryRecord);
+      } finally {
+        db.close();
+      }
+    }
+  } catch {
+    // Graph enrichment is optional; JSONL remains the source of truth.
+  }
+
+  if (enrichedDuplicateOf && summary.rejected > 0) {
+    summary.rejected -= 1;
+  }
   summary.accepted += 1;
   summary.lastUpdated = now;
-  saveSummary(summary);
+  saveSummary(summary, options);
 
   const _captureMs = Date.now() - _captureStart;
 
@@ -1830,6 +2620,20 @@ function captureFeedback(params) {
 
   const correctiveActionsReminder = buildCorrectiveActionsReminder(correctiveActions);
 
+  // Goldfish check (Elephant-Goldfish Model): the next session reads this lesson with none of this chat. Only the
+  // session writing it still has the context to fix it, so say now if it won't stand on its own. Warn only.
+  let goldfish = null;
+  try {
+    const { checkLesson } = require('./lesson-goldfish');
+    const check = checkLesson(memoryRecord);
+    if (check.problems.length > 0) {
+      goldfish = {
+        problems: check.problems,
+        hint: 'A fresh session reads this lesson without this chat. While you still have the context, record what happened and what to do instead, naming the file, command or tool involved.',
+      };
+    }
+  } catch { /* the check is advice; capture never depends on it */ }
+
   // Build result immediately — all remaining side-effects are deferred
   const result = {
     accepted: true,
@@ -1837,7 +2641,12 @@ function captureFeedback(params) {
     promoted: true,
     promotionAccepted: true,
     status: 'promoted',
-    message: 'Feedback promoted to reusable memory.',
+    ...(enrichedDuplicateOf ? { enriched: true, duplicateOf: enrichedDuplicateOf } : {}),
+    message: enrichedDuplicateOf
+      ? `Enriched recent thumb (${enrichedDuplicateOf}) with reusable memory without double-counting.`
+      : (signal === 'negative'
+        ? 'Feedback promoted to reusable memory. This lesson is advice only: it blocks nothing until a gate is built from it.'
+        : 'Feedback promoted to reusable memory.'),
     feedbackEvent,
     memoryRecord,
     _captureMs,
@@ -1849,6 +2658,7 @@ function captureFeedback(params) {
     ...(reflection && { reflection }),
     ...(feedbackSession && { feedbackSession }),
     ...(synthesisResult && { synthesis: synthesisResult }),
+    ...(goldfish && { goldfish }),
   };
 
   // Update statusline with lesson info (include proposed rule if reflection available)
@@ -1864,7 +2674,7 @@ function captureFeedback(params) {
   });
 
   // --- Synchronous side-effects (fast, needed by analyzeFeedback) ---
-  const mlPaths = getFeedbackPaths();
+  const mlPaths = getFeedbackPaths(options);
   try {
     appendSequence(historyEntries, feedbackEvent, mlPaths, { accepted: true });
   } catch { /* Sequence tracking failure is non-critical */ }
@@ -1875,6 +2685,13 @@ function captureFeedback(params) {
     const riskScorer = getRiskScorerModule();
     if (riskScorer) riskScorer.trainAndPersistRiskModel(FEEDBACK_DIR);
   } catch { /* non-critical */ }
+  try {
+    const { stageCandidateBrandRuleFromFeedback } = require('./brand-standards-gate');
+    const candidateRule = stageCandidateBrandRuleFromFeedback(feedbackEvent, { feedbackDir: FEEDBACK_DIR });
+    if (candidateRule) {
+      result.candidateBrandRule = candidateRule;
+    }
+  } catch { /* brand rule candidate learning is non-blocking */ }
   try {
     const { trainAndPersistInterventionPolicy } = require('./intervention-policy');
     trainAndPersistInterventionPolicy(FEEDBACK_DIR);
@@ -1893,7 +2710,7 @@ function captureFeedback(params) {
   // Vector storage — track promise synchronously so waitForBackgroundSideEffects works
   const vectorStore = getVectorStoreModule();
   if (vectorStore && typeof vectorStore.upsertFeedback === 'function') {
-    trackBackgroundSideEffect(vectorStore.upsertFeedback(feedbackEvent));
+    void trackBackgroundSideEffect(vectorStore.upsertFeedback(feedbackEvent));
   }
 
   // Auto-promote gates on negative feedback (sync — tests depend on immediate promotion)
@@ -1901,6 +2718,10 @@ function captureFeedback(params) {
     try {
       const autoPromote = require('./auto-promote-gates');
       const promoteResult = autoPromote.promote(FEEDBACK_LOG_PATH, { gateAction: feedbackEvent.gateAction });
+      // Free tier: a 4th learned rule is stored but not enforced. Say so once, in one line.
+      if (promoteResult && promoteResult.upgradeLine && !tenantDataScope()) {
+        process.stderr.write(`${promoteResult.upgradeLine}\n`);
+      }
       // First-rule activation telemetry: anonymous ping the first time
       // a prevention rule auto-promotes for this install. Idempotent —
       // see scripts/activation-tracker.js. Critical for activation funnel
@@ -1917,7 +2738,7 @@ function captureFeedback(params) {
         // Prompt-file mutation and git commits are explicit opt-in side effects.
         // Feedback capture must never detach an unrequested process that edits
         // AGENTS.md/GEMINI.md merely because a negative rule was promoted.
-        if (isSelfHarnessOptimizerEnabled()) {
+        if (!tenantDataScope() && isSelfHarnessOptimizerEnabled()) {
           try {
             const { fork } = require('node:child_process');
             const localOptimizerPath = path.join(process.cwd(), 'scripts', 'self-harness-optimizer.js');
@@ -1933,11 +2754,26 @@ function captureFeedback(params) {
           }
         }
       }
-    } catch { /* Gate promotion is non-critical */ }
+    } catch (error) {
+      if (error.code === 'THUMBGATE_LEDGER_BUSY') result.gatePromotionPending = true;
+    }
+    // A person's thumbs-down on an unchecked status claim becomes a claim-gate rule at the second one (item N).
+    try { require('./claim-gate-rules').recordFromFeedback(feedbackEvent, path.dirname(FEEDBACK_LOG_PATH), { cwd: params.cwd || options.cwd || undefined }); } catch { /* rule writing is best effort */ }
+    try {
+      const gatePrompt = require('./auto-promote-gates').gatePromptFor(feedbackEvent);
+      if (gatePrompt) result.gatePrompt = gatePrompt;
+    } catch { /* the prompt is advisory */ }
+    // After auto-promotion, so the message says what actually blocks now (2 Dec 2026: every capture said
+    // "advice only" even when its command was already blocked).
+    const enforcement = repeatEnforcementFor(feedbackEvent, FEEDBACK_DIR);
+    if (enforcement) {
+      result.enforcement = enforcement;
+      result.message = `Feedback promoted to reusable memory. ${enforcement.note}`;
+    }
   }
 
   // Auto-export to Obsidian if configured (deferred but tracked)
-  if (process.env.THUMBGATE_OBSIDIAN_VAULT_PATH) {
+  if (!tenantDataScope() && process.env.THUMBGATE_OBSIDIAN_VAULT_PATH) {
     const exportPromise = new Promise((resolve) => {
       setImmediate(() => {
         try {
@@ -1953,7 +2789,7 @@ function captureFeedback(params) {
         resolve();
       });
     });
-    trackBackgroundSideEffect(exportPromise);
+    void trackBackgroundSideEffect(exportPromise);
   }
 
   // --- Deferred side-effects (contextFs, RLAIF — non-critical, potentially slow) ---
@@ -1989,17 +2825,20 @@ function captureFeedback(params) {
   return result;
 }
 
-function captureFeedbackIdempotent(params = {}) {
-  const paths = getFeedbackPaths();
+function captureFeedbackIdempotent(params = {}, options = {}) {
+  options = { ...options, hosted: options.hosted || Boolean(tenantDataScope()) };
+  const paths = getFeedbackPaths(options);
+  const project = require('./project-identity').projectForCapture(params, options);
   const identity = normalizeFeedbackSourceIdentity(params.sourceEvent, params);
-  if (!identity) return captureFeedback(params);
+  if (identity) { identity.key = 'fev_' + hashFeedbackSourcePart(project.projectKey + ':' + identity.key); identity.projectHash = hashFeedbackSourcePart(project.projectKey); }
+  if (!identity) return captureFeedback(params, options);
 
   const claim = acquireFeedbackEventClaim(identity, paths);
   if (!claim.owned) return claim.result;
 
   try {
-    const result = captureFeedback({ ...params, sourceEvent: identity });
-    finalizeFeedbackEventClaim(claim, result);
+    const result = captureFeedback({ ...params, sourceEvent: identity }, options);
+    finalizeFeedbackEventClaim(claim, result, identity);
     return result;
   } catch (error) {
     releaseFeedbackEventClaim(claim);
@@ -2144,8 +2983,9 @@ function addTagRecs(tags, output) {
 }
 
 function addTrendRecs(metrics, output) {
-  const { recent, recentRate, approvalRate, trend, rate7d, rate30d } = metrics;
-  if (recent.length >= 10 && recentRate < approvalRate - 0.1) {
+  const { recent, recentRate, approvalRate, trend, trendBasis, rate7d, rate30d } = metrics;
+  if (trend !== 'degrading') return;
+  if (trendBasis === 'last-20-vs-lifetime') {
     addRec(output, 'DECLINING trend in last 20 signals; tighten verification before response.', {
       type: 'trend-declining',
       target: 'recent-signals',
@@ -2154,7 +2994,7 @@ function addTrendRecs(metrics, output) {
       rationale: `Recent approval rate (${Math.round(recentRate * 100)}%) has dropped ≥10pp below lifetime (${Math.round(approvalRate * 100)}%).`,
     });
   }
-  if (trend !== 'degrading') return;
+  if (trendBasis === 'last-20-vs-lifetime') return;
   addRec(output, `DEGRADING 7d trend (${rate7d}) vs 30d (${rate30d}); increase prevention rule injection.`, {
     type: 'trend-degrading',
     target: '7d-window',
@@ -2235,14 +3075,17 @@ function addDiagnosticRecs(diagnostics, output) {
 }
 
 function getSQLiteFallback(useSQLite, entries) {
-  const db = useSQLite ? getLessonDB() : null;
-  if (!db || entries.length > 0) return null;
+  if (!useSQLite || entries.length > 0) return null;
+  const db = getLessonDB();
+  if (!db) return null;
   try {
     const { getStatsFromDB } = require('./lesson-db');
     const sqliteStats = getStatsFromDB(db);
     return sqliteStats.total > 0 ? normalizeAnalysisShape(sqliteStats) : null;
   } catch {
     return null;
+  } finally {
+    if (tenantDataScope()) db.close();
   }
 }
 
@@ -2251,7 +3094,7 @@ function analyzeFeedback(logPath, options = {}) {
   const resolvedPath = logPath || FEEDBACK_LOG_PATH;
   const feedbackDir = path.dirname(resolvedPath);
   const paths = buildFeedbackPathsFromDir(feedbackDir);
-  const useSQLite = !options.humanOnly && (!logPath || path.resolve(resolvedPath) === path.resolve(FEEDBACK_LOG_PATH));
+  const useSQLite = options.projectKey == null && !options.humanOnly && (!logPath || path.resolve(resolvedPath) === path.resolve(FEEDBACK_LOG_PATH));
   // Prefer caller-supplied entries (dashboard already bounded the read).
   let entries = Array.isArray(options.entries)
     ? options.entries.slice()
@@ -2259,14 +3102,26 @@ function analyzeFeedback(logPath, options = {}) {
       maxLines: Number(options.maxLines) > 0 ? Number(options.maxLines) : 20_000,
       maxBytes: Number(options.maxBytes) > 0 ? Number(options.maxBytes) : 4 * 1024 * 1024,
     });
+  if (options.projectKey != null && !Array.isArray(options.entries)) entries = require('./project-catalog').readProjectRows(feedbackDir, 'feedback-log.jsonl', options);
   const rawTotal = entries.length;
+  let guessedThumbs = 0;
   if (options.humanOnly) {
-    entries = entries.filter((entry) => normalizeReviewOrigin(entry.reviewOrigin) === 'human');
+    // A person's thumbs only: rows guessed from prompt history (claude-history-sync / auto-capture-fallback) are
+    // stored as reviewOrigin "human" but were never typed as a thumb, so they are left out unless strictHuman: false.
+    const { isCountedHumanFeedback, isLegacyMcpCapture, isCountedPersonFeedback } = require('./human-feedback');
+    const isHostedLegacy = (entry) => Boolean(options.includeLegacyHostedMcp && isLegacyMcpCapture(entry));
+    const isRelayedOrigin = (entry) => normalizeReviewOrigin(entry.reviewOrigin) === 'agent_relayed';
+    const human = entries.filter((entry) => normalizeReviewOrigin(entry.reviewOrigin) === 'human' || isRelayedOrigin(entry) || isHostedLegacy(entry));
+    const counted = human.filter((entry) => isCountedPersonFeedback(entry, options) || isCountedHumanFeedback(entry));
+    guessedThumbs = human.length - counted.length;
+    entries = options.strictHuman === false ? human : counted;
   }
   const fallback = getSQLiteFallback(useSQLite, entries);
   if (fallback) return fallback;
 
-  const diagnosticEntries = readDiagnosticEntries(path.join(feedbackDir, 'diagnostic-log.jsonl'));
+  const diagnosticEntries = options.projectKey != null
+    ? require('./project-catalog').readProjectRows(feedbackDir, 'diagnostic-log.jsonl', options)
+    : readDiagnosticEntries(path.join(feedbackDir, 'diagnostic-log.jsonl'));
   const summary = summarizeFeedbackEntries(entries);
   const { skills, tags, criteria, samples, blocked, positive, negative } = summary;
   const total = positive + negative;
@@ -2274,15 +3129,22 @@ function analyzeFeedback(logPath, options = {}) {
   const recent = entries.slice(-20);
   const recentPos = recent.filter((e) => e.signal === 'positive').length;
   const recentRate = roundedRate(recentPos, recent.length);
-  const { rate7d, rate30d, trend, windows } = feedbackWindows(entries, positive, total);
+  const { rate7d, rate30d, trend: windowTrend, windows } = feedbackWindows(entries, positive, total);
+  // One trend, computed once, so the report never says "improving" in one field and "DECLINING" in another
+  // (Igor, 1 Dec 2026). The last 20 against lifetime decides once there are 10+ older signals to compare
+  // with; before that the last 20 are the lifetime, so 7 days against 30 decides.
+  const trendBasis = recent.length >= 10 && entries.length - recent.length >= 10 ? 'last-20-vs-lifetime' : '7d-vs-30d';
+  const trend = trendBasis === 'last-20-vs-lifetime'
+    ? (recentRate < approvalRate - 0.1 ? 'degrading' : recentRate > approvalRate + 0.1 ? 'improving' : 'stable')
+    : windowTrend;
   const recs = { messages: [], remediations: [] };
 
   addSkillRecs(skills, recs);
   addTagRecs(tags, recs);
-  addTrendRecs({ recent, recentRate, approvalRate, trend, rate7d, rate30d }, recs);
-  const boostedRisk = addRiskRecs(paths.FEEDBACK_DIR, recs);
+  addTrendRecs({ recent, recentRate, approvalRate, trend, trendBasis, rate7d, rate30d }, recs);
+  const boostedRisk = options.projectKey != null ? null : addRiskRecs(paths.FEEDBACK_DIR, recs);
   const diagnostics = aggregateFailureDiagnostics([...entries, ...diagnosticEntries]);
-  const delegation = addDelegationRecs(paths.FEEDBACK_DIR, recs);
+  const delegation = options.projectKey != null ? null : addDelegationRecs(paths.FEEDBACK_DIR, recs);
   addDiagnosticRecs(diagnostics, recs);
 
   return normalizeAnalysisShape({
@@ -2293,6 +3155,19 @@ function analyzeFeedback(logPath, options = {}) {
     recentRate,
     windows,
     trend,
+    trendBasis,
+    // Hand-given thumbs against ones a hook or sync wrote from scraped text (auto-capture-fallback, history sync).
+    origin: (() => {
+      const { isCountedHumanFeedback, isLegacyMcpCapture } = require('./human-feedback');
+      const rated = entries.filter((e) => e.signal === 'positive' || e.signal === 'negative');
+      const { isAgentRelayedFeedback, isCountedPersonFeedback } = require('./human-feedback');
+      const isRelayed = (e) => isAgentRelayedFeedback(e)
+        || Boolean(options.includeLegacyHostedMcp && isLegacyMcpCapture(e));
+      const handEntries = rated.filter((e) => isCountedPersonFeedback(e, options));
+      const relayed = handEntries.filter(isRelayed).length;
+      const hand = handEntries.length;
+      return { hand, direct: hand - relayed, relayed, auto: rated.length - hand };
+    })(),
     skills,
     tags,
     rubric: {
@@ -2307,6 +3182,8 @@ function analyzeFeedback(logPath, options = {}) {
     actionableRemediations: recs.remediations,
     rawTotal,
     excludedTotal: rawTotal - entries.length,
+    // Rows guessed from prompt history, stored as human but never typed as a thumb: shown apart, never in the rates.
+    guessedThumbs,
   });
 }
 
@@ -2562,11 +3439,20 @@ function writePreventionRules(filePath, minOccurrences = 2) {
 
 function feedbackSummary(recentN = 20, options = {}) {
   const { FEEDBACK_LOG_PATH } = getFeedbackPaths(options);
-  let entries = readJSONL(FEEDBACK_LOG_PATH);
+  const allEntries = require('./project-catalog').readProjectRows(path.dirname(FEEDBACK_LOG_PATH), 'feedback-log.jsonl', options);
+  const rawCount = allEntries.length;
+  let entries = allEntries;
+  const { isCountedHumanFeedback, isLegacyMcpCapture } = require('./human-feedback');
   if (options.humanOnly) {
-    entries = entries.filter((entry) => normalizeReviewOrigin(entry.reviewOrigin) === 'human');
+    const { isCountedPersonFeedback } = require('./human-feedback');
+    entries = entries.filter((entry) =>
+      isCountedPersonFeedback(entry, options)
+      || (options.strictHuman === false && normalizeReviewOrigin(entry.reviewOrigin) === 'human'));
   }
   if (entries.length === 0) {
+    if (rawCount > 0) {
+      return `## Feedback Summary\n0 counted thumbs (${rawCount} recorded, ${rawCount} not counted).`;
+    }
     return '## Feedback Summary\nNo feedback recorded yet.';
   }
 
@@ -2575,7 +3461,16 @@ function feedbackSummary(recentN = 20, options = {}) {
   const negative = recent.filter((e) => e.signal === 'negative').length;
   const pct = Math.round((positive / recent.length) * 100);
 
-  const analysis = analyzeFeedback(FEEDBACK_LOG_PATH, { humanOnly: options.humanOnly });
+  const analysis = analyzeFeedback(FEEDBACK_LOG_PATH, options);
+
+  const { isAgentRelayedFeedback } = require('./human-feedback');
+  const isRelayed = (e) => isAgentRelayedFeedback(e)
+    || Boolean(options.includeLegacyHostedMcp && isLegacyMcpCapture(e));
+  const relayedCount = recent.filter(isRelayed).length;
+  const nonRelayed = recent.filter((e) => !isRelayed(e));
+  const agentCount = nonRelayed.filter((e) => e.actor === 'agent').length;
+  const directCount = nonRelayed.length - agentCount;
+  const sourceLine = `- Source: ${recent.length} thumbs: ${directCount} direct, ${relayedCount} passed on by Claude${agentCount > 0 ? `, ${agentCount} by agents` : ''}`;
 
   const lines = [
     `## Feedback Summary (last ${recent.length})`,
@@ -2583,6 +3478,7 @@ function feedbackSummary(recentN = 20, options = {}) {
     `- Negative: ${negative}`,
     `- Approval: ${pct}%`,
     `- Overall approval: ${Math.round(analysis.approvalRate * 100)}%`,
+    sourceLine,
   ];
 
   if (analysis.delegation) {
@@ -2633,6 +3529,7 @@ function runCli() {
       whatWentWrong: args['what-went-wrong'],
       whatToChange: args['what-to-change'],
       whatWorked: args['what-worked'],
+      reason: args.reason,
       rubricScores: args['rubric-scores'],
       guardrails: args.guardrails,
       tags: args.tags,
@@ -2795,6 +3692,7 @@ function buildCorrectiveActionsReminder(correctiveActions = []) {
 }
 
 module.exports = {
+  scrubSelfUnblockAdvice,
   captureFeedback: captureFeedbackIdempotent,
   emitAnonymousFeedbackPing,
   buildFeedbackSourceIdentity,
@@ -2806,6 +3704,8 @@ module.exports = {
   feedbackSummary,
   listEnforcementMatrix,
   readJSONL,
+  renderRecentThumbs,
+  syncRecentThumbsFromLog,
   appendDiagnosticRecord,
   readDiagnosticEntries,
   getFeedbackPaths,

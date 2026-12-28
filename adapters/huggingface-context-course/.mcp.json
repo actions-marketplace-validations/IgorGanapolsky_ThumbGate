@@ -2,7 +2,7 @@
   "mcpServers": {
     "thumbgate": {
       "command": "npx",
-      "args": ["--yes", "--package", "thumbgate@1.37.3", "thumbgate", "serve"]
+      "args": ["--yes", "--package", "thumbgate@latest", "thumbgate", "serve"]
     }
   },
   "hooks": {
@@ -11,11 +11,21 @@
       "args": [
         "--yes",
         "--package",
-        "thumbgate@1.37.3",
+        "thumbgate@latest",
         "thumbgate",
         "gate-check"
       ]
+    },
+    "userPromptSubmit": {
+      "command": "npx",
+      "args": [
+        "--yes",
+        "--package",
+        "thumbgate@latest",
+        "thumbgate",
+        "hook-auto-capture"
+      ]
     }
   },
-  "notes": "Claude Code MCP config with ThumbGate gates for Hugging Face Context Course exercises. PreToolUse hook gates all tool calls. All configs pin thumbgate@1.37.3. See HF_CONTEXT.md for unit-by-unit integration guide."
+  "notes": "Claude Code MCP config with ThumbGate gates for Hugging Face Context Course exercises. PreToolUse hook gates all tool calls. All configs run thumbgate@latest. See HF_CONTEXT.md for unit-by-unit integration guide."
 }

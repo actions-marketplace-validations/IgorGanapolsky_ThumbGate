@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>ThumbGate pipeline compass | Design → implement → evaluate → deploy</title>
   <meta name="description" content="TradeMaster-style 6-module loop mapped onto ThumbGate: wire, lessons, promote, evaluate, deploy. Pipeline first, algorithms second. Not an RL trading platform." />
-  <link rel="canonical" href="https://thumbgate.ai/guides/pipeline-compass" />
+  <meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
+<link rel="canonical" href="https://thumbgate.ai/guides/pipeline-compass" />
   <link rel="llm-context" href="/llm-context.md" type="text/markdown" />
   <link rel="icon" type="image/png" href="/thumbgate-icon.png" />
   <style>
@@ -23,8 +25,8 @@
     <p class="muted">Guide · Evaluation</p>
     <h1>Pipeline first. Algorithms second.</h1>
     <p>Tom Dörr pointed at <a href="https://github.com/TradeMaster-NTU/TradeMaster">TradeMaster</a>: a full design → implement → evaluate → deploy loop for RL trading. ThumbGate is not a trading gym. The transferable piece is the <strong>named 6-module compass</strong> over the surfaces we already have.</p>
-    <pre>npx thumbgate compass
-npx thumbgate compass --json</pre>
+    <pre>thumbgate compass
+thumbgate compass --json</pre>
     <table>
       <tr><th>TradeMaster module</th><th>ThumbGate axis</th><th>What we measure</th></tr>
       <tr><td>Data</td><td>Data</td><td>feedback-log.jsonl rows</td></tr>

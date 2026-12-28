@@ -99,7 +99,7 @@ test('learn hub has article cards with titles, descriptions, tags, and a buyer-q
 
 test('learn hub has CTA with npx install command', () => {
   const html = readFile(learnHubPath);
-  assert.match(html, /npx thumbgate init/);
+  assert.match(html, /thumbgate init/);
 });
 
 test('learn hub has nav with links to main site and guide', () => {
@@ -134,7 +134,7 @@ test('force-push article has canonical URL', () => {
 
 test('force-push article has install CTA', () => {
   const html = readFile(path.join(learnDir, 'stop-ai-agent-force-push.html'));
-  assert.match(html, /npx thumbgate init/);
+  assert.match(html, /thumbgate init/);
 });
 
 test('force-push article has breadcrumb back to learn hub', () => {
@@ -180,7 +180,7 @@ test('vibe-coding article has canonical and OG tags', () => {
 
 test('vibe-coding article has install CTA', () => {
   const html = readFile(path.join(learnDir, 'vibe-coding-safety-net.html'));
-  assert.match(html, /npx thumbgate init/);
+  assert.match(html, /thumbgate init/);
 });
 
 test('vibe-coding article has related links', () => {
@@ -231,7 +231,7 @@ test('mcp-gates article has canonical and OG tags', () => {
 
 test('mcp-gates article has install CTA', () => {
   const html = readFile(path.join(learnDir, 'mcp-pre-action-checks-explained.html'));
-  assert.match(html, /npx thumbgate init/);
+  assert.match(html, /thumbgate init/);
 });
 
 test('mcp-gates article lists supported agents', () => {
@@ -277,7 +277,7 @@ test('agent-harness article has canonical and OG tags', () => {
 
 test('agent-harness article has install CTA', () => {
   const html = readFile(path.join(learnDir, 'agent-harness-pattern.html'));
-  assert.match(html, /npx thumbgate init/);
+  assert.match(html, /thumbgate init/);
 });
 
 test('agent-harness article has breadcrumb back to learn hub', () => {
@@ -335,9 +335,12 @@ test('persistent-memory article has three memory types table', () => {
   assert.match(html, /Procedural/);
 });
 
-test('persistent-memory article covers Thompson Sampling', () => {
+test('persistent-memory article explains how memory turns into checks without a Thompson Sampling claim', () => {
+  // 12 Dec 2026 audit: Thompson Sampling is not in the gate path, so the article says how promotion really works.
   const html = readFile(path.join(learnDir, 'ai-agent-persistent-memory.html'));
-  assert.match(html, /Thompson Sampling/);
+  assert.match(html, /How memory turns into checks/);
+  assert.match(html, /THUMBGATE_THUMBS_DOWN_BLOCKS=1/);
+  assert.doesNotMatch(html, /uses Thompson Sampling/);
 });
 
 test('persistent-memory article mentions SQLite and FTS5', () => {
@@ -348,13 +351,15 @@ test('persistent-memory article mentions SQLite and FTS5', () => {
 
 test('persistent-memory article has install CTA', () => {
   const html = readFile(path.join(learnDir, 'ai-agent-persistent-memory.html'));
-  assert.match(html, /npx thumbgate init/);
+  assert.match(html, /thumbgate init/);
 });
 
 test('persistent-memory article routes high-intent readers to the single paid offer', () => {
   const html = readFile(path.join(learnDir, 'ai-agent-persistent-memory.html'));
-  assert.match(html, /Get the \$499 managed workflow gate/);
-  assert.match(html, /\/diagnostic\?utm_source=learn&amp;utm_medium=persistent_memory_article/);
+  // The $499 managed gate is retired (410); high-intent readers request a team pilot.
+  assert.match(html, />Request a team pilot</);
+  assert.match(html, /\/pilot\?utm_source=learn&amp;utm_medium=persistent_memory_article/);
+  assert.doesNotMatch(html, /href="\/diagnostic|Get the \$499 managed workflow gate/);
   assert.match(html, /cta_id=learn_persistent_memory_managed_gate/);
   assert.doesNotMatch(html, /buy\.stripe\.com|paypal\.com\/ncp\/payment/);
   assert.doesNotMatch(html, /\/checkout\/pro|#workflow-sprint-intake/);
@@ -461,7 +466,7 @@ test('key learn articles include TL;DR and sticky CTA markup', () => {
     const html = readFile(path.join(learnDir, file));
     assert.match(html, /class="tldr"/, `${file} missing TL;DR hook`);
     assert.match(html, /class="sticky-cta"/, `${file} missing sticky CTA hook`);
-    assert.match(html, /npx thumbgate init/, `${file} missing install CTA content`);
+    assert.match(html, /thumbgate init/, `${file} missing install CTA content`);
   }
 });
 

@@ -4,6 +4,14 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ThumbGate — Lessons Learned</title>
+<meta name="description" content="Lessons ThumbGate learned from real AI coding agent feedback: blocked actions, gate activity and the rules that prevent repeat mistakes.">
+<meta property="og:title" content="ThumbGate — Lessons Learned">
+<meta property="og:description" content="Lessons ThumbGate learned from real AI coding agent feedback: blocked actions, gate activity and the rules that prevent repeat mistakes.">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://thumbgate.ai/lessons">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="robots" content="noindex">
+<link rel="canonical" href="https://thumbgate.ai/lessons">
 <link rel="icon" type="image/png" href="/thumbgate-icon.png">
 <link rel="apple-touch-icon" href="/assets/brand/thumbgate-mark.svg">
 <script defer data-domain="thumbgate.ai" src="https://plausible.io/js/script.js"></script>
@@ -45,15 +53,18 @@
   .container { max-width: 1060px; margin: 0 auto; padding: 0 24px; }
 
   /* NAV */
-  nav { position: sticky; top: 0; z-index: 50; background: rgba(10,10,11,0.85); backdrop-filter: blur(12px); border-bottom: 1px solid var(--border); padding: 14px 0; }
-  nav .container { display: flex; justify-content: space-between; align-items: center; }
-  .nav-logo { font-weight: 700; font-size: 15px; color: var(--text); text-decoration: none; display: inline-flex; align-items: center; gap: 8px; }
-  .nav-logo .logo-mark { width: 28px; height: 28px; display: block; }
-  .nav-links { display: flex; gap: 16px; align-items: center; }
-  .nav-links a { color: var(--text-muted); text-decoration: none; font-size: 13px; }
-  .nav-links a:hover { color: var(--text); }
-  .nav-links a.active { color: var(--cyan); }
-
+  nav.app-top-nav { position: sticky; top: 0; z-index: 50; background: rgba(8, 11, 16, 0.88); backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px); border-bottom: 1px solid rgba(39, 50, 70, 0.75); padding: 8px 0; }
+  nav.app-top-nav .container { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: nowrap; }
+  nav.app-top-nav .nav-logo { font-weight: 700; font-size: 16px; letter-spacing: -0.02em; color: #f5f7fb; text-decoration: none; display: inline-flex; align-items: center; gap: 10px; min-height: 44px; flex-shrink: 0; white-space: nowrap; }
+  nav.app-top-nav .nav-logo:hover { color: #ffffff; }
+  nav.app-top-nav .nav-logo .logo-mark { width: 28px; height: 28px; display: block; flex-shrink: 0; }
+  nav.app-top-nav .nav-links { display: flex; gap: 6px; align-items: center; flex-wrap: nowrap; }
+  nav.app-top-nav .nav-tab { color: #9ca8ba; text-decoration: none; font-size: 14px; font-weight: 600; display: inline-flex; align-items: center; justify-content: center; min-height: 44px; min-width: 44px; padding: 0 14px; border-radius: 999px; border: 1px solid transparent; transition: color 0.16s ease, background 0.16s ease, border-color 0.16s ease; white-space: nowrap; }
+  nav.app-top-nav .nav-tab:hover { color: #f5f7fb; background: rgba(255, 255, 255, 0.05); }
+  nav.app-top-nav .nav-tab.active { color: #f5f7fb; background: rgba(56, 215, 255, 0.12); border-color: rgba(56, 215, 255, 0.34); }
+  nav.app-top-nav .nav-github { color: #9ca8ba; text-decoration: none; display: inline-flex; align-items: center; justify-content: center; width: 44px; height: 44px; min-width: 44px; min-height: 44px; border-radius: 999px; border: 1px solid rgba(39, 50, 70, 0.65); background: rgba(17, 22, 31, 0.55); transition: color 0.16s ease, border-color 0.16s ease, background 0.16s ease; flex-shrink: 0; }
+  nav.app-top-nav .nav-github:hover { color: #f5f7fb; border-color: rgba(56, 215, 255, 0.45); background: rgba(56, 215, 255, 0.1); }
+  @media (max-width: 640px) { nav.app-top-nav .container { padding-left: 14px; padding-right: 14px; gap: 8px; } nav.app-top-nav .nav-logo { font-size: 15px; gap: 8px; } nav.app-top-nav .nav-links { gap: 4px; } nav.app-top-nav .nav-tab { font-size: 13px; padding: 0 10px; } }
   /* STATS */
   .stats-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 32px 0; }
   .stat-card { background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; transition: border-color 0.15s, transform 0.1s; cursor: pointer; }
@@ -190,36 +201,48 @@
     .rule-meta { flex-direction: column; gap: 8px; }
   }
 
-  /* Feedback widget */
+  /* Feedback dialog: reason chips, optional note, submit stays off until a reason is chosen. */
   .feedback-widget { position: fixed; bottom: 20px; right: 20px; z-index: 1000; }
-  .feedback-toggle { background: var(--cyan); color: var(--bg); border: none; border-radius: 50px; padding: 12px 20px; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 12px rgba(34,211,238,0.3); transition: transform 0.15s; }
-  .feedback-toggle:hover { transform: scale(1.05); }
-  .feedback-panel { display: none; position: absolute; bottom: 56px; right: 0; width: 340px; background: var(--bg-card); border: 1px solid var(--border); border-radius: 12px; padding: 20px; box-shadow: 0 8px 24px rgba(0,0,0,0.4); }
-  .feedback-panel.open { display: block; }
-  .feedback-panel h3 { font-size: 15px; margin-bottom: 12px; }
-  .feedback-panel textarea { width: 100%; min-height: 80px; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 10px; font-size: 13px; font-family: inherit; resize: vertical; }
-  .feedback-panel textarea:focus { outline: none; border-color: var(--cyan); }
-  .feedback-panel select { width: 100%; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; color: var(--text); padding: 8px 10px; font-size: 13px; margin: 8px 0; }
-  .feedback-submit { background: var(--cyan); color: var(--bg); border: none; border-radius: 8px; padding: 10px 20px; font-size: 13px; font-weight: 600; cursor: pointer; width: 100%; margin-top: 8px; }
-  .feedback-submit:hover { opacity: 0.85; }
-  .feedback-submit:disabled { opacity: 0.5; cursor: not-allowed; }
-  .feedback-success { color: var(--green); font-size: 13px; text-align: center; padding: 12px 0; }
+  .feedback-toggle { background: var(--cyan); color: var(--bg); border: none; border-radius: 50px; padding: 12px 20px; font-size: 14px; font-weight: 600; cursor: pointer; box-shadow: 0 4px 12px rgba(34,211,238,0.3); }
+  .feedback-backdrop { display: none; position: fixed; inset: 0; z-index: 1000; background: rgba(0,0,0,0.55); border: 0; padding: 0; }
+  .feedback-widget.is-open .feedback-backdrop { display: block; }
+  .feedback-panel { display: none; position: fixed; left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(440px, calc(100vw - 32px)); max-height: calc(100svh - 32px); overflow: auto; background: var(--bg-card); border: 1px solid var(--border); border-radius: 16px; padding: 20px; box-shadow: 0 22px 80px rgba(0,0,0,0.45); z-index: 1001; }
+  .feedback-widget.is-open .feedback-panel { display: block; }
+  .feedback-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 14px; }
+  .feedback-panel h3 { font-size: 18px; margin: 0; letter-spacing: -0.02em; }
+  .feedback-close { background: transparent; color: var(--text-muted); border: 0; font-size: 22px; line-height: 1; cursor: pointer; padding: 4px 8px; }
+  .feedback-chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+  .feedback-chip { background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 999px; padding: 8px 12px; font-size: 13px; line-height: 18px; cursor: pointer; font-family: inherit; }
+  .feedback-chip[aria-pressed="true"] { background: rgba(34,211,238,0.16); border-color: var(--cyan); }
+  .feedback-chip:focus-visible, .feedback-close:focus-visible, .feedback-submit:focus-visible, .feedback-panel textarea:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+  .feedback-panel textarea { width: 100%; min-height: 96px; background: var(--bg); border: 1px solid var(--border); border-radius: 10px; color: var(--text); padding: 12px; font-size: 14px; font-family: inherit; resize: vertical; }
+  .feedback-note { color: var(--text-muted); font-size: 12px; line-height: 1.5; margin: 8px 0 14px; }
+  .feedback-actions { display: flex; justify-content: flex-end; }
+  .feedback-submit { background: var(--cyan); color: var(--bg); border: none; border-radius: 8px; padding: 10px 18px; font-size: 13px; font-weight: 600; cursor: pointer; }
+  .feedback-submit:disabled { opacity: 0.45; cursor: not-allowed; }
+  .feedback-success { color: var(--green); font-size: 13px; margin-top: 12px; }
+  @media (max-width: 480px) {
+    .feedback-panel { padding: 16px; border-radius: 14px; }
+    .feedback-chip { padding: 10px 12px; }
+  }
 
 </style>
+<script src="/project-switcher.js?v=20261127"></script>
 </head>
 <body>
 
-<nav>
+<!-- __SIGNED_IN_APP_NAV_START__ -->
+<nav class="app-top-nav" aria-label="Primary navigation">
   <div class="container">
-    <a href="/dashboard" class="nav-logo"><img src="/assets/brand/thumbgate-mark-inline-v3.svg" alt="ThumbGate" class="logo-mark" width="28" height="28"><span class="logo-text">ThumbGate</span></a>
+    <a href="/" class="nav-logo" aria-label="ThumbGate home"><img src="/assets/brand/thumbgate-mark-inline-v3.svg" alt="" class="logo-mark" width="28" height="28"><span class="logo-text">ThumbGate</span></a>
     <div class="nav-links">
-      <a href="/dashboard">Dashboard</a>
-      <a href="/lessons" class="active">Lessons</a>
-      <a href="/">Landing Page</a>
-      <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub</a>
+      <a href="/dashboard" class="nav-tab">Dashboard</a>
+      <a href="/lessons" class="nav-tab active" aria-current="page">Lessons</a>
+      <a href="https://github.com/IgorGanapolsky/ThumbGate" class="nav-github" target="_blank" rel="noopener" aria-label="GitHub" title="GitHub"><svg viewBox="0 0 16 16" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27s1.36.09 2 .27c1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.01 8.01 0 0 0 16 8c0-4.42-3.58-8-8-8Z"/></svg></a>
     </div>
   </div>
 </nav>
+<!-- __SIGNED_IN_APP_NAV_END__ -->
 
 <div class="container">
   <div style="margin:32px 0 24px;padding:24px;background:linear-gradient(135deg,rgba(167,139,250,0.08),rgba(34,211,238,0.05));border:1px solid rgba(167,139,250,0.2);border-radius:12px;">
@@ -365,12 +388,14 @@
     <div class="pro-badge" id="proBadge" style="display:none;">
       <h3>Unlock Full Insights</h3>
       <p>DPO training data export, effectiveness charts, pattern clustering, weekly auto-digests, and a learned intervention policy trained from feedback, audits, and diagnostics.</p>
-      <a href="/#pricing">Get Pro — $19/mo</a>
+      <a href="/pilot">Request a team pilot</a>
     </div>
   </div>
 </div>
 
 <script>
+function projectFetch(input, init) { return fetch(window.ThumbGateProjects.url(input), init); }
+
 var allRules = [];
 var allTimeline = [];
 var isDemo = true;
@@ -382,22 +407,25 @@ var currentImprovementSeries = [];
 const BOOTSTRAP_API_KEY = __LESSONS_BOOTSTRAP_KEY__;
 const LOCAL_PRO_BOOTSTRAP = __LESSONS_BOOTSTRAP_ENABLED__;
 
-function escHtml(s) { var d = document.createElement('div'); d.textContent = s; return d.innerHTML; }
+function escHtml(s) {
+  // Escape quotes too: values land in attributes and inline handlers, where textContent->innerHTML alone is not enough.
+  return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 function escAttr(s) { return escHtml(String(s || '')).replace(/"/g, '&quot;'); }
 
-let ACTIVE_PROJECT_DIR = '';
+let ACTIVE_PROJECT_KEY = '';
 try {
   var urlParams = new URLSearchParams(window.location.search);
-  ACTIVE_PROJECT_DIR = urlParams.get('project') || '';
+  ACTIVE_PROJECT_KEY = urlParams.get('project') || '';
 } catch (e) {}
 
 function preserveProjectQueryParams() {
-  if (!ACTIVE_PROJECT_DIR) return;
+  if (!ACTIVE_PROJECT_KEY) return;
   var links = document.querySelectorAll('a[href^="/dashboard"], a[href^="/lessons"], a[href="/"]');
   links.forEach(function(link) {
     try {
       var url = new URL(link.href, window.location.origin);
-      url.searchParams.set('project', ACTIVE_PROJECT_DIR);
+      url.searchParams.set('project', ACTIVE_PROJECT_KEY);
       link.href = url.pathname + url.search + url.hash;
     } catch (e) {}
   });
@@ -406,9 +434,12 @@ function preserveProjectQueryParams() {
 window.addEventListener('DOMContentLoaded', preserveProjectQueryParams);
 
 function getHeaders() {
-  var headers = { 'Authorization': 'Bearer ' + API_KEY, 'Content-Type': 'application/json' };
-  if (ACTIVE_PROJECT_DIR) {
-    headers['x-thumbgate-project-dir'] = ACTIVE_PROJECT_DIR;
+  var headers = { 'Content-Type': 'application/json' };
+  if (API_KEY) {
+    headers['Authorization'] = 'Bearer ' + API_KEY;
+  }
+  if (ACTIVE_PROJECT_KEY) {
+    headers['x-thumbgate-project'] = ACTIVE_PROJECT_KEY;
   }
   return headers;
 }
@@ -424,6 +455,22 @@ function setMode(message, demoMode) {
   el.textContent = message;
   el.style.borderColor = demoMode ? 'var(--border)' : 'rgba(74,222,128,0.25)';
   el.style.color = demoMode ? 'var(--text-muted)' : 'var(--green)';
+}
+
+// Free plan: lesson search and the timeline are Pro features. The message names the plan and links to checkout.
+function setProRequiredMode() {
+  isDemo = false;
+  var el = document.getElementById('lessonsMode');
+  if (!el) return;
+  el.textContent = 'Free plan — your lessons are saved, but searching them here is a Pro feature. ';
+  var link = document.createElement('a');
+  link.href = 'https://thumbgate.ai/checkout/pro?utm_source=local_dashboard&utm_medium=lessons_page&utm_content=pro_required';
+  link.textContent = 'Upgrade to Pro ($19/mo)';
+  link.setAttribute('data-upgrade-link', 'lessons');
+  link.style.cssText = 'color:var(--cyan);font-weight:600;';
+  el.appendChild(link);
+  el.style.borderColor = 'rgba(56,215,255,0.3)';
+  el.style.color = 'var(--text)';
 }
 
 function formatDate(value) {
@@ -584,7 +631,7 @@ function renderRules(rules) {
     return '<div class="rule-card" data-rule-id="' + escHtml(r.id || '') + '">' +
       '<div class="rule-header">' +
         '<div class="rule-title"><a href="/lessons/' + encodeURIComponent(r.id || '') + '" style="color:inherit;text-decoration:none" onmouseover="this.style.color=\'var(--cyan)\'" onmouseout="this.style.color=\'inherit\'">' + escHtml(r.title || r.id || 'Rule') + '</a></div>' +
-        '<span class="rule-severity ' + sev + '">' + sev + '</span>' +
+        '<span class="rule-severity ' + escHtml(sev) + '">' + escHtml(sev) + '</span>' +
       '</div>' +
       (r.context ? '<div class="rule-context">' + escHtml(r.context) + '</div>' : '') +
       '<div class="rule-meta">' +
@@ -604,10 +651,10 @@ function renderTimeline(items) {
     var emoji = sig === 'up' ? '👍' : '👎';
     var fbId = item.feedbackId || item.id || '';
     return '<div class="timeline-item" data-feedback-id="' + escHtml(fbId) + '">' +
-      '<div class="timeline-dot ' + sig + '"></div>' +
+      '<div class="timeline-dot ' + escHtml(sig) + '"></div>' +
       '<div class="timeline-card">' +
         '<div class="timeline-header">' +
-          '<span class="timeline-signal ' + sig + '">' + emoji + ' ' + (sig === 'up' ? 'Positive' : 'Negative') + '</span>' +
+          '<span class="timeline-signal ' + escHtml(sig) + '">' + emoji + ' ' + (sig === 'up' ? 'Positive' : 'Negative') + '</span>' +
           '<span class="timeline-date">' + escHtml(item.date || '') + '</span>' +
         '</div>' +
         '<div class="timeline-context"><a href="/lessons/' + encodeURIComponent(item.feedbackId || '') + '" style="color:inherit;text-decoration:none" onmouseover="this.style.color=\'var(--cyan)\'" onmouseout="this.style.color=\'inherit\'">' + escHtml(item.context || item.title || '') + '</a></div>' +
@@ -705,6 +752,15 @@ function renderImprovementMetrics(stats, data) {
     return;
   }
 
+  if (!data) {
+    summary.textContent = 'Improvement trends are still being prepared. Refresh in half a minute.';
+    grid.innerHTML = '';
+    currentImprovementSeries = [];
+    chart.innerHTML = '<div class="empty" style="grid-column:1 / -1;">Not ready yet.</div>';
+    updateMetricsSelection();
+    return;
+  }
+
   var gateStats = (data && data.gateStats) || {};
   var gateAudit = (data && data.gateAudit) || {};
   var liveMetrics = (data && data.liveMetrics) || {};
@@ -726,6 +782,10 @@ function renderImprovementMetrics(stats, data) {
   var blocked = gateStats.blocked || 0;
   var resolvedCount = decisionLoop.resolvedCount || 0;
 
+  if (window.ThumbGateProjects.selected && data.decisions === null) {
+    summary.textContent = 'Decision metrics are unavailable for this project. The chart shows recorded project feedback and gate decisions.';
+    grid.textContent = 'Unavailable for this project';
+  } else {
   summary.textContent = 'ThumbGate is auto-routing ' + fastPathRate + '% of tracked decisions while holding override rate at ' + overrideRate + '% and rollback rate at ' + rollbackRate + '% across '
     + resolvedCount + ' resolved decision' + (resolvedCount === 1 ? '' : 's') + '. Feedback approval is ' + approvalRate + '%, and gates still recorded ' + blocked + ' deny decision' + (blocked === 1 ? '' : 's') + '.';
 
@@ -737,6 +797,8 @@ function renderImprovementMetrics(stats, data) {
   ].map(function(tile) {
     return '<div class="metric-tile"><div class="metric-kicker">' + escHtml(tile.label) + '</div><div class="metric-number ' + escHtml(tile.tone) + '">' + escHtml(tile.value) + '</div><div class="metric-note">' + escHtml(tile.note) + '</div></div>';
   }).join('');
+
+  }
 
   var gateDays = {};
   ((gateAudit.days) || []).forEach(function(day) {
@@ -965,19 +1027,33 @@ var demoTimeline = [
   { signal: 'down', context: 'Spent 45min on code when curl would have diagnosed in 30s', date: '3 days ago', learned: 'curl first, never edit .env' },
 ];
 
+async function submitLessonsTalkToUs(btn) {
+  var wrap = btn.closest('[data-talk-wrap]'), emailEl = wrap && wrap.querySelector('[data-talk-email]'), statusEl = wrap && wrap.querySelector('[data-talk-status]');
+  btn.disabled = true;
+  try {
+    var res = await projectFetch('/v1/intake/workflow-sprint', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ email: (emailEl && emailEl.value.trim()) || undefined, workflow: 'Free-tier lessons limit (Talk to us)', urgency: 'Hit free-tier limit on /lessons', planId: 'diagnostic', ctaId: 'workflow_sprint_intake', ctaPlacement: 'free_tier_limit', page: '/lessons' }) });
+    if (res.status === 400 && emailEl && emailEl.style.display === 'none') {
+      emailEl.style.display = 'inline-block'; emailEl.focus();
+      if (statusEl) statusEl.textContent = 'Enter work email, then click Talk to us.';
+      btn.disabled = false; return;
+    }
+    var data = await res.json().catch(function() { return {}; });
+    if (res.ok && data.ok) {
+      if (statusEl) statusEl.textContent = '✓ Queued — Igor will follow up directly.';
+      if (emailEl) emailEl.style.display = 'none';
+      btn.textContent = 'Request sent'; return;
+    }
+    if (statusEl) statusEl.textContent = data.detail || data.error || 'Could not queue request.';
+  } catch (_e) { if (statusEl) statusEl.textContent = 'Network error. Try again.'; }
+  btn.disabled = false;
+}
+
 function renderUpgradeWall(containerId) {
   var el = document.getElementById(containerId);
   if (!el) return;
   var wall = document.createElement('div');
   wall.style.cssText = 'position:relative;margin-top:8px;';
-  wall.innerHTML = '<div style="position:absolute;top:0;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:center;z-index:2;">' +
-    '<div style="text-align:center;background:rgba(10,10,15,0.92);border:1px solid #333;border-radius:12px;padding:28px 36px;">' +
-    '<div style="font-size:20px;font-weight:700;color:#fff;margin-bottom:8px;">Unlock your full lessons</div>' +
-    '<div style="color:#aaa;margin-bottom:16px;">Pro shows your real prevention rules, timeline, and insights.</div>' +
-    '<a href="/go/pro?utm_source=lessons" rel="noopener" ' +
-    'style="display:inline-block;background:#b85c2d;color:#fff;padding:10px 24px;border-radius:8px;text-decoration:none;font-weight:700;">Start Pro now</a>' +
-    '<div style="color:#666;font-size:12px;margin-top:10px;">npx thumbgate pro --activate --key=YOUR_KEY</div>' +
-    '</div></div>';
+  wall.innerHTML = '<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;z-index:2;"><div data-talk-wrap style="text-align:center;background:rgba(10,10,15,0.92);border:1px solid #333;border-radius:12px;padding:24px 32px;"><div style="font-size:20px;font-weight:700;color:#fff;margin-bottom:8px;">Free tier limit reached</div><div style="color:#aaa;margin-bottom:16px;">Pro shows your real prevention rules, timeline, and insights — or talk to us about wiring one workflow.</div><div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;align-items:center;"><a href="/go/pro-direct?utm_source=lessons&amp;utm_medium=wall&amp;utm_campaign=pro_upgrade&amp;cta_id=lessons_wall_pro" rel="noopener" style="display:inline-flex;align-items:center;min-height:44px;background:#b85c2d;color:#fff;padding:10px 22px;border-radius:8px;text-decoration:none;font-weight:700;">Start Pro now</a><input type="email" data-talk-email placeholder="you@company.com" aria-label="Work email" style="display:none;min-height:44px;padding:0 12px;border-radius:8px;border:1px solid #444;background:#0d1117;color:#fff;font-size:13px;"><button type="button" data-talk-to-us onclick="submitLessonsTalkToUs(this)" style="display:inline-flex;align-items:center;min-height:44px;background:transparent;border:1px solid #38bdf8;color:#38bdf8;padding:10px 18px;border-radius:8px;font-weight:700;cursor:pointer;">Talk to us</button></div><div data-talk-status style="color:#38bdf8;font-size:12px;margin-top:8px;min-height:16px;"></div><div style="color:#666;font-size:12px;margin-top:4px;">thumbgate pro --activate --key=YOUR_KEY</div></div></div>';
   el.appendChild(wall);
 }
 
@@ -1004,27 +1080,62 @@ function loadDemo() {
   document.getElementById('proBadge').style.display = 'block';
 }
 
+async function resolvePaidCookieSession() {
+  try {
+    var res = await projectFetch('/v1/auth/session', { credentials: 'include' });
+    if (!res.ok) return null;
+    var session = await res.json();
+    if (session && session.authenticated === true && (session.tier === 'Pro' || session.tier === 'Team' || session.tier === 'Enterprise')) {
+      return session;
+    }
+  } catch (_err) {}
+  return null;
+}
+
+function resolveLessonsTierName(paidSession, stats) {
+  if (paidSession && (paidSession.tier === 'Enterprise' || paidSession.tier === 'Team')) return paidSession.tier;
+  if (stats && (stats.tier === 'Enterprise' || stats.tier === 'Team')) return stats.tier;
+  if (API_KEY.startsWith('tg_op_') || API_KEY.startsWith('tg_creator_')) return 'Enterprise';
+  return 'Pro';
+}
+
+function formatLessonsModePrefix(paidSession, tierName) {
+  if (!paidSession) return 'Local ' + tierName + ' connected';
+  if (paidSession.ssoEmail) return tierName + ' connected (' + paidSession.ssoEmail + ')';
+  return tierName + ' connected';
+}
+
 async function loadLive() {
-  if (!hasBootstrapKey()) {
+  var paidSession = hasBootstrapKey() ? null : await resolvePaidCookieSession();
+  if (!hasBootstrapKey() && !paidSession) {
     loadDemo();
     return;
   }
-  API_KEY = String(BOOTSTRAP_API_KEY || '').trim();
+  API_KEY = hasBootstrapKey() ? String(BOOTSTRAP_API_KEY || '').trim() : '';
   try {
+    var reqInit = { credentials: 'include', headers: getHeaders() };
     const responses = await Promise.all([
-      fetch('/v1/feedback/stats', { headers: getHeaders() }),
-      fetch('/v1/lessons/search?limit=50', { headers: getHeaders() }),
-      fetch('/v1/search?q=*&limit=40&source=feedback', { headers: getHeaders() }),
-      fetch('/v1/dashboard', { headers: getHeaders() })
+      projectFetch('/v1/feedback/stats', reqInit),
+      projectFetch('/v1/lessons/search?limit=50', reqInit),
+      projectFetch('/v1/search?q=*&limit=40&source=feedback', reqInit),
+      projectFetch('/v1/dashboard', reqInit)
     ]);
-    if (responses.some(function(res) { return !res.ok; })) {
-      throw new Error('Local Pro bootstrap unavailable');
+    // 429 on lesson search is the free-tier limit, not an outage: say so and show how to upgrade.
+    if (responses.some(function(res) { return res.status === 429; })) {
+      var limitErr = new Error('Pro required');
+      limitErr.proRequired = true;
+      throw limitErr;
+    }
+    // The dashboard can be busy (503) while the lessons themselves are ready: show those and leave its panels out.
+    if (responses.slice(0, 3).some(function(res) { return !res.ok; })) {
+      throw new Error('Live lessons session unavailable');
     }
 
     const stats = await responses[0].json();
     const lessonsPayload = await responses[1].json();
     const feedbackPayload = await responses[2].json();
-    dashboardSnapshot = await responses[3].json();
+    dashboardSnapshot = responses[3].ok ? await responses[3].json() : null;
+    window.ThumbGateProjects.refresh(getHeaders());
 
     allRules = mapLiveRules(lessonsPayload);
     var lessonMap = new Map(allRules
@@ -1036,23 +1147,27 @@ async function loadLive() {
 
     document.getElementById('statRules').textContent = allRules.length;
     document.getElementById('statCritical').textContent = allRules.filter(function(r) { return r.severity === 'critical'; }).length;
-    document.getElementById('statBlocked').textContent = ((dashboardSnapshot.gateStats || {}).blocked || 0);
+    document.getElementById('statBlocked').textContent = dashboardSnapshot ? ((dashboardSnapshot.gateStats || {}).blocked || 0) : '–';
     document.getElementById('statTrend').textContent = ((stats.recentRate || stats.approvalRate || 0) * 100).toFixed(1) + '%';
     document.getElementById('statTrendSub').textContent = 'Live approval rate';
 
+    isDemo = false;
     renderRules(allRules);
     renderTimeline(allTimeline);
     renderInsights(dashboardSnapshot);
     renderImprovementMetrics(stats, dashboardSnapshot);
-    var isEnterprise = API_KEY.startsWith('tg_op_') || API_KEY.startsWith('tg_creator_');
-    if (stats.tier) {
-      isEnterprise = (stats.tier === 'Enterprise');
-    }
-    const tierName = isEnterprise ? 'Enterprise' : 'Pro';
+    const tierName = resolveLessonsTierName(paidSession, stats);
     document.getElementById('proBadge').style.display = 'none';
-    setMode('Local ' + tierName + ' connected — this lessons view is reading your live rules, feedback timeline, and insights.', false);
+    setMode(formatLessonsModePrefix(paidSession, tierName) + ' — this lessons view is reading your live rules, feedback timeline, and insights.'
+      + (dashboardSnapshot ? '' : ' Improvement trends are still being prepared; refresh in half a minute.'), false);
   } catch (_err) {
-    loadDemo();
+    document.getElementById('proBadge').style.display = 'none';
+    if (_err && _err.proRequired) {
+      setProRequiredMode();
+      return;
+    }
+    var fallbackTier = resolveLessonsTierName(paidSession, null);
+    setMode(formatLessonsModePrefix(paidSession, fallbackTier) + ' — live data temporarily unavailable; refresh to retry.', false);
   }
 }
 
@@ -1140,48 +1255,144 @@ loadLive().then(function() {
 });
 </script>
 
-<div class="feedback-widget">
-  <div class="feedback-panel" id="feedbackPanel">
-    <h3>Share feedback with ThumbGate team</h3>
-    <select id="feedbackCategory">
-      <option value="bug">Bug report</option>
-      <option value="feature">Feature request</option>
-      <option value="question">Question</option>
-    </select>
-    <textarea id="feedbackText" placeholder="What's on your mind? Be honest — we read every one."></textarea>
-    <button class="feedback-submit" id="feedbackSubmit" onclick="submitFeedback()">Submit</button>
-    <div id="feedbackResult"></div>
+<div class="feedback-widget" id="feedbackWidget">
+  <button class="feedback-backdrop" type="button" aria-label="Close feedback" onclick="closeFeedback()"></button>
+  <div class="feedback-panel" id="feedbackPanel" role="dialog" aria-modal="true" aria-labelledby="feedbackTitle">
+    <div class="feedback-head">
+      <h3 id="feedbackTitle">Share feedback</h3>
+      <button class="feedback-close" type="button" aria-label="Close" onclick="closeFeedback()">×</button>
+    </div>
+    <div class="feedback-chips" id="feedbackChips">
+      <button type="button" class="feedback-chip" data-reason="solved-the-task" aria-pressed="false">+ Solved the task</button>
+      <button type="button" class="feedback-chip" data-reason="followed-the-rules" aria-pressed="false">+ Followed the repo rules</button>
+      <button type="button" class="feedback-chip" data-reason="blocked-a-risky-command" aria-pressed="false">+ Blocked a risky command</button>
+      <button type="button" class="feedback-chip" data-reason="blocked-the-wrong-thing" aria-pressed="false">+ Blocked the wrong thing</button>
+      <button type="button" class="feedback-chip" data-reason="missed-the-mistake" aria-pressed="false">+ Missed the mistake</button>
+      <button type="button" class="feedback-chip" data-reason="other" aria-pressed="false">+ Other</button>
+    </div>
+    <textarea id="feedbackText" placeholder="Share details (optional)" aria-label="Share details (optional)"></textarea>
+    <p class="feedback-note">This note goes to the ThumbGate team. Pick a reason. The detail line is optional, unless Other is the only reason. Then it needs at least five characters.</p>
+    <div class="feedback-actions">
+      <button class="feedback-submit" id="feedbackSubmit" type="button" disabled onclick="submitFeedback()">Submit</button>
+    </div>
+    <div id="feedbackResult" role="status"></div>
   </div>
-  <button class="feedback-toggle" onclick="toggleFeedback()">💬 Feedback</button>
+  <button class="feedback-toggle" type="button" onclick="openFeedback()">Feedback</button>
 </div>
 <script>
-function toggleFeedback() {
-  document.getElementById('feedbackPanel').classList.toggle('open');
-  document.getElementById('feedbackResult').innerHTML = '';
+var feedbackSubmitPending = false;
+var feedbackOpener = null;
+function selectedFeedbackReasons() {
+  return Array.from(document.querySelectorAll('.feedback-chip[aria-pressed="true"]')).map(function(button) {
+    return button.getAttribute('data-reason');
+  });
 }
+function feedbackDetail() {
+  return document.getElementById('feedbackText').value.replace(/\s+/g, ' ').trim();
+}
+function feedbackFocusables() {
+  return Array.from(document.querySelectorAll('#feedbackPanel button, #feedbackPanel textarea')).filter(function(el) {
+    return !el.disabled;
+  });
+}
+function refreshFeedbackSubmit() {
+  var ids = selectedFeedbackReasons();
+  var note = feedbackDetail();
+  var ready = !feedbackSubmitPending
+    && ids.length > 0
+    && !(ids.length === 1 && ids[0] === 'other' && note.length < 5);
+  document.getElementById('feedbackSubmit').disabled = !ready;
+}
+function openFeedback() {
+  feedbackOpener = document.activeElement;
+  document.getElementById('feedbackWidget').classList.add('is-open');
+  document.getElementById('feedbackResult').textContent = '';
+  var firstChip = document.querySelector('.feedback-chip');
+  if (firstChip) firstChip.focus();
+}
+function closeFeedback() {
+  document.getElementById('feedbackWidget').classList.remove('is-open');
+  if (feedbackOpener && typeof feedbackOpener.focus === 'function') feedbackOpener.focus();
+}
+document.getElementById('feedbackChips').addEventListener('click', function(event) {
+  var button = event.target.closest('.feedback-chip');
+  if (!button) return;
+  var pressed = button.getAttribute('aria-pressed') === 'true';
+  button.setAttribute('aria-pressed', pressed ? 'false' : 'true');
+  var label = button.textContent.replace(/^\+\s*/, '').replace(/^✓\s*/, '');
+  button.textContent = pressed ? '+ ' + label : '✓ ' + label;
+  refreshFeedbackSubmit();
+});
+document.getElementById('feedbackText').addEventListener('input', refreshFeedbackSubmit);
+document.addEventListener('keydown', function(event) {
+  var open = document.getElementById('feedbackWidget').classList.contains('is-open');
+  if (!open) return;
+  if (event.key === 'Escape') {
+    closeFeedback();
+    return;
+  }
+  if (event.key !== 'Tab') return;
+  var items = feedbackFocusables();
+  if (!items.length) return;
+  var first = items[0];
+  var last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && document.activeElement === last) {
+    event.preventDefault();
+    first.focus();
+  }
+});
 async function submitFeedback() {
+  if (feedbackSubmitPending) return;
   var btn = document.getElementById('feedbackSubmit');
-  var text = document.getElementById('feedbackText').value.trim();
-  var category = document.getElementById('feedbackCategory').value;
-  if (!text) return;
-  btn.disabled = true; btn.textContent = 'Submitting...';
+  if (btn.disabled) return;
+  feedbackSubmitPending = true;
+  var reasons = selectedFeedbackReasons();
+  var details = feedbackDetail();
+  btn.disabled = true;
+  btn.textContent = 'Submitting...';
+  var result = document.getElementById('feedbackResult');
   try {
-    var res = await fetch('/api/feedback/submit', {
+    var res = await projectFetch('/api/feedback/submit', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ category: category, message: text })
+      body: JSON.stringify({ reasons: reasons, details: details })
     });
     var data = await res.json();
+    result.textContent = '';
     if (data.success) {
-      document.getElementById('feedbackResult').innerHTML = '<div class="feedback-success">Thanks! Filed as <a href="' + data.issueUrl + '" target="_blank" style="color:var(--cyan)">#' + data.issueNumber + '</a></div>';
+      var line = document.createElement('div');
+      line.className = 'feedback-success';
+      if (data.issueUrl && data.issueNumber) {
+        line.appendChild(document.createTextNode('Thanks. Filed as '));
+        var link = document.createElement('a');
+        link.href = data.issueUrl;
+        link.target = '_blank';
+        link.rel = 'noopener';
+        link.textContent = '#' + data.issueNumber;
+        line.appendChild(link);
+      } else {
+        line.textContent = 'Thanks. Saved for the ThumbGate team.';
+      }
+      result.appendChild(line);
       document.getElementById('feedbackText').value = '';
+      document.querySelectorAll('.feedback-chip').forEach(function(button) {
+        button.setAttribute('aria-pressed', 'false');
+        var label = button.textContent.replace(/^✓\s*/, '').replace(/^\+\s*/, '');
+        button.textContent = '+ ' + label;
+      });
     } else {
-      document.getElementById('feedbackResult').innerHTML = '<div style="color:var(--red);font-size:13px">Failed: ' + (data.error || 'unknown') + '</div>';
+      result.textContent = data.error || 'Could not save that note.';
     }
   } catch (e) {
-    document.getElementById('feedbackResult').innerHTML = '<div style="color:var(--red);font-size:13px">Network error. Try again.</div>';
+    result.textContent = 'Network error. Try again.';
+  } finally {
+    feedbackSubmitPending = false;
+    btn.textContent = 'Submit';
+    refreshFeedbackSubmit();
   }
-  btn.disabled = false; btn.textContent = 'Submit';
 }
 </script>
 <script src="/js/buyer-intent.js"></script>

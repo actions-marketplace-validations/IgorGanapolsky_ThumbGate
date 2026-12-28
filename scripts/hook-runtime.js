@@ -34,20 +34,34 @@ function publishedHookCommandsAvailable(version) {
   return available;
 }
 
+// A linked git worktree (or anything under .thumbgate-worktrees) is deleted after merge.
+// A hook that points inside one breaks every tool call once it is gone (23 Nov 2026).
+function isDisposableCheckout(root) {
+  const normalized = String(root).split(path.sep).join('/');
+  if (normalized.includes('/.thumbgate-worktrees/') || normalized.includes('/worktrees/')) return true;
+  try {
+    return fs.statSync(path.join(root, '.git')).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function resolveCliCommand(subcommand) {
-  // Source checkout: always use direct node command for development
+  // Source checkout: direct node command for development, but never from a disposable
+  // worktree. Those get the stable launcher at ~/.thumbgate/bin/thumbgate-hook.
   if (isSourceCheckout(PKG_ROOT)) {
+    if (isDisposableCheckout(PKG_ROOT)) {
+      return `${shellQuote(shimPath())} ${subcommand}`;
+    }
     return `node ${shellQuote(path.join(PKG_ROOT, 'bin', 'cli.js'))} ${subcommand}`;
   }
   // Prefer stable shim — always resolves @latest, survives version bumps
   if (shimInstalled()) {
     return `${shellQuote(shimPath())} ${subcommand}`;
   }
-  const version = packageVersion();
-  if (publishedHookCommandsAvailable(version)) {
-    return publishedCliShellCommand(version, [subcommand]);
-  }
-  return publishedCliShellCommand(version, [subcommand]);
+  // Both branches used to return this same command, so the npm registry lookup behind
+  // publishedHookCommandsAvailable() changed nothing and only slowed module load (up to 5 s offline).
+  return publishedCliShellCommand(packageVersion(), [subcommand]);
 }
 
 function resolveCodexCliCommand(subcommand) {
@@ -58,14 +72,9 @@ function resolveCodexCliCommand(subcommand) {
   if (isSourceCheckout(PKG_ROOT) && process.env.THUMBGATE_CODEX_USE_SOURCE_RUNTIME === '1') {
     return `node ${shellQuote(path.join(PKG_ROOT, 'bin', 'cli.js'))} ${subcommand}`;
   }
-  if (isSourceCheckout(PKG_ROOT)) {
-    return publishedCliShellCommand('latest', [subcommand]);
-  }
-  const version = packageVersion();
-  if (publishedHookCommandsAvailable(version)) {
-    return publishedCliShellCommand('latest', [subcommand]);
-  }
-  return publishedCliShellCommand('latest', [subcommand]);
+  // The stable launcher installs the verified GitHub release channel build. The npm registry copy is frozen at
+  // 1.93.0, so `npm exec thumbgate@latest` would give a new Codex user an old build without this fix.
+  return `${shellQuote(shimPath())} ${subcommand}`;
 }
 
 function buildPortableHookCommand(subcommand) {
@@ -96,6 +105,22 @@ function claimStopHookCommand() {
   return buildPortableHookCommand('claim-stop-check');
 }
 
+function observeToolResultHookCommand() {
+  return buildPortableHookCommand('observe-tool-result');
+}
+
+function toolResultScanHookCommand() {
+  return buildPortableHookCommand('tool-result-scan');
+}
+
+function antigravityNotesHookCommand() {
+  return buildPortableHookCommand('antigravity-notes');
+}
+
+function skillShellHookCommand() {
+  return buildPortableHookCommand('skill-shell-gate');
+}
+
 function statuslineCommand() {
   return buildPortableHookCommand('statusline-render');
 }
@@ -116,15 +141,44 @@ function codexCacheUpdateHookCommand() {
   return buildCodexPortableHookCommand('cache-update');
 }
 
+function codexObserveToolResultHookCommand() {
+  return buildCodexPortableHookCommand('observe-tool-result');
+}
+
 function codexStatuslineCommand() {
   return buildCodexPortableHookCommand('statusline-render');
 }
 
+// The Cursor shell gate goes through the same portable runtime as every other hook. It used to pin
+// `node <install>/scripts/cursor-shell-gate.js`; with failClosed: true, a cleared npx cache or a deleted worktree then
+// blocked every shell command in every Cursor project. The shim and the pinned npm-exec runtime cannot go missing that way.
+function cursorShellGateHookCommand() {
+  return buildPortableHookCommand('cursor-gate');
+}
+
+/** An older ThumbGate shell-gate entry that points at one install's scripts/cursor-shell-gate.js. */
+function isPinnedCursorShellGateCommand(command) {
+  return /cursor-shell-gate\.js/.test(String(command || ''));
+}
+
+/** A Cursor hook that runs one ThumbGate CLI subcommand (cursor-prompt, cursor-mcp-gate, cursor-record, cursor-stop). */
+// Portable like the Claude Code hooks: ~/.cursor/hooks.json is user-wide, so it must not point into an npx cache or
+// a disposable worktree that will be gone tomorrow (beforeMCPExecution is failClosed, so a dead path blocks MCP).
+function cursorCliHookCommand(subcommand) {
+  return buildPortableHookCommand(subcommand);
+}
+
 module.exports = {
+  antigravityNotesHookCommand,
   buildPortableHookCommand,
+  cursorCliHookCommand,
   buildCodexPortableHookCommand,
   cacheUpdateHookCommand,
   claimStopHookCommand,
+  codexObserveToolResultHookCommand,
+  observeToolResultHookCommand,
+  toolResultScanHookCommand,
+  skillShellHookCommand,
   codexCacheUpdateHookCommand,
   codexPreToolHookCommand,
   codexSessionStartHookCommand,
@@ -138,4 +192,7 @@ module.exports = {
   sessionStartHookCommand,
   statuslineCommand,
   userPromptHookCommand,
+  cursorShellGateHookCommand,
+  isPinnedCursorShellGateCommand,
+  isDisposableCheckout,
 };

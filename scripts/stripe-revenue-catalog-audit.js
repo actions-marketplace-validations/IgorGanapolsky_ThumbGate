@@ -16,6 +16,7 @@ const {
 } = require('./stripe-revenue-catalog');
 
 const SCHEMA_VERSION = 1;
+const RETIRED_RAIL_OFFER_IDS = new Set(['operator_sprint_diagnostic', 'operator_turnkey_setup', 'operator_managed_retainer']);
 const DEFAULT_STRIPE_PUBLIC_PAYMENT_RAILS = Object.freeze([
   Object.freeze({
     offerId: 'pro_monthly',
@@ -29,8 +30,20 @@ const DEFAULT_STRIPE_PUBLIC_PAYMENT_RAILS = Object.freeze([
     paymentLinkId: 'plink_1TsO6lGGBpd520QYsFToXuRC',
     url: 'https://buy.stripe.com/9B69ATbmI4r4aK5eOD3sI3k',
     priceId: 'price_1TsO6kGGBpd520QYbbEgThb3',
-    expectedActive: true,
+    expectedActive: false,
   }),
+  // Operator Framework rails served via /go/operator-* (verified 2026-10-16).
+  ...[
+    ['operator_sprint_diagnostic', 'plink_1TbM1cGGBpd520QYxCgHVqkz', 'fZueVd9eA4r42dz7mb3sI2W', 'price_1TX5mTGGBpd520QY1MjCH2BZ'],
+    ['operator_turnkey_setup', 'plink_1UQwBSGGBpd520QYgHMnwv3D', '14A8wP62o0aOcSd35V3sJ0Q', 'price_1UQw8pGGBpd520QYGr85jyhK'],
+    ['operator_managed_retainer', 'plink_1UQwBSGGBpd520QYux4veyz3', '9B614n0I43n03hD35V3sJ0P', 'price_1UQw8pGGBpd520QYNUbngVy6'],
+  ].map(([offerId, paymentLinkId, slug, priceId]) => Object.freeze({
+    offerId,
+    paymentLinkId,
+    url: `https://buy.stripe.com/${slug}`,
+    priceId,
+    expectedActive: !RETIRED_RAIL_OFFER_IDS.has(offerId),
+  })),
 ]);
 
 function parseArgs(argv = []) {

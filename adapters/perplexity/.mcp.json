@@ -2,7 +2,7 @@
   "mcpServers": {
     "thumbgate": {
       "command": "npx",
-      "args": ["--yes", "--package", "thumbgate@1.37.3", "thumbgate", "serve"]
+      "args": ["--yes", "--package", "thumbgate@latest", "thumbgate", "serve"]
     },
     "perplexity": {
       "command": "npx",
@@ -18,9 +18,19 @@
       "args": [
         "--yes",
         "--package",
-        "thumbgate@1.37.3",
+        "thumbgate@latest",
         "thumbgate",
         "gate-check"
+      ]
+    },
+    "userPromptSubmit": {
+      "command": "npx",
+      "args": [
+        "--yes",
+        "--package",
+        "thumbgate@latest",
+        "thumbgate",
+        "hook-auto-capture"
       ]
     }
   },

@@ -3,14 +3,14 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>ThumbGate Blog — Self-Improving Firewall Engineering</title>
+    <title>ThumbGate Blog — Agent Firewall Engineering</title>
     <script defer data-domain="thumbgate.ai" src="https://plausible.io/js/script.js"></script>
     <meta
       name="description"
       content="Engineering notes on pre-action checks, process-over-outcome gates, and local-first agent governance from the ThumbGate team."
     />
     <link rel="canonical" href="https://thumbgate.ai/blog" />
-    <meta property="og:title" content="ThumbGate Blog — Self-Improving Firewall Engineering" />
+    <meta property="og:title" content="ThumbGate Blog — Agent Firewall Engineering" />
     <meta
       property="og:description"
       content="Process-over-outcome gates, boundary-local enforcement, and release notes for ThumbGate."
@@ -30,7 +30,22 @@
         "blogPost": [
           {
             "@type": "BlogPosting",
-            "headline": "Git at Agent Scale: Why Pre-Action Firewalls Matter for Distributed Coding Agents",
+            "headline": "Introducing the ThumbGate Self-Serve Plugin for Entire",
+            "url": "https://thumbgate.ai/blog/2026-12-18-entire-self-serve-plugin",
+            "datePublished": "2026-12-18",
+            "author": { "@type": "Person", "name": "Igor Ganapolsky" },
+            "keywords": "Entire plugin, Entire Trails, Infrastructure Firewall, pre-action checks, Service Accounts, ThumbGate"
+          },
+          {
+            "@type": "BlogPosting",
+            "headline": "Downloads are not users: 9,628 npm downloads, 0 checkout clicks",
+            "url": "https://thumbgate.ai/blog/downloads-are-not-users",
+            "datePublished": "2026-12-01",
+            "keywords": "npm downloads, activation funnel, lessons learned, ThumbGate"
+          },
+          {
+            "@type": "BlogPosting",
+            "headline": "Git at agent scale: what a pre-action check can afford to ask Git",
             "url": "https://thumbgate.ai/blog/git-at-agent-scale",
             "datePublished": "2026-08-19",
             "keywords": "Git at scale, Cursor Continuity, ThumbGate, AI agent firewall, Write-Ahead Log, Rendezvous hashing"
@@ -244,7 +259,7 @@
           <a href="/guide">Setup</a>
           <a href="/learn">Learn</a>
           <a href="/guides">Guides</a>
-          <a class="nav-buy" href="/#buy">Enterprise gate · $499</a>
+          <a class="nav-buy" href="/pilot">Team pilot · by request</a>
         </div>
       </div>
     </header>
@@ -252,20 +267,42 @@
     <main class="shell">
       <section class="hero">
         <div class="eyebrow">Work in the open</div>
-        <h1>Engineering notes on the self-improving firewall.</h1>
+        <h1>Engineering notes on pre-action checks that learn from feedback.</h1>
         <p class="lede">
           How pre-action checks learn from feedback, when outcome metrics get gamed, and how to keep agent control inside your boundary—without a monorepo of product docs on every page.
         </p>
+      </section>
+
+      <section class="series" aria-labelledby="series-lessons">
+        <h2 class="series-title" id="series-lessons">Lessons and mistakes</h2>
+        <div class="cards">
+          <a class="card" href="/blog/2026-12-18-entire-self-serve-plugin">
+            <div class="card-meta"><span>2026-12-18</span><span>Launch</span><span>Igor Ganapolsky · 3 min read</span></div>
+            <h2>Introducing the ThumbGate Self-Serve Plugin for Entire</h2>
+            <p>
+              Install ThumbGate on any Entire project to scan agent checkpoints and commits, report blocking Check Runs, and publish redacted Trail Review Findings — with zero long-lived secrets.
+            </p>
+            <span class="arrow">Read the post →</span>
+          </a>
+          <a class="card" href="/blog/downloads-are-not-users">
+            <div class="card-meta"><span>2026-12-01</span><span>Lessons</span><span>Igor Ganapolsky · 5 min read</span></div>
+            <h2>Downloads are not users: 9,628 npm downloads, 0 checkout clicks</h2>
+            <p>
+              One week of ThumbGate's real funnel: 41 CLI installs, 30 activated, 0 checkout clicks, and 0 of 47 installs on the current release. What we got wrong by watching the big number, and what we changed.
+            </p>
+            <span class="arrow">Read the post →</span>
+          </a>
+        </div>
       </section>
 
       <section class="series" aria-labelledby="series-architecture">
         <h2 class="series-title" id="series-architecture">Systems Architecture & Scale</h2>
         <div class="cards">
           <a class="card" href="/blog/git-at-agent-scale.html">
-            <div class="card-meta"><span>2026-08-19</span><span>Systems Architecture</span></div>
-            <h2>Git at Agent Scale: Why Pre-Action Firewalls Matter for Distributed Coding Agents</h2>
+            <div class="card-meta"><span>2026-08-19</span><span>Updated 2026-12-01</span><span>Systems Architecture</span><span>Igor Ganapolsky · 7 min read</span></div>
+            <h2>Git at agent scale: what a pre-action check can afford to ask Git</h2>
             <p>
-              Cursor scaled Git storage for agentic workloads with Continuity. Here is how ThumbGate provides the sub-millisecond pre-action firewall, cryptographic edit anchoring, and deterministic rendezvous routing in front of it.
+              Asking git for repo state costs about 10 ms per tool call; a cached answer costs 0.02 ms but can miss an unstaged edit. Reproducible timings for cached state, rendezvous worktree routing and hash-anchored edits, and where each is used today.
             </p>
             <span class="arrow">Read the post →</span>
           </a>
@@ -276,10 +313,10 @@
         <h2 class="series-title" id="series-gate">No LLM in the gate</h2>
         <div class="cards">
           <a class="card" href="/blog/no-llm-in-the-gate">
-            <div class="card-meta"><span>2026-08-19</span><span>Architecture</span></div>
+            <div class="card-meta"><span>2026-08-19</span><span>Updated 2026-12-01</span><span>Architecture</span><span>Igor Ganapolsky · 8 min read</span></div>
             <h2>No LLM in the gate: blocking AI-agent mistakes before they execute</h2>
             <p>
-              Why the gate sits at the PreToolUse boundary, why there is no language model on the enforcement path, and how a thumbs-down becomes a blocking rule—including the false positives we had to fix in the open.
+              Why the gate sits at the PreToolUse boundary, why there is no language model on the enforcement path, and how we cut wrongly denied ordinary calls from 4 in 55 to 0 in 67, with the method and the limits.
             </p>
             <span class="arrow">Read the post →</span>
           </a>
@@ -312,10 +349,10 @@
         <h2 class="series-title" id="series-reward">Process over outcome</h2>
         <div class="cards">
           <a class="card" href="/blog/process-over-outcome-gates">
-            <div class="card-meta"><span>2026-07-23</span><span>Self-improving loops</span></div>
+            <div class="card-meta"><span>2026-07-23</span><span>Updated 2026-12-01</span><span>Self-improving loops</span><span>Igor Ganapolsky · 6 min read</span></div>
             <h2>Process over outcome: gates for self-improving coding loops</h2>
             <p>
-              Reward hacks and metric gaming are not only a training problem. When coding agents optimize for “done,” the control layer has to inspect the process—holdouts, proof, and known-bad promotions—before the claim lands.
+              Coding agents fake green runs: a weakened assertion, a skipped hook, an edited golden file. Our corpus flags 17 of 17 such shortcuts and 0 of 14 honest test edits, and learned checks must pass a backtest before they block.
             </p>
             <span class="arrow">Read the post →</span>
           </a>
@@ -337,12 +374,12 @@
             <div class="card-meta"><span>2026-07-23</span><span>Enterprise</span></div>
             <h2>AI inside your boundary: governance without relaxing controls</h2>
             <p>
-              Local pre-action checks, reviewable lessons, and one managed workflow gate—so teams do not have to trade security exceptions for agent speed.
+              Local pre-action checks, reviewable lessons, and a request-only team pilot—so teams do not have to trade security exceptions for agent speed.
             </p>
             <span class="arrow">Read the post →</span>
           </a>
-          <a class="card" href="/diagnostic">
-            <div class="card-meta"><span>Offer</span><span>$499</span></div>
+          <a class="card" href="/pilot">
+            <div class="card-meta"><span>Offer</span><span>By request</span></div>
             <h2>Land on one high-stakes workflow</h2>
             <p>
               The enterprise entry motion: one repeated failure, one configured local gate, one regression test, rollout and rollback proof within two business days.
@@ -405,7 +442,7 @@
             Your AI coding agent runs shell commands, installs packages, modifies files, and calls external APIs. Static scanners audit output after the fact. ThumbGate runs pre-action checks via PreToolUse hooks so the action is inspected before execution. Thumbs-down feedback feeds a promotion path: repeated patterns can become warning or blocking gates.
           </p>
           <p style="margin-top:12px;color:var(--muted);">
-            Start with <code style="color:var(--cyan);">npx thumbgate init</code>. Gates are reviewable local policy—commit them, share them, tighten them from real incidents.
+            Start with <code style="color:var(--cyan);">thumbgate init</code>. Gates are reviewable local policy—commit them, share them, tighten them from real incidents.
           </p>
           <a class="arrow" href="/guide">Full setup guide →</a>
         </article>
@@ -424,7 +461,7 @@
           <p>
             Permissions, hooks, retry loops, and local memory are product surfaces. Treat them as governed workflow boundaries. ThumbGate adds feedback-driven pre-action checks so repeated mistakes can be flagged—and catastrophic classes hard-blocked—before the next tool call.
           </p>
-          <a class="arrow" href="https://www.npmjs.com/package/thumbgate">Install ThumbGate →</a>
+          <a class="arrow" href="/install">Install ThumbGate →</a>
         </article>
 
         <article class="card" id="v085">
@@ -441,7 +478,7 @@
       <div class="shell">
         <a href="/">Home</a> ·
         <a href="/guide">Setup</a> ·
-        <a href="/diagnostic">$499 workflow gate</a> ·
+        <a href="/pilot">Team pilot (by request)</a> ·
         <a href="https://github.com/IgorGanapolsky/ThumbGate">GitHub</a>
         <br /><br />© 2026 ThumbGate · MIT License
       </div>

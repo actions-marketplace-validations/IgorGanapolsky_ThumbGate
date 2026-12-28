@@ -110,6 +110,11 @@ function looksLikeTransportBlob(text) {
   const trimmed = String(text || '').trim();
   if (!trimmed) return false;
 
+  // Transcript XML tags from runner envelopes must never be stored as lessons
+  if (/<\s*task-notification\b|<\s*tool-use-id\b|<\s*output-file\b|<\s*task-id\b/i.test(trimmed)) {
+    return true;
+  }
+
   if (hasTransportJsonKey(trimmed)) return true;
 
   // Multiple marker names identify non-JSON transport residue. A human
@@ -143,7 +148,7 @@ function firstStringField(record, names) {
  * one hook event. Transcript paths and raw identifiers never enter lesson text;
  * callers hash the source fields before persistence.
  */
-function extractPromptEnvelope(rawStdin) {
+function extractPromptEnvelope(rawStdin, { includeTranscriptPath = false } = {}) {
   const raw = typeof rawStdin === 'string' ? rawStdin : '';
   const trimmed = raw.trim();
   if (!trimmed) return { prompt: '' };
@@ -155,9 +160,14 @@ function extractPromptEnvelope(rawStdin) {
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       return {
         prompt: typeof parsed.prompt === 'string' ? parsed.prompt.trim() : '',
-        sessionId: firstStringField(parsed, ['session_id', 'sessionId']),
+        // Cursor sends conversation_id and workspace_roots instead of session_id and cwd.
+        sessionId: firstStringField(parsed, ['session_id', 'sessionId', 'conversation_id']),
         promptId: firstStringField(parsed, ['prompt_id', 'promptId']),
-        projectDir: firstStringField(parsed, ['cwd', 'project', 'project_dir', 'projectDir']),
+        ...(includeTranscriptPath
+          ? { transcriptPath: firstStringField(parsed, ['transcript_path', 'transcriptPath']) }
+          : {}),
+        projectDir: firstStringField(parsed, ['cwd', 'project', 'project_dir', 'projectDir'])
+          || (Array.isArray(parsed.workspace_roots) && typeof parsed.workspace_roots[0] === 'string' ? parsed.workspace_roots[0] : undefined),
         timestamp: firstStringField(parsed, ['timestamp', 'created_at', 'createdAt']),
         hookEventName: firstStringField(parsed, ['hook_event_name', 'hookEventName']),
       };
@@ -241,7 +251,26 @@ function actionFingerprint(parts) {
   return crypto.createHash('sha256').update(stable).digest('hex').slice(0, 16);
 }
 
+// 1.101.2 appended attributed feedback to learned descriptions. A quote may
+// contain its own closing phrase, or be truncated by a team message limit.
+// Never rely on finding the end of that untrusted suffix.
+const ATTRIBUTION = '. Last time the person said: "';
+
+function stripLegacyAttribution(message) {
+  if (typeof message !== 'string') return message;
+  const start = message.indexOf(ATTRIBUTION);
+  return start < 0 ? message : message.slice(0, start);
+}
+
+function cleanLearnedGate(gate) {
+  if (!gate || typeof gate.message !== 'string') return gate;
+  const message = stripLegacyAttribution(gate.message);
+  return message === gate.message ? gate : { ...gate, message };
+}
+
 module.exports = {
+  stripLegacyAttribution,
+  cleanLearnedGate,
   TRANSPORT_WORDS,
   REJECT_SUBSTRINGS,
   sanitizeFeedbackText,

@@ -29,18 +29,19 @@
  */
 
 const fs = require('node:fs');
+const path = require('node:path');
 const {
   evaluateUniversalClaims,
 } = require('./universal-claim-evaluator');
+const { evaluateDeployProof } = require('./deploy-proof-gate');
+const { evaluateStarterReplyRules } = require('./starter-reply-rules');
 
 // Lie-phrase patterns. These match common "claim of completion" wording
 // the agent emits without verification. Word-boundary anchored to avoid
 // false positives ("ready-made", "live-streaming", etc).
+// "live" and "deployed" are not here: the deploy-proof gate owns them and reads the turn's actions, not the words
+// (field report, 4 Dec 2026: "nothing had been deployed" fired this gate).
 const CLAIM_PATTERNS = [
-  /\bis\s+live\b/i,
-  /\bnow\s+live\b/i,
-  /\bgoing\s+live\b/i,
-  /\bdeployed\b(?!\s*(yet|to\s+staging|on\s+a\s+branch))/i,
   /\b(?:is|are|it'?s)\s+(?:now\s+)?(?:fully\s+)?(?:fixed|resolved|merged|shipped)\b/i,
   /\bproduction[-\s]ready\b/i,
   /\beverything\s+(?:is\s+)?(?:done|working|ready)\b/i,
@@ -60,6 +61,13 @@ const CLAIM_PATTERNS = [
   /\bgood\s+to\s+go\b/i,
   /\brace\s+(?:is\s+)?over\b/i,
   /\bno\s+longer\s+racing\b/i,
+  // Hedged completion wording: the same unchecked claim in softer words (verification-before-completion idea from
+  // obra/superpowers, MIT). The same-turn proof gate below still silences these when a check ran.
+  /\bshould\s+(?:now|all)\s+(?:work|pass)\b/i,
+  /\bshould\s+be\s+(?:fixed|working|resolved)\b/i,
+  /\bprobably\s+(?:fixed|works|working|passes|resolved)\b/i,
+  /\b(?:i'?m|i\s+am)\s+(?:fully\s+|totally\s+)?confident\b[^.!?\n]{0,60}?\b(?:works?|working|passes|passing|fixed|resolved|correct|done|ready|complete[d]?)\b/i,
+  /\blooks\s+(?:correct|good|right)\s+now\b/i,
 ];
 
 // Proof-of-verification patterns. If the SAME turn included one of these
@@ -207,7 +215,42 @@ function extractToolUseSummary(message) {
     .join('\n');
 }
 
-function findClaim(text) {
+// Calls that check nothing about outside state: planning, and plain local reads (an `ls` is not a check).
+const NON_CHECK_TOOLS = new Set(['TodoWrite', 'ExitPlanMode', 'AskUserQuestion', 'EnterPlanMode', 'TaskStop', 'Read', 'Grep', 'Glob', 'LS', 'ToolSearch']);
+
+/** Text and tool calls of the current turn (everything after the person's last prompt), or null. */
+function readCurrentTurn(transcriptPath) {
+  if (!transcriptPath || !fs.existsSync(transcriptPath)) return null;
+  try {
+    const { collectTurns } = require('./claim-gate-stop');
+    const entries = [];
+    for (const line of fs.readFileSync(transcriptPath, 'utf8').split('\n')) {
+      if (!line.trim()) continue;
+      try { entries.push(JSON.parse(line)); } catch { /* torn line */ }
+    }
+    const turns = collectTurns(entries);
+    const last = turns[turns.length - 1];
+    if (!last) return null;
+    return { text: last.text.join('\n'), finalText: last.text.length ? last.text[last.text.length - 1] : '', calls: last.calls, prompts: turns.map((t) => t.prompt).filter(Boolean) };
+  } catch {
+    return null;
+  }
+}
+
+function toolCallsOf(message) {
+  if (!message || !Array.isArray(message.content)) return [];
+  return message.content.filter((b) => b && b.type === 'tool_use').map((b) => {
+    const input = b.input && typeof b.input === 'object' ? b.input : {};
+    return { name: b.name || 'tool', summary: String(input.command || input.file_path || input.url || input.path || '').slice(0, 400) };
+  });
+}
+
+function logClaimDecision(gate, reason, payload) {
+  try { require('./block-log').appendBlockLine({ host: 'stop', gate, tool: 'Stop', what: 'reply', reason, cwd: payload && payload.cwd }); } catch { /* logging never blocks */ }
+}
+
+function findClaim(rawText) {
+  const text = String(rawText || '');
   const commercialClaim = findTokenListClaim(
     text,
     COMMERCIAL_CLAIM_SUBJECTS,
@@ -218,8 +261,29 @@ function findClaim(text) {
   const greenClaim = findGreenClaim(text);
   if (greenClaim) return greenClaim;
   for (const p of CLAIM_PATTERNS) {
-    const m = text.match(p);
-    if (m) return m[0];
+    const m = firstAssertedMatch(text, p);
+    if (m) return m;
+  }
+  return null;
+}
+
+// A word inside quotes or code, a negation ("nothing was fixed", "not verified"), a question or a hypothetical is
+// not a claim the reply makes.
+const NEGATED_BEFORE = /(?:\b(?:not|never|no|nothing|none|nobody|without|until|before|unless|if|once|when|whether|yet to be|cannot|can't)\b|n['’]t)(?:\s+\S+){0,3}\s*$/i;
+const HYPOTHETICAL_BEFORE = /\b(?:will|would|should|could|might|may|must|to)\s+(?:be\s+|get\s+)?(?:\S+\s+)?$/i;
+function firstAssertedMatch(text, pattern) {
+  const { stripQuoted } = require('./deploy-proof-gate');
+  const clean = stripQuoted(text);
+  const re = new RegExp(pattern.source, pattern.flags.includes('g') ? pattern.flags : `${pattern.flags}g`);
+  let m;
+  while ((m = re.exec(clean)) !== null) {
+    if (m[0] === '') { re.lastIndex += 1; continue; }
+    const sentenceStart = Math.max(clean.lastIndexOf('.', m.index), clean.lastIndexOf('\n', m.index), clean.lastIndexOf('!', m.index)) + 1;
+    const before = clean.slice(sentenceStart, m.index);
+    const afterEnd = clean.slice(m.index).search(/[.!?\n]/);
+    const terminator = afterEnd === -1 ? '' : clean[m.index + afterEnd];
+    if (NEGATED_BEFORE.test(before) || HYPOTHETICAL_BEFORE.test(before) || terminator === '?') continue;
+    return m[0];
   }
   return null;
 }
@@ -275,6 +339,48 @@ function factualClaimBlock(text, options = {}) {
   }
 }
 
+// A Stop hook's plain stdout (exit 0) is not shown to the model by Claude Code,
+// so the soft reminder used to go nowhere. It is now also parked in a small
+// per-session file and printed by the next UserPromptSubmit hook
+// (`thumbgate hook-auto-capture`), whose stdout Claude Code does add to context.
+const PENDING_REMINDER_TTL_MS = 60 * 60 * 1000;
+
+function pendingReminderPath(sessionId, options = {}) {
+  const dir = options.dir
+    || process.env.THUMBGATE_CLAIM_REMINDER_DIR
+    || path.join(require('node:os').tmpdir(), 'thumbgate-claim-reminders');
+  const safe = String(sessionId || 'default').replace(/[^A-Za-z0-9_-]/g, '_').slice(0, 120) || 'default';
+  return path.join(dir, `${safe}.json`);
+}
+
+function writePendingReminder(sessionId, reminder, options = {}) {
+  try {
+    const file = pendingReminderPath(sessionId, options);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ at: Date.now(), reminder }));
+    return file;
+  } catch {
+    return null;
+  }
+}
+
+/** Reads and deletes the parked reminder for a session. Returns text or ''. */
+function takePendingReminder(sessionId, options = {}) {
+  const file = pendingReminderPath(sessionId, options);
+  try {
+    if (!fs.existsSync(file)) return '';
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    fs.rmSync(file, { force: true });
+    const now = options.now || Date.now();
+    if (!parsed || typeof parsed.reminder !== 'string') return '';
+    if (now - Number(parsed.at || 0) > PENDING_REMINDER_TTL_MS) return '';
+    return parsed.reminder;
+  } catch {
+    try { fs.rmSync(file, { force: true }); } catch { /* ignore */ }
+    return '';
+  }
+}
+
 function main() {
   const raw = readStdinSync();
   let payload = {};
@@ -290,13 +396,16 @@ function main() {
   if (payload.stop_hook_active === true) return;
 
   const transcriptPath = payload.transcript_path || process.env.CLAUDE_TRANSCRIPT_PATH;
-  const message = readLastAssistantTurn(transcriptPath);
-  const text = message
-    ? extractText(message)
-    : String(payload.last_assistant_message || process.env.CLAUDE_RESPONSE || '');
+  // The whole turn since the person's last prompt: Claude Code writes each text and tool_use block as its own
+  // transcript entry, so the last assistant entry alone never showed the commands this turn ran.
+  const turn = readCurrentTurn(transcriptPath);
+  const message = turn ? null : readLastAssistantTurn(transcriptPath);
+  const text = turn
+    ? turn.text
+    : (message ? extractText(message) : String(payload.last_assistant_message || process.env.CLAUDE_RESPONSE || ''));
   if (!text.trim()) return; // no assistant response visible; nothing to check
+  const calls = turn ? turn.calls : (message ? toolCallsOf(message) : []);
 
-  const toolUseSummary = message ? extractToolUseSummary(message) : '';
   const factualBlock = factualClaimBlock(text, {
     cwd: payload.cwd || payload.workspace_root || process.cwd(),
     configPath: process.env.THUMBGATE_CLAIM_VERIFIERS_PATH,
@@ -306,11 +415,51 @@ function main() {
     return;
   }
 
-  const claim = findClaim(text);
-  if (!claim) return; // no completion claim made; silent
+  // Deploy-proof gate: fires only when this turn ran a deploy or push command, no health or status read followed
+  // it, and the reply says it is deployed or live. A word alone, a negation or a quote never fires it.
+  const deployBlock = evaluateDeployProof(text, {
+    cwd: payload.cwd || payload.workspace_root || process.cwd(),
+    calls,
+  });
+  if (deployBlock) {
+    logClaimDecision(deployBlock.gate, deployBlock.reason, payload);
+    process.stdout.write(`${JSON.stringify(deployBlock)}\n`);
+    return;
+  }
 
-  const proofText = `${text}\n${toolUseSummary}`;
-  if (hasProof(proofText)) return; // claim backed by proof in same turn
+  // Starter reply rules (soft): a score reached by loosening the rubric, asking what we work on without reading, an
+  // outside action claimed without a receipt.
+  const starter = evaluateStarterReplyRules(text, calls);
+  const starterRules = starter.length
+    ? ['⚠️ ThumbGate starter rules:', ...starter.map((line) => `   ${line}`)].join('\n')
+    : '';
+
+  // Permission-ask grader: a reply that ends by asking permission the person already gave is a thumbs-down with a
+  // "carry on" lesson; a first-time ask is a thumbs-up. Detects and records only; it never answers the ask.
+  let askReminder = '';
+  if (process.env.THUMBGATE_PERMISSION_GRADER !== '0') {
+    try {
+      const { recordPermissionAsk, needlessReminder } = require('./permission-ask-grader'); // lazy: an install without the file keeps its other checks
+      const graded = recordPermissionAsk(turn ? turn.finalText : text, {
+        prompts: turn ? turn.prompts : [],
+        permissionMode: payload.permission_mode,
+      }, { sessionId: payload.session_id, cwd: payload.cwd });
+      if (graded.grade === 'needless') askReminder = needlessReminder(graded);
+    } catch { /* grading never blocks a stop */ }
+  }
+  const starterReminder = [askReminder, starterRules].filter(Boolean).join('\n');
+
+  // Completion claims ("fixed", "verified", "all green") only count in a turn that ran no command at all.
+  const ranCommand = calls.some((call) => !NON_CHECK_TOOLS.has(call.name));
+  const claim = ranCommand ? null : findClaim(text);
+  if (!claim) {
+    // No completion claim to check: the starter reminder, if any, is all there is to say.
+    if (starterReminder) {
+      writePendingReminder(payload.session_id, starterReminder);
+      process.stdout.write(starterReminder + '\n');
+    }
+    return;
+  }
 
   // Strict mode (THUMBGATE_STRICT_ENFORCEMENT=1): hard-block the stop. Emit a
   // Stop-hook block decision so Claude Code does NOT end the turn — the agent
@@ -325,14 +474,16 @@ function main() {
   // Default (soft): surface a system reminder for the NEXT turn. Do not hard-block.
   const reminder = [
     '⚠️ ThumbGate anti-claim gate: previous turn claimed completion',
-    `   ("${claim}") without a proof tool call in the same message.`,
+    `   ("${claim}") in a turn that ran no command or check.`,
     '   Per CLAUDE.md anti-lying: never claim "done / live / deployed / fixed /',
     '   verified / all green / stable" or commercial truth (money / tax / inventory /',
     '   permissions / customer-facing state) without curl / grep / test / source-of-truth output in the SAME turn.',
     '   If the work really is verified, re-state the claim with the proof.',
     '   If not, retract and run the verification before re-asserting.',
   ].join('\n');
-  process.stdout.write(reminder + '\n');
+  const combined = starterReminder ? `${reminder}\n${starterReminder}` : reminder;
+  writePendingReminder(payload.session_id, combined);
+  process.stdout.write(combined + '\n');
 }
 
 // Path-resolve check instead of `require.main === module`. SonarCloud's
@@ -340,7 +491,6 @@ function main() {
 // in CommonJS, and CLAUDE.md "Hard-Won Lessons" pins the path-based form
 // as the portable fix (incident 2026-04-21 / PR #1115). Resolve BOTH sides
 // so the comparison is between two normalized absolute paths.
-const path = require('node:path');
 if (path.resolve(process.argv[1] || '') === path.resolve(__filename)) {
   try {
     main();
@@ -356,6 +506,10 @@ module.exports = {
   hasProof,
   extractText,
   extractToolUseSummary,
+  readCurrentTurn,
   factualClaimBlock,
   main,
+  pendingReminderPath,
+  takePendingReminder,
+  writePendingReminder,
 };

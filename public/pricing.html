@@ -3,164 +3,192 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Pricing — Enforcement that pays for itself | ThumbGate</title>
-  <meta name="description" content="Choose ThumbGate by the value and scope of the agent risk: free evaluation, Pro for one operator, a $499 managed diagnostic for one workflow, or custom enterprise intake.">
+  <title>Pricing — ThumbGate Pro | ThumbGate</title>
+  <meta name="description" content="Free local capture and PreToolUse gates for Claude Code. Choose Pro to keep every learned rule active and add recall, lesson search and exports.">
   <link rel="canonical" href="__APP_ORIGIN__/pricing">
   <link rel="alternate" type="text/markdown" title="ThumbGate LLM context" href="__APP_ORIGIN__/llm-context.md">
-  <meta property="og:title" content="ThumbGate Pricing — $499 Diagnostic · Pro $19/mo">
-  <meta property="og:description" content="Stop AI agent mistakes before they cost you. Dual path: $499 diagnostic gate or $19/mo Pro.">
+  <meta property="og:title" content="ThumbGate Pricing — ThumbGate Pro">
+  <meta property="og:description" content="Free local capture and PreToolUse gates for Claude Code. Choose Pro to keep every learned rule active and add recall, lesson search and exports.">
+  <meta name="twitter:description" content="Free local capture and PreToolUse gates for Claude Code. Choose Pro to keep every learned rule active and add recall, lesson search and exports.">
   <meta property="og:url" content="__APP_ORIGIN__/pricing">
   <meta property="og:type" content="product">
+  <meta property="og:image" content="__APP_ORIGIN__/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:alt" content="ThumbGate logo: the TG mark on a dark background">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="ThumbGate Pricing — ThumbGate Pro">
+  <meta name="twitter:image" content="__APP_ORIGIN__/og.png">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "@id": "__APP_ORIGIN__/pricing#app",
+    "publisher": {"@id": "__APP_ORIGIN__/#org"},
+    "name": "ThumbGate Pro",
+    "applicationCategory": "DeveloperApplication",
+    "url": "__APP_ORIGIN__/pricing",
+    "description": "Self-serve software that keeps every learned rule active and adds recall, lesson search, and exports.",
+    "offers": [
+      {
+        "@type": "Offer",
+        "name": "ThumbGate Pro (monthly)",
+        "price": "__PRO_PRICE_DOLLARS__",
+        "priceCurrency": "USD",
+        "url": "__APP_ORIGIN__/checkout/pro",
+        "description": "Monthly Pro subscription. Self-serve software; implementation services are not included."
+      },
+      {
+        "@type": "Offer",
+        "name": "ThumbGate Pro (yearly)",
+        "price": "149",
+        "priceCurrency": "USD",
+        "url": "__APP_ORIGIN__/checkout/pro?billing_cycle=annual",
+        "description": "Yearly Pro subscription for one developer."
+      },
+      {
+        "@type": "Offer",
+        "name": "ThumbGate Team (per user, monthly)",
+        "price": "24",
+        "priceCurrency": "USD",
+        "url": "__APP_ORIGIN__/pricing#team-seats",
+        "description": "$24 per user per month after a 14-day free trial, two seats minimum, shared warn and deny rules."
+      },
+      {
+        "@type": "Offer",
+        "name": "ThumbGate Free",
+        "price": "0",
+        "priceCurrency": "USD",
+        "url": "__APP_ORIGIN__/install",
+        "description": "MIT local CLI with every default Denied check and 3 active learned rules. No account."
+      }
+    ]
+  }
+  </script>
   <style>
-    :root { --ink:#171d1a; --muted:#5b6761; --paper:#f5f2e9; --card:#fffdf8; --line:#d8d4c8; --green:#006e52; --green2:#004c3a; --red:#a72f2f; }
+    /* Same palette, type and buttons as the homepage (public/index.html), so /pricing reads as the same site. */
+    :root {
+      color-scheme: dark;
+      --bg: #080b10; --panel: #111722; --text: #f5f7fb; --muted: #9ca8ba; --line: #273246;
+      --cyan: #38d7ff; --green: #56e39f; --green2: #3fcf8a; --yellow: #ffd166; --red: #ff647c; --max: 1120px;
+      --ink: var(--text); --card: var(--panel); --paper: var(--bg);
+    }
     * { box-sizing:border-box; }
-    body { margin:0; color:var(--ink); background:var(--paper); font-family:Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; line-height:1.55; }
+    html { scroll-behavior:smooth; }
+    body { margin:0; color:var(--text); background:radial-gradient(circle at 72% 4%, rgba(56,215,255,.13), transparent 32rem), linear-gradient(180deg,#080b10 0%,#0b1018 45%,#080b10 100%); font:16px/1.6 Inter,ui-sans-serif,system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; }
     a { color:inherit; }
-    .shell { width:min(1080px,calc(100% - 40px)); margin:0 auto; }
-    nav { border-bottom:1px solid var(--line); background:rgba(245,242,233,.95); }
+    code { font-family:"SFMono-Regular",ui-monospace,Menlo,Consolas,monospace; font-size:.9em; color:#d9fbe9; }
+    .shell { width:min(calc(100% - 40px), var(--max)); margin:0 auto; }
+    .site-nav { position:sticky; top:0; z-index:20; border-bottom:1px solid rgba(39,50,70,.75); background:rgba(8,11,16,.88); backdrop-filter:blur(16px); }
     .nav-inner { min-height:70px; display:flex; align-items:center; justify-content:space-between; gap:24px; }
-    .brand { text-decoration:none; font-weight:850; letter-spacing:-.03em; font-size:1.25rem; }
-    .nav-links { display:flex; align-items:center; gap:18px; color:var(--muted); font-size:.92rem; }
-    .nav-buy,.button { display:inline-flex; justify-content:center; align-items:center; border:0; border-radius:10px; background:var(--green); color:#fff; padding:12px 18px; font:inherit; font-weight:800; text-decoration:none; cursor:pointer; }
+    .nav-logo { display:inline-flex; align-items:center; gap:10px; text-decoration:none; font-weight:850; letter-spacing:-.02em; }
+    .nav-logo img { width:31px; height:31px; }
+    .nav-links { display:flex; align-items:center; gap:24px; }
+    .nav-links > a { color:var(--muted); text-decoration:none; font-size:14px; font-weight:700; }
+    .nav-links > a:hover { color:var(--text); }
+    .nav-buy,.button,.button-primary { display:inline-flex; justify-content:center; align-items:center; min-height:46px; border:0; border-radius:10px; padding:0 20px; color:#06130d !important; background:var(--green); box-shadow:0 12px 35px rgba(86,227,159,.2); font:inherit; font-weight:850; text-decoration:none; cursor:pointer; }
     .nav-buy:hover,.button:hover { background:var(--green2); }
-    .nav-pro { display:inline-flex; justify-content:center; align-items:center; border:0; border-radius:10px; background:var(--green); color:#fff; padding:12px 18px; font:inherit; font-weight:800; text-decoration:none; }
-    .nav-enterprise { display:inline-flex; justify-content:center; align-items:center; border:1px solid var(--green); border-radius:10px; color:var(--green); padding:10px 14px; font:inherit; font-weight:800; text-decoration:none; background:transparent; }
-    main { padding:70px 0 84px; }
+    main { padding:56px 0 84px; }
     .hero { display:grid; grid-template-columns:minmax(0,1.05fr) minmax(300px,.95fr); gap:28px; align-items:start; }
-    .offer-grid { display:grid; grid-template-columns:1fr 1fr; gap:18px; }
-    .pro-card { border:1px solid var(--line); border-radius:18px; background:var(--card); box-shadow:0 18px 50px rgba(38,45,41,.09); padding:30px; }
+    .cta-reassure { margin:8px 0 0; font-size:.9rem; color:var(--muted); }
+    .offer-grid { display:grid; grid-template-columns:1fr; gap:18px; }
+    .card,.pro-card { border:1px solid var(--line); border-radius:18px; background:linear-gradient(180deg,rgba(17,23,34,.96),rgba(11,16,24,.96)); box-shadow:0 24px 60px rgba(0,0,0,.35); padding:30px; }
+    .pro-card { border-color:rgba(86,227,159,.45); }
+    .pro-card h2 { font-size:1.4rem; letter-spacing:-.01em; }
+    .pro-card p, #free-card p { color:var(--muted); }
+    #free-card h2 { font-size:1.4rem; letter-spacing:-.01em; }
+    #free-card .price { font-size:2.2rem; }
     .pro-card .price { color:var(--green); }
-    @media (max-width:900px) { .offer-grid { grid-template-columns:1fr; } }
-    .eyebrow { color:var(--green); font-size:.76rem; font-weight:850; letter-spacing:.14em; text-transform:uppercase; }
-    h1 { max-width:760px; margin:14px 0 18px; font-size:clamp(2.5rem,6vw,5.15rem); line-height:.96; letter-spacing:-.055em; }
-    .lede { max-width:660px; margin:0 0 28px; color:var(--muted); font-size:1.13rem; }
+    .pro-charge { margin:14px 0 18px; padding:14px 16px 14px 34px; border:1px solid var(--line); border-radius:12px; background:rgba(8,11,16,.6); color:var(--text); font-size:.95rem; }
+    .pro-charge li + li { margin-top:6px; }
+    .eyebrow { color:var(--cyan); font-size:.76rem; font-weight:850; letter-spacing:.14em; text-transform:uppercase; }
+    h1 { max-width:760px; margin:14px 0 18px; font-size:clamp(2.3rem,5.4vw,4.4rem); line-height:1; letter-spacing:-.05em; }
+    .audience { max-width:660px; margin:0 0 14px; font-size:1.05rem; }
+    .gate-demo { margin:0 0 8px; max-width:100%; }
+    .gate-demo video { display:block; width:100%; height:auto; aspect-ratio:960 / 722; border:1px solid var(--line); border-radius:14px; background:#090d14; }
+    .gate-demo figcaption { margin-top:10px; color:var(--muted); font-size:.86rem; line-height:1.45; }
+    .lede { max-width:660px; margin:0 0 28px; color:var(--muted); font-size:1.1rem; }
     .outcome { display:grid; gap:12px; margin-top:34px; }
     .outcome-row { display:flex; gap:13px; align-items:flex-start; }
-    .tick { width:24px; height:24px; flex:0 0 24px; display:grid; place-items:center; border-radius:50%; background:#dcebe4; color:var(--green); font-weight:900; }
-    .card { border:1px solid var(--line); border-radius:18px; background:var(--card); box-shadow:0 18px 50px rgba(38,45,41,.09); padding:30px; }
+    .tick { width:24px; height:24px; flex:0 0 24px; display:grid; place-items:center; border-radius:50%; background:rgba(86,227,159,.14); color:var(--green); font-weight:900; }
     .price { margin:8px 0 4px; font-size:3.4rem; line-height:1; font-weight:900; letter-spacing:-.055em; }
-    .price-note { margin:0 0 22px; color:var(--muted); }
-    label { display:block; margin-bottom:7px; font-size:.88rem; font-weight:800; }
-    input[type=email] { width:100%; border:1px solid #aaa89f; border-radius:9px; background:#fff; padding:13px 14px; font:inherit; }
-    .button { width:100%; margin-top:11px; }
-    .fine { margin:12px 0 0; color:var(--muted); font-size:.79rem; }
-    .boundary { margin-top:18px; padding:14px 16px; border-left:4px solid var(--red); background:#fff5f2; color:#63332d; font-size:.9rem; }
-    section { padding-top:76px; }
-    h2 { margin:0 0 14px; font-size:clamp(1.8rem,3.5vw,2.8rem); letter-spacing:-.035em; }
-    .section-lede { max-width:680px; color:var(--muted); }
-    .steps { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:28px; }
-    .step { border:1px solid var(--line); border-radius:14px; background:var(--card); padding:22px; }
-    .step-num { color:var(--green); font-weight:900; }
-    .step h3 { margin:8px 0 6px; font-size:1.08rem; }
-    .step p { margin:0; color:var(--muted); font-size:.92rem; }
-    .fit { display:grid; grid-template-columns:1fr 1fr; gap:18px; margin-top:28px; }
-    .fit-card { border-top:3px solid var(--green); background:var(--card); padding:22px; }
-    .fit-card h3 { margin:0 0 8px; }
-    .fit-card p { margin:0; color:var(--muted); }
-    .value-equation { display:grid; grid-template-columns:1fr auto 1fr auto 1fr auto 1.3fr; gap:12px; align-items:stretch; margin-top:26px; }
-    .value-factor { display:grid; align-content:center; min-height:112px; border:1px solid var(--line); border-radius:14px; background:var(--card); padding:18px; }
-    .value-factor strong { font-size:1.06rem; }
-    .value-factor span { color:var(--muted); font-size:.83rem; }
-    .value-operator { display:grid; place-items:center; color:var(--green); font-size:1.7rem; font-weight:900; }
-    .value-result { border-color:var(--green); background:#e9f3ee; }
-    .segment-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:14px; margin-top:28px; }
-    .segment-card { display:flex; flex-direction:column; border:1px solid var(--line); border-radius:14px; background:var(--card); padding:22px; }
-    .segment-card.recommended { border:2px solid var(--green); }
-    .segment-card h3 { margin:8px 0 6px; }
-    .segment-card p { margin:0 0 14px; color:var(--muted); font-size:.92rem; }
-    .segment-card .fence { min-height:58px; margin-top:auto; color:var(--ink); font-size:.82rem; }
-    .segment-card .button { margin-top:14px; }
-    .faq { border-top:1px solid var(--line); }
-    .faq-item { border-bottom:1px solid var(--line); }
-    .faq-q { width:100%; border:0; background:transparent; padding:18px 0; color:var(--ink); font:inherit; font-weight:800; text-align:left; cursor:pointer; }
-    .faq-a { display:none; padding:0 0 18px; color:var(--muted); }
-    .faq-item.open .faq-a { display:block; }
+    .price span { font-size:1rem; letter-spacing:0; color:var(--muted); font-weight:700; }
+    .price-note,.fine { color:var(--muted); }
+    .button { margin-top:11px; }
+    .annual-option { font-size:.92rem; }
+    .annual-option a,.offer-links a { color:var(--cyan); }
+    section { padding-top:72px; }
+    table.compare { width:100%; border-collapse:collapse; margin:16px 0; font-size:.95rem; background:rgba(17,23,34,.7); }
+    table.compare th, table.compare td { border:1px solid var(--line); padding:10px 12px; text-align:left; vertical-align:top; }
+    table.compare thead th { color:var(--cyan); font-size:.8rem; letter-spacing:.08em; text-transform:uppercase; }
+    table.compare caption { text-align:left; color:var(--muted); padding-bottom:6px; }
+    .table-scroll { max-width:100%; overflow-x:auto; }
+    .table-scroll:focus-visible { outline:2px solid currentColor; outline-offset:2px; }
+    @media (max-width:400px) {
+      table.compare th, table.compare td { padding-inline:5px; }
+    }
+    h2 { margin:0 0 14px; font-size:clamp(1.7rem,3.2vw,2.5rem); letter-spacing:-.035em; }
+    section p { max-width:760px; color:var(--muted); }
+    section p a { color:var(--cyan); }
+    .pricing-start { display:flex; flex-wrap:wrap; gap:12px; margin:0 0 12px; }
+    .pricing-start .button { margin:0; }
+    .pricing-start .free-link { background:transparent; color:var(--text) !important; border:1px solid var(--line); box-shadow:none; }
+    .pricing-start .free-link:hover { background:var(--panel); }
+    a:focus-visible, button:focus-visible, input:focus-visible { outline:3px solid var(--cyan); outline-offset:3px; }
+    @media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+    .stage-picker { max-width:660px; margin:0 0 28px; border:1px solid var(--line); border-radius:14px; background:var(--panel); padding:18px 20px; }
+    .stage-picker h2 { margin:0 0 10px; font-size:1.15rem; letter-spacing:-.01em; }
+    .stage-options { display:flex; flex-wrap:wrap; gap:8px; }
+    .stage-options button { min-height:44px; border:1px solid var(--line); border-radius:999px; background:transparent; color:var(--text); padding:8px 14px; font:inherit; font-size:.92rem; cursor:pointer; }
+    .stage-options button[aria-pressed="true"] { border-color:var(--green); background:rgba(86,227,159,.12); color:var(--green); font-weight:800; }
+    .stage-answer { margin:14px 0 0; }
+    .stage-answer[hidden] { display:none; }
+    .stage-answer p { margin:0 0 10px; color:var(--muted); }
+    .stage-answer .button { width:auto; margin-top:0; }
+    #team-seats { scroll-margin-top:92px; }
+    .team-note { margin-top:18px; color:var(--muted); font-size:.92rem; }
+    .team-note a { color:var(--cyan); }
+    .team-card { display:grid; gap:12px; padding:18px; border:1px solid rgba(255,255,255,.12); border-radius:14px; }
+    .team-card h3 { margin:0; font-size:1.05rem; color:var(--text, #fff); }
+    .team-card p { margin:0; }
+    .team-seat-row { display:flex; flex-wrap:wrap; align-items:center; gap:8px 10px; }
+    .team-seat-row input { width:5em; min-height:44px; padding:6px 10px; border-radius:8px; border:1px solid rgba(255,255,255,.28); background:#fff; color:#0b1220; font:inherit; }
+    .team-primary { width:100%; justify-content:center; min-height:48px; }
+    .team-link { background:none; border:0; padding:10px 0; min-height:44px; color:var(--cyan); font:inherit; text-decoration:underline; cursor:pointer; }
+    .team-link:disabled { opacity:.55; cursor:not-allowed; }
+    .team-more summary { cursor:pointer; color:var(--cyan); min-height:44px; display:flex; align-items:center; }
+    .team-more ul { margin:4px 0 0; padding-left:18px; display:grid; gap:6px; }
     footer { border-top:1px solid var(--line); padding:28px 0; color:var(--muted); font-size:.85rem; }
-    .footer-inner { display:flex; justify-content:space-between; gap:24px; }
-    .footer-links { display:flex; gap:18px; }
-    @media (max-width:820px) { .hero,.steps,.fit,.segment-grid { grid-template-columns:1fr; } .value-equation { grid-template-columns:1fr; } .value-operator { min-height:24px; } .hero { gap:34px; } .nav-links a:not(.nav-buy) { display:none; } }
+    .footer-inner { display:flex; flex-wrap:wrap; justify-content:space-between; gap:24px; }
+    .footer-links { display:flex; flex-wrap:wrap; min-width:0; gap:12px 18px; }
+    @media (max-width:820px) { .hero { grid-template-columns:1fr; gap:34px; } .nav-links > a:not(.nav-buy) { display:none; } }
+    /* Desktop: plan card at the top of the right column, connect panel under it, instead of the card wrapping below the left column. */
+    @media (min-width:821px) { .hero > div:first-child { grid-column:1; grid-row:1 / span 2; } .hero > #buy { grid-column:2; grid-row:1; } .hero > #connect-panel { grid-column:2; grid-row:2; } }
+    /* Phone order: headline, audience, then the plan card, then picker, demo and proof. CSS only, so every data-cta-id and the DOM order stay. Designed in Claude Design, 2026-12-01. */
+    @media (max-width:820px) { .hero { display:flex; flex-direction:column; gap:0; } .hero > div:first-child { display:contents; } .hero > #buy { order:1; min-width:0; margin:6px 0 30px; } .hero .stage-picker,.hero .gate-demo,.hero .outcome,.hero .team-note { order:2; } .hero > #connect-panel { order:3; margin-top:28px; } .hero .lede { margin-bottom:18px; } }
   </style>
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@graph": [
-      {
-        "@type": "Service",
-        "name": "ThumbGate Managed Workflow Diagnostic",
-        "description": "A bounded implementation for one supported local AI-agent workflow: review, configured pre-action gate, regression test, and rollout and rollback proof.",
-        "provider": { "@type": "Organization", "name": "ThumbGate", "url": "__APP_ORIGIN__/" },
-        "audience": { "@type": "BusinessAudience", "audienceType": "Engineering and platform teams with a repeated AI-agent failure" },
-        "offers": {
-          "@type": "Offer",
-          "name": "Managed workflow diagnostic",
-          "price": "499",
-          "priceCurrency": "USD",
-          "url": "__APP_ORIGIN__/pricing#buy",
-          "availability": "https://schema.org/InStock"
-        }
-      },
-      {
-        "@type": "SoftwareApplication",
-        "name": "ThumbGate Pro",
-        "applicationCategory": "DeveloperApplication",
-        "operatingSystem": "macOS, Linux, Windows",
-        "offers": [
-          {
-            "@type": "Offer",
-            "name": "ThumbGate Pro monthly",
-            "price": "19",
-            "priceCurrency": "USD",
-            "url": "__APP_ORIGIN__/checkout/pro?plan_id=pro",
-            "availability": "https://schema.org/InStock"
-          },
-          {
-            "@type": "Offer",
-            "name": "ThumbGate Pro annual",
-            "price": "149",
-            "priceCurrency": "USD",
-            "url": "__APP_ORIGIN__/checkout/pro?plan_id=pro",
-            "availability": "https://schema.org/InStock"
-          }
-        ]
-      }
-    ]
-  }
-  </script>
-  <script type="application/ld+json">
-  {
-    "@context": "https://schema.org",
-    "@type": "FAQPage",
-    "mainEntity": [
-      {
-        "@type": "Question",
-        "name": "What does the $499 managed gate include?",
-        "acceptedAnswer": { "@type": "Answer", "text": "A 60-minute workflow review, one configured local pre-action gate, one regression test, and rollout and rollback proof within two business days for one supported workflow." }
-      },
-      {
-        "@type": "Question",
-        "name": "What happens if the workflow is not a fit?",
-        "acceptedAnswer": { "@type": "Answer", "text": "If the failure cannot be reduced to a supported ThumbGate gate, the payment is refunded instead of turning into an open-ended consulting upsell." }
-      }
-    ]
-  }
-  </script>
-  <!-- WebMCP-ready: read-only agent tools via document.modelContext -->
-  <!-- WebMCP origin trial: token below covers https://thumbgate.app (subdomains, third-party), expires 2026-11-17.
-       Registered by the CEO 2026-08-27. thumbgate.ai needs its own token from
-       developer.chrome.com/origintrials (feature: WebMCP) — add it as a second meta tag here when issued. -->
-  <meta http-equiv="origin-trial" content="A3633z8xsnM5ZtIb7be9VOquiUXGhKl9jO/0f62+bmai51dkFVOmQrhXRrq0VF2f8S4uUkfl0PWi/iQZvh56oQMAAAB0eyJvcmlnaW4iOiJodHRwczovL3RodW1iZ2F0ZS5hcHA6NDQzIiwiZmVhdHVyZSI6IldlYk1DUCIsImV4cGlyeSI6MTc5NDg3MzYwMCwiaXNTdWJkb21haW4iOnRydWUsImlzVGhpcmRQYXJ0eSI6dHJ1ZX0=" />
+
+
+  <!-- WebMCP-ready read-only tools. First-party trial on https://thumbgate.ai through May 24, 2027 UTC. -->
+  <meta http-equiv="origin-trial" content="Al8/LP6ceFDZMHt6cEUA5Digk4TG8Xr2gigBoqr83akTNCE+Tpz1wMeB1IQq08DTOGBRfy3UTkV3nJUPKZd0SAYAAABMeyJvcmlnaW4iOiJodHRwczovL3RodW1iZ2F0ZS5haTo0NDMiLCJmZWF0dXJlIjoiV2ViTUNQIiwiZXhwaXJ5IjoxODExMjAzMjAwfQ==">
   <script src="/js/webmcp.js" defer></script>
+  <script src="/js/buyer-intent.js" defer></script>
+  <script src="/js/connect-panel.js" defer></script>
 </head>
 <body>
-  <nav>
+  <nav class="site-nav" aria-label="Primary navigation">
     <div class="shell nav-inner">
-      <a class="brand" href="/">ThumbGate</a>
+      <a class="nav-logo" href="/" aria-label="ThumbGate home">
+        <img src="/assets/brand/thumbgate-mark-inline-v3.svg" alt="" width="31" height="31">
+        <span class="logo-text">ThumbGate</span>
+      </a>
       <div class="nav-links">
-        <a href="/guide">Technical setup</a>
-        <a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md" target="_blank" rel="noopener">Proof</a>
-        <a href="/founders">Founders</a>
-        <a class="nav-enterprise" href="#enterprise-gate" data-offer-link data-cta-id="pricing_nav_buy" data-plan-id="sprint_diagnostic" data-value="499" data-segment="workflow_team">Get Started · $499</a>
-        <a class="nav-pro" href="/checkout/pro?utm_source=pricing&amp;utm_medium=nav&amp;utm_campaign=value_packaging_v1&amp;cta_id=pricing_nav_pro&amp;plan_id=pro" data-offer-link data-cta-id="pricing_nav_pro" data-plan-id="pro" data-value="19" data-segment="solo_operator">Pro · $19/mo</a>
+        <a href="/#install">Install free</a>
+        <a href="/#how-it-works">How it works</a>
+        <a href="/#coverage">Coverage</a>
+        <a href="/dashboard">Subscriber login</a>
+        <a class="nav-buy" href="/checkout/pro" data-offer-link data-cta-id="pricing_nav_buy" data-plan-id="pro" data-value="__PRO_PRICE_DOLLARS__" data-segment="workflow_team">Get Pro</a>
       </div>
     </div>
   </nav>
@@ -168,167 +196,161 @@
   <main class="shell">
     <div class="hero">
       <div>
-        <div class="eyebrow">Enforcement that pays for itself</div>
-        <h1>Stop paying for the same AI mistake twice.</h1>
-        <p class="lede"><strong>Get Started</strong> with a <strong>$499 Diagnostic</strong> (one hard gate + proof) or self-serve <strong>Pro at $19/mo</strong>. Free local evaluate stays free. Countable units — not vibes.</p>
-        <div class="outcome">
-          <div class="outcome-row"><span class="tick">✓</span><span><strong>Diagnostic ($499 one-time):</strong> one failure mapped, gate configured, regression + rollout proof.</span></div>
-          <div class="outcome-row"><span class="tick">✓</span><span><strong>Pro ($19/mo or $149/yr):</strong> self-serve dashboard, recall, adapter coverage, DPO export.</span></div>
-          <div class="outcome-row"><span class="tick">✓</span><span>Free local evaluate: <code>npx thumbgate init</code> — first hard gate usually minutes after install.</span></div>
+        <div class="eyebrow">Protection for AI assistants. Free local gates, optional Pro.</div>
+        <h1>Know when your AI assistant makes a mistake. Know how to fix it.</h1>
+        <p class="audience" id="pricing-audience"><strong>Who it's for:</strong> anyone whose AI assistant has already broken something once. The local CLI is free and stays free.</p>
+        <p class="lede">Free covers built-in checks and your first 3 active learned rules. Pro keeps all learned rules active and adds recall, search and exports.</p>
+        <div class="pricing-start" aria-label="Choose a plan">
+          <a class="button free-link" href="/install" data-cta-id="pricing_hero_free" data-cta-placement="hero">Install free</a>
+          <a class="button button-primary" href="/checkout/pro" data-offer-link data-value="__PRO_PRICE_DOLLARS__" data-revenue-cta data-cta-id="pricing_hero_pro" data-cta-placement="hero" data-plan-id="pro">Try Pro free for 14 days</a>
         </div>
+        <p class="price-note">Pro: 14 days free, $0 today, then $__PRO_PRICE_DOLLARS__/month. Cancel before day 14 and pay nothing. Or install free: 7 days of full Pro on your machine, no card.</p>
+
+        <div class="stage-picker" id="stage-picker">
+          <h2>Where are you right now?</h2>
+          <div class="stage-options" role="group" aria-label="Pick the one that fits">
+            <button type="button" aria-pressed="false" data-stage="exploring">Just looking</button>
+            <button type="button" aria-pressed="false" data-stage="broke_once">My agent broke something once</button>
+            <button type="button" aria-pressed="false" data-stage="repeats_mistakes">I need more than 3 active rules</button>
+            <button type="button" aria-pressed="false" data-stage="team_rollout">Rolling agents out to a team</button>
+          </div>
+          <div class="stage-answer" data-stage-answer="exploring" hidden>
+            <p>Start free. The default gates deny force-push, <code>git reset --hard</code> and secret leaks from the first command, and you can read every hook it writes.</p>
+            <a class="button" href="/install" data-stage-cta data-cta-id="pricing_stage_exploring_install">Install free</a>
+          </div>
+          <div class="stage-answer" data-stage-answer="broke_once" hidden>
+            <p>Free covers this. Type "thumbs down" after the bad command and ThumbGate warns on a matching retry. The command can still run. Your first 3 learned rules stay active on the free plan.</p>
+            <a class="button" href="/install" data-stage-cta data-cta-id="pricing_stage_broke_once_install">Install free</a>
+          </div>
+          <div class="stage-answer" data-stage-answer="repeats_mistakes" hidden>
+            <p>Free keeps your first 3 learned rules active after the trial. Pro keeps every rule active and adds recall and lesson search.</p>
+            <a class="button" href="/checkout/pro" data-offer-link data-stage-cta data-value="__PRO_PRICE_DOLLARS__" data-revenue-cta data-cta-id="pricing_stage_repeats_pro" data-cta-placement="stage_picker" data-plan-id="pro" data-segment="repeats_mistakes">Get Pro</a>
+          </div>
+          <div class="stage-answer" data-stage-answer="team_rollout" hidden>
+            <p>Team is $24 per user per month with a 14-day free trial. Pick your seat count and start with no card. Add one by day 14 to keep Team; without one the trial simply ends. Shared warn and deny rules sync to every machine, the owner gets Slack or webhook alerts for secret-leak blocks and break-glass overrides, and a hash-chained audit log shows who changed what.</p>
+            <a class="button" href="#team-seats" data-stage-cta data-cta-id="pricing_stage_team_seats" data-cta-placement="stage_picker" data-plan-id="team" data-segment="team_rollout">Choose Team seats: $24/user/month, 2 seats minimum</a>
+          </div>
+        </div>
+
+        <figure class="gate-demo" id="gate-demo">
+          <video id="gate-demo-video" width="960" height="722" controls playsinline preload="none" poster="/media/thumbgate-gate-demo-poster.jpg" aria-label="Recording: after three thumbs-downs on rm -rf ../old-notes, a learned rule denies the fourth attempt before it runs. Recorded before 1.59.0; learned rules now warn by default and deny in strict mode.">
+            <source src="/media/thumbgate-gate-demo.mp4" type="video/mp4">
+          </video>
+          <figcaption>Real output, recorded before 1.59.0: a rule learned from three thumbs-downs denies <code>rm -rf ../old-notes</code>. Since 1.59.0 learned rules warn by default; strict mode (<code>THUMBGATE_STRICT_ENFORCEMENT=1</code>) makes them deny as shown. <a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/demo/gate-demo/README.md" target="_blank" rel="noopener">How it was recorded</a>.</figcaption>
+        </figure>
+
+        <div class="outcome">
+          <div class="outcome-row"><span class="tick">✓</span><span>Pro: every learned rule stays active, plus recall, lesson search and exports.</span></div>
+          <div class="outcome-row"><span class="tick">✓</span><span><strong>Free local checks.</strong> Secret leaks, attempts to switch the gate off, and catastrophic commands (force-push, reset --hard, clean -fdx, rm -rf on home or root, DROP TABLE, cloud wipes) are denied from the start; other flagged actions, thumbs-down holds and learned rules warn.</span></div>
+          <div class="outcome-row"><span class="tick">✓</span><span><strong>Team, $24/user/month, 14-day free trial:</strong> shared warn and deny rules on every teammate's machine, Slack and webhook alerts, and a tamper-evident owner audit log. No card needed to start, add one by day 14 to keep Team, two seats minimum.</span></div>
+        </div>
+        <form class="team-note team-card" id="team-seats" action="/checkout/pro" method="get" data-team-seats-form>
+          <input type="hidden" name="plan_id" value="team">
+          <h3>Rolling this out to a team?</h3>
+          <p class="team-price">Team is $24/user/month after a 14-day free trial. No card needed today; add one by day 14 to keep Team.</p>
+          <div class="team-seat-row"><label for="team-seat-count">Seats</label> <input id="team-seat-count" name="seat_count" type="number" min="2" max="100" value="2" required inputmode="numeric"> <span id="team-seat-total" aria-live="polite">Seats × $24/user/month after the trial, $0 today.</span></div>
+          <button class="button team-primary" type="submit" data-offer-link data-revenue-cta data-cta-id="pricing_team_seats_checkout" data-cta-placement="team_note" data-plan-id="team">Start free trial</button>
+          <p class="team-secondary"><button class="team-link" type="button" id="team-copy-quote" data-team-copy-quote>Copy quote for approval</button> <span id="team-copy-status" role="status" aria-live="polite"></span></p>
+          <details class="team-more"><summary>Other ways to start</summary>
+            <ul>
+              <li><a href="/pilot?utm_source=pricing&amp;utm_medium=team_note" data-pilot-link="pricing" data-cta-id="pricing_team_note_pilot">Request a 14-day pilot</a></li>
+              <li><a href="https://calendly.com/igorganapolsky/thumbgate-team-pilot-kickoff?utm_source=thumbgate&amp;utm_medium=pricing_team_note" data-cta-id="pricing_team_note_book_call" rel="noopener">Book 20 minutes with the founder</a></li>
+              <li><a href="/team-approval?utm_source=pricing&amp;utm_medium=team_note" data-cta-id="pricing_team_approval_kit">Copy the 1-page Team ROI email</a></li>
+            </ul>
+          </details>
+        </form>
       </div>
 
+      <div id="connect-panel" aria-label="Connect ThumbGate to your agent"><noscript><a href="/install#claude-code-plugin">Manual plugin setup</a></noscript></div>
+
       <div class="offer-grid" id="buy">
-        <aside class="card" id="enterprise-gate" style="border-color:var(--green);box-shadow:0 18px 50px rgba(0,110,82,.12);">
-          <div class="eyebrow">Cash path · recommended</div>
-          <div class="price">$499</div>
-          <p class="price-note">Diagnostic gate. Fixed price. One supported local workflow. No subscription.</p>
-          <form action="/go/diagnostic-pay" method="POST" data-primary-checkout>
-            <label for="pricing-email">Work email for the receipt and scheduling</label>
-            <input id="pricing-email" name="customer_email" type="email" autocomplete="email" placeholder="you@company.com" required>
-            <input type="hidden" name="plan_id" value="sprint_diagnostic">
-            <input type="hidden" name="utm_source" value="pricing">
-            <input type="hidden" name="utm_medium" value="direct_checkout">
-            <input type="hidden" name="utm_campaign" value="value_packaging_v1">
-            <input id="pricing-buyer-segment" type="hidden" name="campaign_variant" value="workflow_team">
-            <input type="hidden" name="cta_id" value="pricing_managed_gate_buy">
-            <input type="hidden" name="cta_placement" value="pricing">
-            <input type="hidden" name="landing_path" value="/pricing">
-            <button class="button" type="submit">Get Started — $499 Diagnostic</button>
-          </form>
-          <p class="fine">Secure payment. We reply with scheduling and the workflow checklist.</p>
-          <div class="boundary">Detected secret exfiltration denies by default: literal secrets, secret-file paths in uploads/pipes/redirections/command-substitution, secret env vars to network tools, scp/rsync/cloud CLI uploads of credential files, and common interpreter one-liners. Not a full network sandbox. Other destructive actions warn by default and deny when strict enforcement is enabled.</div>
-        </aside>
-        <aside class="pro-card" id="pro" aria-label="ThumbGate Pro">
-          <div class="eyebrow">Self-serve</div>
-          <div class="price">$19<span style="font-size:1rem;font-weight:700">/mo</span></div>
-          <p class="price-note">Or $149/yr. Individual operators. Cancel anytime.</p>
-          <a class="button" href="/checkout/pro?utm_source=pricing&amp;utm_medium=card&amp;utm_campaign=value_packaging_v1&amp;cta_id=pricing_pro_buy&amp;plan_id=pro" data-offer-link data-cta-id="pricing_pro_buy" data-plan-id="pro" data-value="19" data-segment="solo_operator" style="width:100%;box-sizing:border-box">Start Pro</a>
-          <p class="fine">Hosted checkout. Free local evaluate remains free after you subscribe.</p>
-        </aside>
+        <aside id="enterprise-gate" class="card pro-card" data-primary-checkout>
+            <h2>ThumbGate Pro</h2>
+            <div class="price">$__PRO_PRICE_DOLLARS__<span>/month</span></div>
+            <p>__PRO_PRICE_LABEL__</p>
+<!-- product-facts:pro-charge:start -->
+<ul class="pro-charge">
+<li><strong>Price:</strong> __PRO_PRICE_LABEL__. Without a promotion code, that is also the renewal price. Cancel any time.</li>
+<li><strong>Refund:</strong> a full refund within 7 days of your first charge.</li>
+</ul>
+<!-- product-facts:pro-charge:end -->
+            <p>Pro keeps every learned rule active and adds recall, lesson search and exports. The free local CLI includes local capture, the local dashboard and PreToolUse gates.</p>
+            <a class="button button-primary" href="/checkout/pro" data-offer-link data-value="__PRO_PRICE_DOLLARS__" data-revenue-cta data-cta-id="pricing_pro_checkout" data-cta-placement="offers" data-plan-id="pro">Start 14-day free trial</a>
+            <p class="cta-reassure">$0 today. No card needed to start — add one by day 14 to keep Pro, or the trial ends and you pay nothing. Full refund within 7 days of your first charge after that.</p>
+            <p class="cta-reassure" id="pro-trial-terms">No card is charged during the 14-day trial. To keep Pro after day 14 (monthly or yearly), add a card at <a href="/portal">thumbgate.ai/portal</a> with your Pro key; otherwise the trial ends automatically.</p>
+            <p class="annual-option" id="pro-annual">Or pay yearly: <strong>$149/year</strong> (about $12.42/month, saves $79 against twelve monthly payments). <a href="/checkout/pro?billing_cycle=annual" data-offer-link data-value="149" data-revenue-cta data-cta-id="pricing_pro_annual_checkout" data-cta-placement="offers" data-plan-id="pro_annual">Try Pro yearly free for 14 days</a></p>
+            <p><a href="/install">Start with the free CLI</a></p>
+          </aside>
+        <aside id="free-card" class="card" aria-labelledby="free-card-title">
+            <h2 id="free-card-title">ThumbGate Free</h2>
+            <div class="price">Free</div>
+            <p>MIT, runs on your machine, no account. Every default Denied check, learned rules from your thumbs-downs (the first 3 stay active; a fourth is saved but inactive at the plan limit) and the local dashboard.</p>
+            <a class="button" href="/install" data-cta-id="pricing_free_install" data-cta-placement="offers">Install free</a>
+          </aside>
       </div>
     </div>
 
-    <section id="value">
-      <div class="eyebrow">Price from your exposure</div>
-      <h2>Value is the recovery work the next repeat does not create.</h2>
-      <p class="section-lede">Use your own incident history. ThumbGate does not claim a universal savings number.</p>
-      <div class="value-equation" role="img" aria-label="Repeat incidents multiplied by recovery hours and loaded hourly cost, plus downstream impact, equals avoidable recovery exposure">
-        <div class="value-factor"><strong>Repeat incidents</strong><span>per quarter</span></div>
-        <div class="value-operator">×</div>
-        <div class="value-factor"><strong>Recovery hours</strong><span>diagnosis, repair, review</span></div>
-        <div class="value-operator">×</div>
-        <div class="value-factor"><strong>Loaded hourly cost</strong><span>the people pulled into recovery</span></div>
-        <div class="value-operator">+</div>
-        <div class="value-factor value-result"><strong>Downstream impact</strong><span>delay, incident response, audit evidence</span></div>
-      </div>
-    </section>
+    <section id="free-vs-pro"><h2>Free vs Pro</h2>
+<details class="phone-fold" open><summary>Free vs Pro table</summary>
+      <p>Strict blocking of catastrophic commands is free and runs locally, with no cloud service needed for the enforcement path. Pro is about memory.</p>
+      <!-- product-facts:plans:start -->
+<table class="compare">
+<caption>Free and Pro, from the license checks in the code (verified 2026-12-11)</caption>
+<thead><tr><th>Feature</th><th>Free</th><th>Pro</th></tr></thead>
+<tbody>
+<tr><th>Every default Denied check in the table</th><td>Yes</td><td>Yes</td></tr>
+<tr><th>Learned rules from your thumbs-downs</th><td>Yes</td><td>Yes</td></tr>
+<tr><th>The local dashboard (thumbgate dashboard --open)</th><td>Yes</td><td>Yes</td></tr>
+<tr><th>Foresight at session start: mistakes that repeated across your recent Claude Code sessions (advisory, no thumb needed)</th><td>Yes</td><td>Yes</td></tr>
+<tr><th>All supported agents</th><td>Yes</td><td>Yes</td></tr>
+<tr><th>Learned rules that stay active</th><td>3</td><td>All</td></tr>
+<tr><th>Thumbs recorded</th><td>2 a day, after the first 7 days of full Pro (automatic on your machine, no card; CI starts on Free)</td><td>Unlimited</td></tr>
+<tr><th>Recall and lesson search across everything you have taught it</th><td>No</td><td>Yes</td></tr>
+<tr><th>DPO and training-data exports</th><td>No</td><td>Yes</td></tr>
+</tbody>
+</table>
+<p>Pro is $__PRO_PRICE_DOLLARS__/month for one developer. Not shipped in any plan: saml single sign-on. Team is $24 per user per month with a 14-day free trial, bought self-serve at https://thumbgate.ai/checkout/pro?plan_id=team&amp;seat_count=2 (two seats minimum, pick your seat count at checkout, no card needed to start, add a card by day 14 to keep Team or the trial simply ends, no sales call): thumbgate team create, invite teammates, and share warn or deny rules that every teammate's machine pulls, with Slack or webhook alerts to the owner for secret-leak blocks and break-glass overrides and an owner-only audit history of who added, changed, removed or overrode a rule, hash-chained so an edited history is detected. Free accounts can join a team as teammates. Enterprise buyers who want a guided rollout can still request a 14-day pilot at https://thumbgate.ai/pilot.</p>
+<!-- product-facts:plans:end -->
+      <p>On both plans, a learned rule matches the command you thumbed down, not its purpose, so some reworded commands are not caught. <a href="/#coverage">What it catches and what it misses</a>.</p>
+    </details>
+</section>
 
-    <section id="segments">
-      <div class="eyebrow">Choose by buyer value</div>
-      <h2>One product. Three buying decisions.</h2>
-      <p class="section-lede">The fence is scope and service level—not an arbitrary discount.</p>
-      <div class="segment-grid">
-        <article class="segment-card">
-          <div class="eyebrow">Solo operator</div>
-          <h3>Evaluate free, then Pro</h3>
-          <p>Pro removes rule limits and adds personal recall, review, dashboard, and export workflows.</p>
-          <div class="fence"><strong>Fence:</strong> one operator, local-first, self-serve support. $19 monthly or $149 annual.</div>
-          <a class="button" href="/checkout/pro?utm_source=pricing&amp;utm_medium=segment_card&amp;utm_campaign=value_packaging_v1&amp;cta_id=pricing_segment_pro&amp;plan_id=pro" data-offer-link data-cta-id="pricing_segment_pro" data-plan-id="pro" data-value="19" data-segment="solo_operator">Choose Pro</a>
-        </article>
-        <article class="segment-card recommended">
-          <div class="eyebrow">Engineering or platform team</div>
-          <h3>Managed diagnostic</h3>
-          <p>Turn one expensive, repeated agent failure into a configured gate and a regression proof.</p>
-          <div class="fence"><strong>Fence:</strong> one supported local workflow, fixed scope, two-business-day delivery. $499 once.</div>
-          <a class="button" href="#enterprise-gate" data-offer-link data-cta-id="pricing_segment_diagnostic" data-plan-id="sprint_diagnostic" data-value="499" data-segment="workflow_team">Harden one workflow</a>
-        </article>
-        <article class="segment-card">
-          <div class="eyebrow">Regulated or multi-workflow team</div>
-          <h3>Enterprise service intake</h3>
-          <p>Scope approval boundaries, rollback evidence, and accountable rollout support after one workflow proves fit.</p>
-          <div class="fence"><strong>Fence:</strong> custom scope after intake. Hosted team features, SSO, and SIEM are not general availability.</div>
-          <a class="button" href="#enterprise-gate" data-offer-link data-cta-id="pricing_segment_enterprise" data-plan-id="enterprise_service" data-value="0" data-segment="regulated_team">Start with one diagnostic</a>
-        </article>
-      </div>
-    </section>
+    <section id="plans-by-stage"><h2>Every plan, and what ships today</h2>
+<details class="phone-fold" open><summary>Every plan, and what ships today (table)</summary>
+      <p>Each line says whether it ships now or is planned. Planned items are not part of any plan you can buy today.</p>
+      <div class="table-scroll" tabindex="0" role="region" aria-label="Plan comparison table, scrolls sideways"><table class="compare">
+        <caption>Free, Pro, Team and Enterprise (status checked against docs/business/open-core-boundary.json)</caption>
+        <thead><tr><th scope="col">Plan</th><th scope="col">For</th><th scope="col">Ships today</th><th scope="col">Planned, not in any plan yet</th></tr></thead>
+        <tbody>
+          <tr><th scope="row">Free, MIT</th><td>One developer, one machine</td><td>Local PreToolUse gates with default denies, starter rules, thumbs capture, your first 3 learned rules, the local dashboard, and every supported agent (Claude Code, Grok Build, Codex, Gemini CLI and more) from one config</td><td></td></tr>
+          <tr><th scope="row">Pro, $19/month or $149/year</th><td>One developer who keeps teaching it</td><td>Every learned rule stays active, recall and lesson search, unlimited thumbs, DPO and training-data exports</td><td>Personal sync and backup across machines</td></tr>
+          <tr><th scope="row">Team, $24 per user per month</th><td>Two or more people using AI assistants</td><td>14-day trial with no card to start. Shared warn and deny rules on every teammate's machine, Slack or webhook alerts for secret-leak blocks and break-glass overrides, and a hash-chained owner audit log of rule changes</td><td>Locked org policy bundles, reviewed team-wide promotion of learned rules, an org dashboard of blocks, signed per-action receipts, managed rule packs</td></tr>
+          <tr><th scope="row">Enterprise, by proposal</th><td>Security and platform teams</td><td>A paid 30-day governance pilot for up to three workflows, scoped with you</td><td>SAML SSO, SCIM and roles, SIEM export, compliance rule packs, private deployment</td></tr>
+        </tbody>
+      </table></div>
+      <p><a href="#team-seats">Start a Team trial, no card</a> &middot; <a href="/pilot">Request an Enterprise pilot</a></p>
+    </details>
+</section>
 
-    <section>
-      <div class="eyebrow">How ThumbGate stacks up</div>
-      <h2>Make the alternative look expensive.</h2>
-      <p class="section-lede">DIY prompts look cheap but still consume model and review time. Platform hiring and GRC suites require larger commitments.</p>
-      <div style="overflow-x:auto;margin-top:22px;border:1px solid var(--line);border-radius:14px;background:var(--card);">
-        <table style="width:100%;border-collapse:collapse;font-size:.92rem;min-width:620px;">
-          <thead>
-            <tr style="text-align:left;background:#efece3;">
-              <th style="padding:12px 14px;border-bottom:1px solid var(--line);"></th>
-              <th style="padding:12px 14px;border-bottom:1px solid var(--line);">DIY / CLAUDE.md</th>
-              <th style="padding:12px 14px;border-bottom:1px solid var(--line);">Platform hire</th>
-              <th style="padding:12px 14px;border-bottom:1px solid var(--line);">GRC suite</th>
-              <th style="padding:12px 14px;border-bottom:1px solid var(--line);color:var(--green);">ThumbGate</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);color:var(--muted);">Monthly cost</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);">Model + review time</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);">Loaded engineering cost</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);">Contract + implementation</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);font-weight:800;color:var(--green);">$0–$19 · $499 once</td>
-            </tr>
-            <tr>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);color:var(--muted);">Time to first gate</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);">Manual upkeep</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);">Weeks</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);">Months</td>
-              <td style="padding:12px 14px;border-bottom:1px solid var(--line);font-weight:800;">Minutes after install / 2 business days managed</td>
-            </tr>
-            <tr>
-              <td style="padding:12px 14px;color:var(--muted);">When agent “looks competent”</td>
-              <td style="padding:12px 14px;">Prompt may be skipped</td>
-              <td style="padding:12px 14px;">Custom glue</td>
-              <td style="padding:12px 14px;">Gateway only</td>
-              <td style="padding:12px 14px;font-weight:800;">Configured gate at tool call</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-    </section>
-
-    <section>
-      <div class="eyebrow">Delivery</div>
-      <h2>A bounded implementation, not a strategy deck.</h2>
-      <p class="section-lede">The goal is one working enforcement boundary with a test that proves the original mistake cannot silently recur.</p>
-      <div class="steps">
-        <div class="step"><span class="step-num">01</span><h3>Review the failure</h3><p>Reproduce the risky action and identify the exact point where an external check can intervene.</p></div>
-        <div class="step"><span class="step-num">02</span><h3>Install the gate</h3><p>Configure ALLOW, WARN, or DENY behavior for the supported local agent workflow.</p></div>
-        <div class="step"><span class="step-num">03</span><h3>Prove the boundary</h3><p>Add a regression test and hand back rollout and rollback evidence.</p></div>
-      </div>
-    </section>
-
-    <section>
-      <div class="eyebrow">Fit</div>
-      <h2>Know the boundary before you pay.</h2>
-      <div class="fit">
-        <div class="fit-card"><h3>This is for you if</h3><p>You are running agent workflows that take real actions across lead gen, content, sales, or ops, and one specific action has gone wrong more than once. You can name the command, tool call, destination, repository, or resource boundary involved. You want the rule enforced where the agent acts, so you can hand your agents more work rather than watching them do it. Not sure yet? Start free with <code>npx thumbgate init</code> — nothing is sent to us, and the <a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md" target="_blank" rel="noopener">verification evidence</a> is public up front.</p></div>
-        <div class="fit-card"><h3>This is not for you if</h3><p>The failure is a one-off you cannot reproduce, or the problem is output quality rather than a risky action — a gate stops a bad send, it does not improve the draft. The $499 offer covers one workflow. Org-wide hosted policy, SSO, a hosted audit dashboard, 24/7 incident response, and multi-workflow rollout require separate scope. Hosted Enterprise capabilities are not generally available. If the failure cannot be reduced to a supported gate, the order is refunded rather than turned into open-ended consulting.</p></div>
-      </div>
-    </section>
-
-    <section>
-      <div class="eyebrow">Questions</div>
-      <h2>Before checkout</h2>
-      <div class="faq">
-        <div class="faq-item"><button class="faq-q" type="button" aria-expanded="false">What does the $499 managed gate include?</button><div class="faq-a">A 60-minute workflow review, one configured local pre-action gate, one regression test, and rollout and rollback proof within two business days for one supported workflow.</div></div>
-        <div class="faq-item"><button class="faq-q" type="button" aria-expanded="false">What happens if the workflow is not a fit?</button><div class="faq-a">If the failure cannot be reduced to a supported ThumbGate gate, the payment is refunded instead of turning into an open-ended consulting upsell.</div></div>
-      </div>
+    <section id="value"><h2>Free local protection. Pro recall.</h2>
+      <p>The <a href="#connect-panel">Claude Code plugin</a> installs directly from GitHub in one command. Upgrade when you need more than 3 learned rules, recall, lesson search or exports.</p>
+      <p>A block is never billed. ThumbGate has no per-call or per-block charge on any plan; you pay per developer or per seat, and every default Denied check runs on Free too.</p>
+      <p>Pro: __PRO_PRICE_LABEL__. <a href="/checkout/pro">Get Pro</a>.</p>
+      <p><a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md">Read verification evidence</a>.</p>
+      <p>Shared hosting, SSO, compliance packaging, and organization-wide rollout are not generally available.</p>
     </section>
   </main>
 
   <footer>
     <div class="shell footer-inner">
-      <span>ThumbGate · Managed AI-agent enforcement</span>
-      <div class="footer-links"><a href="/support">Support</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/third-party-notices">Third-Party Notices</a><a href="/llm-context.md">LLM context</a></div>
+      <span>ThumbGate · Local AI-agent gates</span>
+      <div class="footer-links"><a href="/support">Support</a><a href="/terms">Terms</a><a href="/privacy">Privacy</a><a href="/third-party-notices">Third-Party Notices</a><a href="/operator-framework">Operator framework</a><a href="/llm-context.md">LLM context</a><a href="/dashboard">Subscriber login</a><a href="/portal">Billing portal</a></div>
+    </div>
+    <div class="shell" data-tools-we-use style="margin-top:12px;font-size:14px;">
+      <strong>Built with</strong>
+      <ul style="list-style:none;margin:6px 0 0;padding:0;">
+        <li><a href="https://sendpulse.com/?utm_source=thumbgate&amp;utm_medium=referral&amp;utm_campaign=startup_program" rel="noopener" style="display:inline-flex;align-items:center;gap:8px;"><img src="/assets/partners/sendpulse-logo.svg" alt="SendPulse" width="94" height="14" loading="lazy" decoding="async"></a>: Email, chatbot and landing page platform. ThumbGate is part of the SendPulse Startup Program.</li>
+      </ul>
     </div>
     <div class="shell" style="margin-top:12px;font-size:12px;color:#6b7280;text-align:center;">
       Anthropic, Claude, OpenAI, ChatGPT, Cursor, Codex, Perplexity, Hermes, MCP, GitHub, Google, Nvidia, Railway, Stripe, Supabase, PostHog, and Plausible are trademarks of their respective owners. ThumbGate is an independent product.
@@ -351,9 +373,34 @@
       }
     }
 
+    // A visitor sent here by the CLI (utm_source=cli) keeps that attribution on every ping and on the
+    // checkout link, so the funnel counts a pricing-page click as a CLI checkout click.
+    function visitAttribution() {
+      const out = {};
+      try {
+        const params = new URLSearchParams(window.location.search);
+        [['utm_source', 'utmSource'], ['utm_medium', 'utmMedium'], ['utm_campaign', 'utmCampaign'], ['utm_content', 'utmContent']].forEach(function (pair) {
+          const value = String(params.get(pair[0]) || '').trim();
+          if (/^[A-Za-z0-9_.:-]{1,80}$/.test(value)) out[pair[1]] = value;
+        });
+      } catch (_) {}
+      return out;
+    }
+
+    function withAttribution(href) {
+      const attr = visitAttribution();
+      if (!attr.utmSource) return href;
+      const url = new URL(href, window.location.origin);
+      [['utmSource', 'utm_source'], ['utmMedium', 'utm_medium'], ['utmCampaign', 'utm_campaign'], ['utmContent', 'utm_content']].forEach(function (pair) {
+        if (attr[pair[0]] && !url.searchParams.has(pair[1])) url.searchParams.set(pair[1], attr[pair[0]]);
+      });
+      return url.pathname + url.search;
+    }
+
     function sendFirstPartyTelemetry(eventName, props) {
       if (privacySignalOptOut()) return;
-      const payload = JSON.stringify({ event: eventName, page: '/pricing', source: 'pricing', props: props || {} });
+      const attr = visitAttribution();
+      const payload = JSON.stringify(Object.assign({ event: eventName, page: '/pricing', source: attr.utmSource || 'pricing', props: props || {} }, attr));
       try {
         if (navigator.sendBeacon) {
           navigator.sendBeacon('/v1/telemetry/ping', new Blob([payload], { type: 'application/json' }));
@@ -375,49 +422,236 @@
       };
     }
 
+    function sendGa4Event(name, params) {
+      try { if (typeof window.gtag === 'function') window.gtag('event', name, params || {}); } catch (_) {}
+    }
+
     document.querySelectorAll('[data-offer-link]').forEach(function (link) {
+      if (/^\/checkout\/pro(\?|$)/.test(link.getAttribute('href') || '')) link.setAttribute('href', withAttribution(link.getAttribute('href')));
       link.addEventListener('click', function () {
-        if (link.getAttribute('href') === '#enterprise-gate') {
-          const buyerSegment = document.querySelector('#pricing-buyer-segment');
-          if (buyerSegment) buyerSegment.value = link.dataset.segment || 'workflow_team';
-        }
         const props = offerProps(
           link.dataset.ctaId || 'pricing_anchor',
-          'pricing_anchor',
+          link.dataset.ctaPlacement || 'pricing_anchor',
           link.dataset.planId || 'unknown',
           link.dataset.value || '0',
           link.dataset.segment || 'unknown'
         );
+        if (privacySignalOptOut()) return;
         window.plausible('pricing_cta_click', { props: props });
         sendFirstPartyTelemetry('cta_click', props);
+        sendGa4Event('pricing_cta_click', props);
+        if (/^\/checkout\/pro(\?|$)/.test(link.getAttribute('href') || '')) {
+          window.plausible('checkout_start', { props: props });
+          sendFirstPartyTelemetry('checkout_start', props);
+          sendGa4Event('checkout_start', props);
+        }
       });
     });
 
-    const checkoutForm = document.querySelector('[data-primary-checkout]');
-    if (checkoutForm) {
-      checkoutForm.addEventListener('submit', function () {
-        const buyerSegment = document.querySelector('#pricing-buyer-segment');
-        const props = offerProps(
-          'pricing_managed_gate_buy',
-          'pricing',
-          'sprint_diagnostic',
-          499,
-          buyerSegment ? buyerSegment.value : 'workflow_team'
-        );
+    (function () {
+      // Team seat form: a submit button has no href, so the link handler above never sent checkout_start for it.
+      const form = document.querySelector('[data-team-seats-form]');
+      if (!form) return;
+      const input = form.querySelector('#team-seat-count');
+      const total = form.querySelector('#team-seat-total');
+      const seatsOf = () => input.validity.valid ? input.valueAsNumber : 0;
+      const copyBtn = form.querySelector('[data-team-copy-quote]');
+      const copyStatus = form.querySelector('#team-copy-status');
+      let revision = 0;
+      function render() {
+        revision += 1;
+        if (copyStatus) copyStatus.textContent = '';
+        const n = seatsOf();
+        total.textContent = n ? n + ' seats: $' + (n * 24) + '/month after the trial, $0 today.' : 'Enter a whole number from 2 to 100.';
+        if (copyBtn) copyBtn.disabled = !n;
+      }
+      // Coming back from the confirmation page (?seat_count=N#team-seats) keeps the seat count the buyer chose.
+      try {
+        const back = new URLSearchParams(window.location.search).get('seat_count');
+        const v = Number(back);
+        if (back !== null) input.value = /^[0-9]+$/.test(back) && v >= 2 && v <= 100 ? String(v) : '';
+      } catch (_) { /* keep the default of 2 */ }
+      input.addEventListener('input', render);
+      window.addEventListener('pageshow', render);
+      form.addEventListener('reset', () => setTimeout(render, 0));
+      render();
+      if (copyBtn) copyBtn.addEventListener('click', function () {
+        const n = seatsOf();
+        if (!n) { render(); input.reportValidity(); return; }
+        const version = ++revision;
+        const text = 'ThumbGate Team quote: ' + n + ' seats x $24/user/month = $' + (n * 24) + '/month after a 14-day free trial (no card needed to start, $0 today, add a card by day 14 to keep Team). Includes shared warn and deny rules, Slack or webhook alerts, and an audit log. Start here once approved: https://thumbgate.ai/checkout/pro?plan_id=team&seat_count=' + n;
+        const done = function (msg) {
+          if (version === revision && n === seatsOf()) copyStatus.textContent = msg;
+        };
+        try {
+          if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(text).then(function () { done('Quote copied for ' + n + ' seats.'); }, function () { done(text); });
+          } else done(text);
+        } catch (_) { done(text); }
+      });
+      form.addEventListener('submit', function () {
+        const n = seatsOf();
+        if (!n || privacySignalOptOut()) return;
+        if (window.tgTrack) window.tgTrack('click_pro_cta', { plan_id: 'team', cta_id: 'pricing_team_seats_checkout' }, true);
+        try { if (typeof window.tgPostHogCapture === 'function') window.tgPostHogCapture('checkout_cta_clicked', { plan_id: 'team', billing_cycle: 'monthly' }); } catch (_) {}
+        const props = offerProps('pricing_team_seats_checkout', 'team_note', 'team', String(n * 24), 'team_rollout');
         window.plausible('checkout_start', { props: props });
         sendFirstPartyTelemetry('checkout_start', props);
+        sendGa4Event('checkout_start', props);
       });
-    }
+    })();
 
-    document.querySelectorAll('.faq-q').forEach(function (button) {
-      button.addEventListener('click', function () {
-        const item = button.closest('.faq-item');
-        const open = item.classList.toggle('open');
-        button.setAttribute('aria-expanded', String(open));
+    (function () {
+      const picker = document.getElementById('stage-picker');
+      if (!picker) return;
+      const buttons = picker.querySelectorAll('[data-stage]');
+      const answers = picker.querySelectorAll('[data-stage-answer]');
+      function show(stage, record) {
+        buttons.forEach(function (b) { b.setAttribute('aria-pressed', String(b.dataset.stage === stage)); });
+        answers.forEach(function (a) { a.hidden = a.dataset.stageAnswer !== stage; });
+        document.querySelectorAll('[data-primary-checkout] [data-offer-link]').forEach(function (link) { link.dataset.segment = stage; });
+        try { sessionStorage.setItem('tg_stage', stage); } catch (_) {}
+        if (!record || privacySignalOptOut()) return;
+        window.plausible('stage_picked', { props: { segment: stage } });
+        sendFirstPartyTelemetry('stage_picked', { segment: stage, ctaPlacement: 'stage_picker', experimentId: 'stage_picker_v1' });
+      }
+      buttons.forEach(function (b) { b.addEventListener('click', function () { show(b.dataset.stage, true); }); });
+      picker.querySelectorAll('[data-stage-cta]:not([data-offer-link])').forEach(function (link) {
+        link.addEventListener('click', function () {
+          sendFirstPartyTelemetry('cta_click', { ctaId: link.dataset.ctaId, ctaPlacement: 'stage_picker', segment: link.closest('[data-stage-answer]').dataset.stageAnswer, experimentId: 'stage_picker_v1' });
+        });
       });
-    });
+      try {
+        const saved = sessionStorage.getItem('tg_stage');
+        if (saved && picker.querySelector('[data-stage="' + saved + '"]')) show(saved, false);
+      } catch (_) {}
+    })();
 
     sendFirstPartyTelemetry('pricing_page_view', { landingPath: '/pricing', experimentId: 'value_packaging_v1' });
   </script>
+<script src="/tg-analytics.js"></script>
+<script data-tg-posthog>
+if (window.tgPostHog) window.tgPostHog('__POSTHOG_API_KEY__', function (posthog, key, config) {
+  posthog.init(key, { api_host: '/ingest', ui_host: 'https://us.posthog.com', person_profiles: 'identified_only', ...config });
+});
+</script>
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+  if (typeof tgTrack === 'function') {
+    tgTrack('pricing_view', tgUtm());
+  }
+});
+</script>
+<script id="pricing-direct-checkout">
+/*
+ * Pricing page: one click from "Get Pro" to Stripe.
+ *
+ * Before: Get Pro -> /checkout/pro ("Confirm" page) -> second click -> Stripe. 140 buyers
+ * abandoned on that page against 20 who clicked through (issue #6329).
+ *
+ * The human gate is unchanged. The click on this page is the human click: the browser asks
+ * the same-origin /v1/checkout/click-token endpoint for a single-use token, then POSTs it to
+ * the same /go/ route the confirm page posts to. Only a trusted (real) click is handled.
+ * Without JavaScript, or on any failure, the link opens /checkout/pro as before.
+ */
+(function (root) {
+  'use strict';
+
+  var ROUTES = {
+    monthly: { action: '/go/pro-direct', campaign: 'pro_upgrade' },
+    annual: { action: '/go/pro-annual', campaign: 'pro_annual_149' }
+  };
+
+  function routeFor(link) {
+    var plan = String(link.getAttribute('data-plan-id') || '').toLowerCase();
+    if (plan !== 'pro' && plan !== 'pro_annual') return null;
+    var url;
+    try { url = new URL(link.getAttribute('href') || '', root.location.href); } catch (_) { return null; }
+    if (url.pathname.replace(/\/+$/, '') !== '/checkout/pro') return null;
+    if (url.searchParams.get('plan_id') === 'team') return null;
+    var annual = plan === 'pro_annual' || url.searchParams.get('billing_cycle') === 'annual';
+    return { url: url, route: annual ? ROUTES.annual : ROUTES.monthly };
+  }
+
+  function buildForm(doc, link, resolved, token) {
+    var form = doc.createElement('form');
+    form.method = 'POST';
+    form.action = resolved.route.action;
+    var fields = {};
+    resolved.url.searchParams.forEach(function (value, key) { fields[key] = value; });
+    fields.utm_source = fields.utm_source || 'website';
+    fields.utm_medium = fields.utm_medium || 'pricing_page';
+    fields.utm_campaign = fields.utm_campaign || resolved.route.campaign;
+    fields.cta_id = link.getAttribute('data-cta-id') || fields.cta_id || 'pricing_pro_checkout';
+    fields.cta_placement = link.getAttribute('data-cta-placement') || fields.cta_placement || 'pricing';
+    fields.landing_path = fields.landing_path || '/pricing';
+    fields.customer_email = fields.customer_email || '';
+    fields.click_token = token;
+    Object.keys(fields).forEach(function (key) {
+      var input = doc.createElement('input');
+      input.type = 'hidden';
+      input.name = key;
+      input.value = fields[key];
+      form.appendChild(input);
+    });
+    return form;
+  }
+
+  // How the click was made, for the checkout record in Stripe (see the privacy page). Never blocks a purchase.
+  function visitFacts() {
+    try {
+      var nav = root.navigator;
+      if (nav.globalPrivacyControl === true || nav.doNotTrack === '1' || root.doNotTrack === '1') return { optOut: true };
+      var from = root.document.referrer;
+      return {
+        automated: typeof nav.webdriver === 'boolean' ? nav.webdriver : null,
+        fromSite: !!from && new URL(from).origin === root.location.origin,
+        seconds: root.performance.now() / 1000
+      };
+    } catch (_) {}
+  }
+
+  function onClick(ev) {
+    if (!ev || !ev.isTrusted || ev.defaultPrevented) return;
+    if (ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+    var link = ev.target && ev.target.closest ? ev.target.closest('a[data-offer-link]') : null;
+    if (!link) return;
+    var resolved = routeFor(link);
+    if (!resolved) return;
+    ev.preventDefault();
+    if (link.getAttribute('data-direct-busy') === '1') return;
+    link.setAttribute('data-direct-busy', '1');
+    var fallback = link.href;
+    root.fetch('/v1/checkout/click-token', {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ buttonId: 'pro_checkout_direct_stripe', landingPage: root.location.pathname, visit: visitFacts() })
+    }).then(function (r) {
+      if (!r.ok) throw new Error('token ' + r.status);
+      return r.json();
+    }).then(function (data) {
+      if (!data || !data.token) throw new Error('no token');
+      var form = buildForm(root.document, link, resolved, data.token);
+      root.document.body.appendChild(form);
+      try {
+        if (typeof root.tgPostHogCapture === 'function') {
+          root.tgPostHogCapture('checkout_stripe_redirect', { plan_id: 'pro', billing_cycle: resolved.route === ROUTES.annual ? 'annual' : 'monthly' });
+        }
+      } catch (_) {}
+      form.submit();
+    }).catch(function () {
+      link.removeAttribute('data-direct-busy');
+      root.location.assign(fallback);
+    });
+  }
+
+  if (root.document && root.document.addEventListener) {
+    root.document.addEventListener('click', onClick, false);
+  }
+})(typeof window !== 'undefined' ? window : globalThis);
+</script>
+<style>.phone-fold>summary{display:none;cursor:pointer;font-weight:700;padding:14px 0;min-height:44px}@media (max-width:640px){.phone-fold>summary{display:list-item}}</style>
+<script>(function(){if(!window.matchMedia)return;var mq=matchMedia("(max-width:640px)");function fold(){document.querySelectorAll("details.phone-fold").forEach(function(d){d.open=!mq.matches})}fold();if(mq.addEventListener)mq.addEventListener("change",fold);else if(mq.addListener)mq.addListener(fold)})();</script>
 </body>
 </html>

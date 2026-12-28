@@ -60,7 +60,7 @@ async function runAutomationProof(options = {}) {
   const tmpFeedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-automation-proof-'));
   const previousCodegraphStub = process.env.THUMBGATE_CODEGRAPH_STUB_RESPONSE;
   process.env.THUMBGATE_FEEDBACK_DIR = tmpFeedbackDir;
-  process.env.THUMBGATE_API_KEY = 'automation-proof-key';
+  process.env.THUMBGATE_API_KEY = 'tg_pro_automation_proof_key';
   process.env.THUMBGATE_MCP_PROFILE = 'default';
   process.env.THUMBGATE_CODEGRAPH_STUB_RESPONSE = JSON.stringify({
     source: 'stub',
@@ -209,7 +209,9 @@ async function runAutomationProof(options = {}) {
     {
       const { MEMORY_LOG_PATH } = getFeedbackPaths();
       const memories = readJSONL(MEMORY_LOG_PATH);
-      const result = exportDpoFromMemories(memories);
+      // This step proves rubric-delta metadata, which only the legacy keyword matcher computes. Real-pair quality is
+      // covered by tests/export-dpo-strict-pairs.test.js, so this proof opts out of strict pairing explicitly.
+      const result = exportDpoFromMemories(memories, { strict: false });
       check(result.pairs.length >= 1, 'expected at least one DPO pair');
       const first = result.pairs[0];
       check(Boolean(first.metadata && first.metadata.rubric), 'expected rubric metadata in DPO pair');
@@ -222,7 +224,7 @@ async function runAutomationProof(options = {}) {
       const res = await fetchWithRetry(`${baseUrl}/v1/feedback/capture`, {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer automation-proof-key',
+          Authorization: 'Bearer tg_pro_automation_proof_key',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -479,7 +481,7 @@ async function runAutomationProof(options = {}) {
       const construct = await fetchWithRetry(`${baseUrl}/v1/context/construct`, {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer automation-proof-key',
+          Authorization: 'Bearer tg_pro_automation_proof_key',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ query: 'verification automation', maxItems: 5, maxChars: 5000 }),
@@ -491,7 +493,7 @@ async function runAutomationProof(options = {}) {
       const evaluate = await fetchWithRetry(`${baseUrl}/v1/context/evaluate`, {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer automation-proof-key',
+          Authorization: 'Bearer tg_pro_automation_proof_key',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({
@@ -518,7 +520,7 @@ async function runAutomationProof(options = {}) {
       const first = await fetchWithRetry(`${baseUrl}/v1/context/construct`, {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer automation-proof-key',
+          Authorization: 'Bearer tg_pro_automation_proof_key',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ query: 'verification testing evidence', maxItems: 5, maxChars: 5000 }),
@@ -530,7 +532,7 @@ async function runAutomationProof(options = {}) {
       const second = await fetchWithRetry(`${baseUrl}/v1/context/construct`, {
         method: 'POST',
         headers: {
-          Authorization: 'Bearer automation-proof-key',
+          Authorization: 'Bearer tg_pro_automation_proof_key',
           'Content-Type': 'application/json',
         },
         body: JSON.stringify({ query: 'testing verification evidence', maxItems: 5, maxChars: 5000 }),

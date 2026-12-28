@@ -59,6 +59,8 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
+  "datePublished": "2026-05-27",
+  "dateModified": "2026-11-25",
   "headline": "ThumbGate vs Gatekeeper (Oak & Sparrow Systems)",
   "description": "Gatekeeper intercepts employee inputs to commercial AI systems (ChatGPT, Copilot, Gemini) at the browser boundary, blocking violations of HIPAA, FERPA, CCPA, COPPA, CPNI, PCI, FINRA, and the EU AI Act. ThumbGate intercepts AI coding agent tool calls at the PreToolUse boundary inside Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, OpenCode, and Claude Desktop. Same deterministic-gate architectural philosophy. Different layers, different buyers, zero overlap.",
   "about": ["thumbgate vs gatekeeper", "AI governance enforcement layer", "PreToolUse hooks vs browser-boundary interception", "deterministic AI gates"],
@@ -154,7 +156,7 @@
           <tr>
             <td>What it intercepts</td>
             <td>Every input an employee types into a commercial AI system (ChatGPT, Copilot, Gemini), at the browser boundary, before transmission</td>
-            <td>Every tool call an AI coding agent attempts (bash, SQL, file write, HTTP fetch, MCP tool), at the PreToolUse boundary inside the agent runtime, before execution</td>
+            <td>Tool calls an AI coding agent attempts (bash, SQL, file write, HTTP fetch, MCP tool), at the PreToolUse boundary inside the agent runtime, before execution</td>
           </tr>
           <tr>
             <td>Who buys it</td>
@@ -164,7 +166,7 @@
           <tr>
             <td>Rule source</td>
             <td>93 deontic rules derived from active statutes (HIPAA, FERPA, CCPA/CPRA, COPPA, CPNI, PCI DSS, FINRA, EU AI Act, SB-1001 CA, Colorado AI Act). Each rule maps to a specific legal citation.</td>
-            <td>Operator feedback (👍/👎) auto-promoted via Thompson Sampling; LLM-generated candidates that must pass precision/recall gates before activation. Each rule traceable to the lesson that produced it.</td>
+            <td>Operator feedback (👍/👎) promoted into checks after repeats. Each rule traceable to the lesson that produced it.</td>
           </tr>
           <tr>
             <td>Enforcement primitive</td>
@@ -189,7 +191,7 @@
           <tr>
             <td>License / availability</td>
             <td>Enterprise (no public pricing published as of 2026-05-27)</td>
-            <td>MIT-licensed npm package (free local CLI); $19/mo Pro for personal recall + dashboard + DPO export; Enterprise for shared hosted lessons + workflow hardening</td>
+            <td>MIT-licensed npm package (free local CLI); optional Pro; request-only 14-day team pilot</td>
           </tr>
         </tbody>
       </table>
@@ -236,7 +238,7 @@
       </details>
       <details class="faq-item">
         <summary>Where do I start?</summary>
-        <p>Talk to <a href="https://oakandsparrowsystemsenterprise.io/" target="_blank" rel="noopener">Oak &amp; Sparrow</a> for workforce-input governance against ChatGPT / Copilot / Gemini. <code>npx thumbgate init</code> for AI coding agent runtime governance against Claude Code / Cursor / Codex / Gemini CLI / Amp / Cline / OpenCode / Claude Desktop. Different sales motions, different deployment surfaces.</p>
+        <p>Talk to <a href="https://oakandsparrowsystemsenterprise.io/" target="_blank" rel="noopener">Oak &amp; Sparrow</a> for workforce-input governance against ChatGPT / Copilot / Gemini. <code>thumbgate init</code> for AI coding agent runtime governance against Claude Code / Cursor / Codex / Gemini CLI / Amp / Cline / OpenCode / Claude Desktop. Different sales motions, different deployment surfaces.</p>
       </details>
     </article>
   </main>
@@ -245,7 +247,7 @@
     <div class="sidebar-card">
       <h3 style="margin: 0 0 8px;">Install ThumbGate free</h3>
       <p>10 captures/day, 3 active rules, PreToolUse blocking across Claude Code, Cursor, Codex, Gemini, Amp, Cline, OpenCode, Claude Desktop.</p>
-      <pre style="background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 13px; overflow: auto;">npx thumbgate init</pre>
+      <pre style="background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 13px; overflow: auto;">thumbgate init</pre>
       <a class="cta-button" href="/pricing">See Pro vs Team pricing →</a>
       <p style="font-size: 12px; margin-top: 16px;">MIT licensed. No telemetry without opt-in. <code>THUMBGATE_NO_TELEMETRY=1</code> disables.</p>
     </div>

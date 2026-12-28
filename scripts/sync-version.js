@@ -285,6 +285,22 @@ function syncVersion(opts) {
     targets.push(codexPluginManifestPath);
   }
 
+  const antigravityPluginManifestPath = 'plugins/antigravity/plugin.json';
+  if (fs.existsSync(path.join(PROJECT_ROOT, antigravityPluginManifestPath))) {
+    const agyPlugin = readJson(antigravityPluginManifestPath);
+    agyPlugin.__file = antigravityPluginManifestPath;
+    const changed = [
+      syncJsonField(agyPlugin, 'version', version, drifted, checkOnly),
+      syncJsonField(agyPlugin, 'homepage', homepageUrl, drifted, checkOnly),
+      syncJsonField(agyPlugin, 'repository', repositoryUrl, drifted, checkOnly),
+    ].some(Boolean);
+    delete agyPlugin.__file;
+    if (!checkOnly && changed) {
+      writeJson(antigravityPluginManifestPath, agyPlugin);
+    }
+    targets.push(antigravityPluginManifestPath);
+  }
+
   const codexPluginConfigPath = 'plugins/codex-profile/.mcp.json';
   if (fs.existsSync(path.join(PROJECT_ROOT, codexPluginConfigPath))) {
     const codexPluginConfig = readJson(codexPluginConfigPath);
@@ -321,7 +337,7 @@ function syncVersion(opts) {
   if (fs.existsSync(path.join(PROJECT_ROOT, claudeCodexBridgeConfigPath))) {
     const bridgeConfig = readJson(claudeCodexBridgeConfigPath);
     const server = bridgeConfig.mcpServers && bridgeConfig.mcpServers.thumbgate;
-    const expectedArgs = explicitPinnedServeArgs(version);
+    const expectedArgs = explicitLatestServeArgs();
     const currentArgs = server && Array.isArray(server.args) ? server.args : [];
     if (server && server.command === 'npx' && JSON.stringify(currentArgs) !== JSON.stringify(expectedArgs)) {
       drifted.push({ file: claudeCodexBridgeConfigPath, field: 'mcpServers.thumbgate.args', current: JSON.stringify(currentArgs) });
@@ -350,7 +366,10 @@ function syncVersion(opts) {
     targets.push(cursorPluginConfigPath);
   }
 
-  // 10. docs/install files that pin the npm package version
+  // 10. docs/install files whose setup examples name the npm package. Since 2026-11-25 (Igor: "how do we ensure
+  // people's agents always use the latest version") copy-paste examples use thumbgate@latest instead of the
+  // release pin, so a config copied today keeps following npm. The only pins left are version labels that
+  // state which release is current (VERSION_LABEL_PATTERNS below), and they track the release.
   const pinnedPackageTargets = [
     'adapters/claude/.mcp.json',
     'adapters/claw/config.toml',
@@ -381,6 +400,8 @@ function syncVersion(opts) {
     'adapters/vlt/opencode.json',
     'adapters/vlt/.mcp.json',
     'adapters/vlt/VLT.md',
+    // The 1.40.13 bump left this Cursor doc pinned to the previous release.
+    'adapters/cursor/CURSOR.md',
     // poolside + future-agi adapters landed after the vlt registration and were
     // never added here; the 1.36.0 release PR went red on their stale pins
     // (adapters.test.js "Poolside settings must pin the shipped ThumbGate version").
@@ -409,17 +430,22 @@ function syncVersion(opts) {
     'plugins/opencode-profile/INSTALL.md',
   ];
   const pinnedPackagePattern = new RegExp(`thumbgate@${VERSION_PATTERN}`, 'g');
+  // Version labels (not commands) that keep naming the current release.
+  const VERSION_LABEL_PATTERNS = [
+    new RegExp(`(<span>)thumbgate@${VERSION_PATTERN}(</span>)`, 'g'),
+    new RegExp(`(<span>\`)thumbgate@${VERSION_PATTERN}(\` is the canonical)`, 'g'),
+  ];
+  const LABEL_MARK = '\u0000thumbgate-label\u0000';
   for (const relPath of pinnedPackageTargets) {
     const filePath = path.join(PROJECT_ROOT, relPath);
     if (!fs.existsSync(filePath)) continue;
     const content = fs.readFileSync(filePath, 'utf-8');
-    const matches = content.match(pinnedPackagePattern) || [];
-    const hasDrift = matches.some((match) => match !== `thumbgate@${version}`);
-    if (hasDrift) {
-      drifted.push({ file: relPath, field: 'package-version-string', current: matches.join(', ') });
-      if (!checkOnly) {
-        fs.writeFileSync(filePath, content.replace(pinnedPackagePattern, `thumbgate@${version}`));
-      }
+    let next = content;
+    for (const pattern of VERSION_LABEL_PATTERNS) next = next.replace(pattern, `$1${LABEL_MARK}$2`);
+    next = next.replace(pinnedPackagePattern, 'thumbgate@latest').split(LABEL_MARK).join(`thumbgate@${version}`);
+    if (next !== content) {
+      drifted.push({ file: relPath, field: 'package-version-string', current: (content.match(pinnedPackagePattern) || []).join(', ') });
+      if (!checkOnly) fs.writeFileSync(filePath, next);
     }
     targets.push(relPath);
   }
@@ -504,6 +530,36 @@ function syncVersion(opts) {
       fs.writeFileSync(publicIndexFile, publicContent);
     }
     targets.push(publicIndexPath);
+  }
+
+  // 13b. public/install.html — JSON-LD softwareVersion. The page sat at 1.40.10 while npm reached 1.60.0
+  // (docs grade, 2026-12-01) because only the npx pins were swept. Listing versions (VS Code, Open VSX,
+  // MCP Registry) are not printed on the page: each publishes on its own and can lag, so
+  // scripts/docs-drift-check.js --live compares them with npm daily instead.
+  const installPath = 'public/install.html';
+  if (fs.existsSync(path.join(PROJECT_ROOT, installPath))) {
+    const installFile = path.join(PROJECT_ROOT, installPath);
+    const installContent = fs.readFileSync(installFile, 'utf-8');
+    const softwareVersion = new RegExp(`("softwareVersion": ")(${VERSION_PATTERN})(")`);
+    const found = softwareVersion.exec(installContent);
+    if (found && found[2] !== version) {
+      drifted.push({ file: installPath, field: 'softwareVersion', current: found[2] });
+      if (!checkOnly) fs.writeFileSync(installFile, installContent.replace(softwareVersion, `$1${version}$3`));
+    }
+  }
+
+  // 13c. public/grok.html — the plugin manifest version shown on the Grok quick start page.
+  // It sat at 1.101.2 after release 1.101.3 and broke tests/grok-quick-start.test.js on main.
+  const grokPath = 'public/grok.html';
+  if (fs.existsSync(path.join(PROJECT_ROOT, grokPath))) {
+    const grokFile = path.join(PROJECT_ROOT, grokPath);
+    const grokContent = fs.readFileSync(grokFile, 'utf-8');
+    const manifestVersion = new RegExp(`(manifest gives version <code>)(${VERSION_PATTERN})(</code>)`);
+    const found = manifestVersion.exec(grokContent);
+    if (found && found[2] !== version) {
+      drifted.push({ file: grokPath, field: 'plugin-manifest-version', current: found[2] });
+      if (!checkOnly) fs.writeFileSync(grokFile, grokContent.replace(manifestVersion, `$1${version}$3`));
+    }
   }
 
   // 14. public/numbers.html — generated proof snapshot version markers
@@ -591,6 +647,37 @@ function syncVersion(opts) {
       writeJson(vscodeExtensionPath, vscodeExt);
     }
     targets.push(vscodeExtensionPath);
+  }
+
+  // 18. marketing/distribution/agensi/thumbgate-pretool-gate (README.md & SKILL.md)
+  const agensiReadmePath = 'marketing/distribution/agensi/thumbgate-pretool-gate/README.md';
+  const agensiReadmeFile = path.join(PROJECT_ROOT, agensiReadmePath);
+  if (fs.existsSync(agensiReadmeFile)) {
+    const content = fs.readFileSync(agensiReadmeFile, 'utf-8');
+    const versionMatch = content.match(new RegExp(`version\\s+(${VERSION_PATTERN})\\.`));
+    if (versionMatch && versionMatch[1] !== version) {
+      drifted.push({ file: agensiReadmePath, field: 'package-version', current: versionMatch[1] });
+      if (!checkOnly) {
+        fs.writeFileSync(agensiReadmeFile, content.replace(new RegExp(`version\\s+${VERSION_PATTERN}\\.`), `version ${version}.`));
+      }
+    }
+    targets.push(agensiReadmePath);
+  }
+
+  const agensiSkillPath = 'marketing/distribution/agensi/thumbgate-pretool-gate/SKILL.md';
+  const agensiSkillFile = path.join(PROJECT_ROOT, agensiSkillPath);
+  if (fs.existsSync(agensiSkillFile)) {
+    const content = fs.readFileSync(agensiSkillFile, 'utf-8');
+    const versionMatch = content.match(new RegExp(`version\\s+(${VERSION_PATTERN})\\.`)) || content.match(new RegExp(`thumbgate@(${VERSION_PATTERN})`));
+    if (versionMatch && versionMatch[1] !== version) {
+      drifted.push({ file: agensiSkillPath, field: 'skill-version', current: versionMatch[1] });
+      if (!checkOnly) {
+        let updated = content.replace(new RegExp(`version\\s+${VERSION_PATTERN}\\.`, 'g'), `version ${version}.`);
+        updated = updated.replace(new RegExp(`thumbgate@${VERSION_PATTERN}`, 'g'), `thumbgate@${version}`);
+        fs.writeFileSync(agensiSkillFile, updated);
+      }
+    }
+    targets.push(agensiSkillPath);
   }
 
   // Post-sync generators: targets whose content embeds the version but isn't a

@@ -1,7 +1,10 @@
 'use strict';
+const { cleanLearnedGate } = require('./feedback-sanitizer');
+
+const { tenantDataScope, assertScopedDataPath } = require('./feedback-scope');
 
 const path = require('node:path');
-const { readJSONL, getFeedbackPaths } = require('./feedback-loop');
+const { getFeedbackPaths } = require('./feedback-loop');
 const { buildMemoryLifecycleView, scoreHybridMemoryMatch } = require('./agent-memory-lifecycle');
 const { loadOptionalModule } = require('./private-core-boundary');
 const { selectRetrievalMemories } = require('./lesson-retrieval');
@@ -148,22 +151,11 @@ function buildLessonQuery(memory, parsed, sourceFeedback) {
 }
 
 function resolveLessonPaths(options = {}) {
-  if (options.feedbackDir) {
-    const feedbackDir = path.resolve(String(options.feedbackDir));
-    return {
-      FEEDBACK_DIR: feedbackDir,
-      FEEDBACK_LOG_PATH: path.join(feedbackDir, 'feedback-log.jsonl'),
-      MEMORY_LOG_PATH: path.join(feedbackDir, 'memory-log.jsonl'),
-      PREVENTION_RULES_PATH: path.join(feedbackDir, 'prevention-rules.md'),
-      AUTO_GATES_PATH: path.join(feedbackDir, 'auto-promoted-gates.json'),
-    };
-  }
-
-  const paths = getFeedbackPaths();
+  const paths = getFeedbackPaths(options.feedbackDir ? { feedbackDir: path.resolve(String(options.feedbackDir)) } : {});
   return {
     ...paths,
-    PREVENTION_RULES_PATH: path.join(paths.FEEDBACK_DIR, 'prevention-rules.md'),
-    AUTO_GATES_PATH: path.join(paths.FEEDBACK_DIR, 'auto-promoted-gates.json'),
+    PREVENTION_RULES_PATH: assertScopedDataPath(path.join(paths.FEEDBACK_DIR, 'prevention-rules.md')),
+    AUTO_GATES_PATH: assertScopedDataPath(path.join(paths.FEEDBACK_DIR, 'auto-promoted-gates.json')),
   };
 }
 
@@ -200,9 +192,12 @@ function readPreventionRuleMatches(queryText, limit = 3, options = {}) {
 }
 
 function readAutoGates(options = {}) {
+  if (options.projectKey != null) return { gates: require('./project-catalog').readProjectGates(resolveLessonPaths(options).FEEDBACK_DIR, options).filter(require('./project-identity').isGeneratedGate) };
   const { AUTO_GATES_PATH } = resolveLessonPaths(options);
   try {
-    return JSON.parse(require('node:fs').readFileSync(AUTO_GATES_PATH, 'utf-8'));
+    const data = JSON.parse(require('node:fs').readFileSync(AUTO_GATES_PATH, 'utf-8'));
+    if (Array.isArray(data.gates)) data.gates = data.gates.map(cleanLearnedGate);
+    return data;
   } catch {
     return { version: 1, gates: [], promotionLog: [] };
   }
@@ -241,12 +236,16 @@ function buildGateMatches(memory, parsed, limit = 3, options = {}) {
     .sort((a, b) => b.score - a.score)
     .slice(0, limit)
     .map(({ gate, score }) => ({
+      ...require('./project-identity').projectForRecord(gate),
+      scope: gate.scope || (gate.projectKey ? 'project' : 'global'),
       id: gate.id,
       action: gate.action,
       pattern: gate.pattern,
       message: gate.message,
       occurrences: gate.occurrences,
       promotedAt: gate.promotedAt,
+      sourceLessonId: gate.sourceLessonId,
+      sourceFeedbackId: gate.sourceFeedbackId,
       score: Number(score.toFixed(4)),
     }));
 }
@@ -339,7 +338,38 @@ function buildHarnessRecommendations(memory, parsed, sourceFeedback, ruleMatches
   });
 }
 
-function buildLifecycle(memory, parsed, sourceFeedback, ruleMatches, gateMatches, recommendations) {
+// Says plainly what a lesson does. A gate counts only when it records that it was built from this lesson:
+// the gates in `linkedAutoGates` are matched by shared words, which is not proof.
+function describeEnforcement(memory, ruleMatches, gateMatches, allGates = gateMatches) {
+  // Provenance is looked up in every gate: the word matches are scored and cut to a few.
+  const built = allGates.filter((gate) => (gate.sourceLessonId && gate.sourceLessonId === memory.id)
+    || (gate.sourceFeedbackId && gate.sourceFeedbackId === memory.sourceFeedbackId));
+  if (built.some((gate) => gate.action === 'block')) {
+    return { adviceOnly: false, adviceNote: 'A gate built from this lesson blocks the matching action.' };
+  }
+  let note = 'Advice only: no gate is linked, so this lesson is shown to the agent and blocks nothing by itself.';
+  if (built.length) note = 'Advice only: its gate warns before the action but does not block it.';
+  else if (gateMatches.length) note = `Not proven enforced: ${gateMatches.length} gate(s) share words with this lesson, but none records that it was built from it. Treat it as advice.`;
+  else if (ruleMatches.length) note = 'Advice only: a written rule shares its subject, but no gate checks tool calls.';
+  return { adviceOnly: true, adviceNote: note };
+}
+
+const REPEAT_SIMILARITY = 0.4;
+
+// Later thumbs-downs whose words match the lesson. A text match: a repeat nobody thumbed down is not counted.
+function measureRepeats(result, feedbackEntries) {
+  const saved = Date.parse(result.timestamp);
+  const source = result.systemResponse.sourceFeedback;
+  const about = tokenize((source && source.context) || result.lesson.whatWentWrong || result.title);
+  const later = feedbackEntries.filter((entry) => /^(?:negative|down)$/i.test(entry.signal || entry.feedback || '')
+    && entry.projectKey === result.projectKey
+    && (!source || entry.id !== source.id)
+    && Date.parse(entry.timestamp) > saved);
+  const count = later.filter((entry) => jaccardSimilarity(about, tokenize(entry.context || entry.whatWentWrong || '')) >= REPEAT_SIMILARITY).length;
+  return { since: result.timestamp, count, laterThumbsDown: later.length, method: 'text-match' };
+}
+
+function buildLifecycle(memory, parsed, sourceFeedback, ruleMatches, gateMatches, recommendations, allGates) {
   const correctiveActionCaptured = Boolean(parsed.howToAvoid || parsed.actionNeeded || parsed.whatWorked || parsed.approach);
   const preventionRuleLinked = ruleMatches.length > 0;
   const gateLinked = gateMatches.length > 0;
@@ -366,6 +396,7 @@ function buildLifecycle(memory, parsed, sourceFeedback, ruleMatches, gateMatches
     enforcementState,
     verificationState,
     impactMeasured: verificationState === 'closed_loop',
+    ...describeEnforcement(memory, ruleMatches, gateMatches, allGates),
     openRecommendations: recommendations.length,
     stage,
   };
@@ -429,16 +460,17 @@ function scoreLesson(queryText, memory, parsed, sourceFeedback) {
 function buildLessonResult(memory, sourceFeedback, options = {}) {
   const parsed = parseLessonContent(memory.content);
   const lessonQuery = buildLessonQuery(memory, parsed, sourceFeedback);
-  const ruleMatches = readPreventionRuleMatches(lessonQuery, Number(options.ruleLimit || 3), options);
+  const ruleMatches = options.projectKey != null ? [] : readPreventionRuleMatches(lessonQuery, Number(options.ruleLimit || 3), options);
   const gateMatches = buildGateMatches(memory, parsed, Number(options.gateLimit || 3), options);
   const { score, evidenceScore, priorScore, matchedTokens } = scoreLesson(options.query || '', memory, parsed, sourceFeedback);
   const harnessRecommendations = buildHarnessRecommendations(memory, parsed, sourceFeedback, ruleMatches, gateMatches);
-  const lifecycle = buildLifecycle(memory, parsed, sourceFeedback, ruleMatches, gateMatches, harnessRecommendations);
+  const lifecycle = buildLifecycle(memory, parsed, sourceFeedback, ruleMatches, gateMatches, harnessRecommendations, readAutoGates(options).gates || []);
   const memoryLifecycle = buildMemoryLifecycleView(memory, { query: options.query || '' });
 
   return {
+    ...require('./project-identity').projectForRecord(memory),
     id: memory.id,
-    title: memory.title,
+    title: (function() { const isStale = memory.lastVerifiedAt && ((new Date((options.now || Date.now())).getTime() - new Date(memory.lastVerifiedAt).getTime()) / 86400000 > 30); return (isStale ? "[STALE] " : "") + memory.title; })(),
     category: memory.category,
     importance: memory.importance,
     tags: Array.isArray(memory.tags) ? memory.tags : [],
@@ -448,6 +480,26 @@ function buildLessonResult(memory, sourceFeedback, options = {}) {
     evidenceScore: Number(evidenceScore.toFixed(4)),
     priorScore: Number(priorScore.toFixed(4)),
     matchedTokens,
+    verificationStatus: memory.verificationStatus || (Number(memory.verificationCount || 0) > 0 ? 'verified' : 'unverified'),
+    verificationCount: Number(memory.verificationCount || 0),
+    verifications: Array.isArray(memory.verifications) ? memory.verifications : [],
+    lastVerifiedAt: memory.lastVerifiedAt || null,
+    badge: (function() {
+      const count = Number(memory.verificationCount || 0);
+      if (count <= 0 || !memory.lastVerifiedAt) return 'unverified';
+      return `verified ${count}x, last ${String(memory.lastVerifiedAt).split('T')[0]}`;
+    })(),
+    stale: (function() {
+      if (!memory.lastVerifiedAt) return false;
+      const t = new Date(memory.lastVerifiedAt).getTime();
+      if (!Number.isFinite(t)) return false;
+      const nowDate = (options.now instanceof Date ? options.now : new Date(options.now || Date.now())).getTime();
+      return (nowDate - t) / (1000 * 60 * 60 * 24) > 30;
+    })(),
+    upVotes: Number(memory.upVotes || 0),
+    downVotes: Number(memory.downVotes || 0),
+    netVotes: Number(memory.upVotes || 0) - Number(memory.downVotes || 0),
+    demoted: (memory.demoted === true) || (Number(memory.downVotes || 0) > Number(memory.upVotes || 0)),
     lesson: {
       summary: parsed.summary,
       content: memory.content,
@@ -485,13 +537,22 @@ function searchLessons(query = '', options = {}) {
   const { MEMORY_LOG_PATH, FEEDBACK_DIR, FEEDBACK_LOG_PATH } = resolveLessonPaths(options);
 
   // Try SQLite FTS5 first — falls back to JSONL Jaccard if unavailable
-  const sqliteResults = tryFts5Search(query, options);
+  const sqliteResults = options.projectKey != null ? null : tryFts5Search(query, options);
   if (sqliteResults) return sqliteResults;
 
-  const allMemories = readJSONL(MEMORY_LOG_PATH);
+  // Exact error lookup (Search before solving)
+  const { lookupLessonByError } = require('./verified-lessons');
+  const exactErrorMatch = options.projectKey != null ? null : lookupLessonByError(query, { feedbackDir: FEEDBACK_DIR, now: options.now });
+
+  const allMemories = require('./project-catalog').readProjectRows(FEEDBACK_DIR, 'memory-log.jsonl', options);
   const memories = selectRetrievalMemories(allMemories, options);
-  const feedbackEntries = readJSONL(FEEDBACK_LOG_PATH);
-  const feedbackById = new Map(feedbackEntries.map((entry) => [entry.id, entry]));
+  const feedbackEntries = require('./project-catalog').readProjectRows(FEEDBACK_DIR, 'feedback-log.jsonl', options);
+  // A scoped search must not count, or reveal, another user's or session's thumbs-downs.
+  const scopedFeedback = options.scope
+    ? require('./memory-scope-readiness').selectRecordsForScope(feedbackEntries, options.scope, { includeShared: options.includeShared !== false }).allowed
+    : feedbackEntries;
+  const feedbackKey = (projectKey, id) => `${projectKey}\0${id}`;
+  const feedbackById = new Map(feedbackEntries.map((entry) => [feedbackKey(entry.projectKey, entry.id), entry]));
   const parsedLimit = Number(options.limit || 10);
   const limit = Number.isFinite(parsedLimit) && parsedLimit > 0 ? parsedLimit : 10;
   const category = options.category ? String(options.category).trim() : '';
@@ -503,10 +564,13 @@ function searchLessons(query = '', options = {}) {
       .filter(Boolean);
 
   let results = memories
-    .map((memory) => buildLessonResult(memory, feedbackById.get(memory.sourceFeedbackId), {
+    .map((memory) => buildLessonResult(memory, feedbackById.get(feedbackKey(memory.projectKey, memory.sourceFeedbackId)), {
       query,
+      projectKey: options.projectKey,
       ruleLimit: options.ruleLimit,
       gateLimit: options.gateLimit,
+      now: options.now,
+      feedbackDir: FEEDBACK_DIR,
     }));
 
   if (category) {
@@ -539,6 +603,47 @@ function searchLessons(query = '', options = {}) {
     results = [...reranked, ...tail];
   }
 
+  if (exactErrorMatch) {
+    const existingMatch = results.find((r) => r.id === exactErrorMatch.id);
+    if (existingMatch) {
+      results = [existingMatch, ...results.filter((r) => r.id !== exactErrorMatch.id)];
+    } else {
+      const formattedExact = {
+        id: exactErrorMatch.id,
+        title: (exactErrorMatch.stale ? '[STALE] ' : '') + exactErrorMatch.title,
+        category: exactErrorMatch.category || 'error',
+        importance: exactErrorMatch.importance || 'high',
+        tags: exactErrorMatch.tags || [],
+        timestamp: exactErrorMatch.timestamp || null,
+        score: 1.0,
+        evidenceScore: 1.0,
+        verificationStatus: exactErrorMatch.verificationStatus,
+        verificationCount: exactErrorMatch.verificationCount,
+        verifications: exactErrorMatch.verifications,
+        lastVerifiedAt: exactErrorMatch.lastVerifiedAt,
+        badge: exactErrorMatch.badge,
+        stale: exactErrorMatch.stale,
+        upVotes: exactErrorMatch.upVotes,
+        downVotes: exactErrorMatch.downVotes,
+        netVotes: exactErrorMatch.netVotes,
+        lesson: {
+          summary: exactErrorMatch.title,
+          content: exactErrorMatch.content,
+          whatWentWrong: exactErrorMatch.errorPattern,
+          howToAvoid: exactErrorMatch.fix,
+        },
+        systemResponse: {
+          promotedToMemory: true,
+          linkedPreventionRules: [],
+          linkedAutoGates: [],
+          harnessRecommendations: [],
+          correctiveActions: [{ type: 'verified_fix', source: 'verified_seed', text: exactErrorMatch.fix, fix: exactErrorMatch.fix }],
+        },
+      };
+      results = [formattedExact, ...results];
+    }
+  }
+
   return {
     query: String(query || ''),
     limit,
@@ -552,7 +657,9 @@ function searchLessons(query = '', options = {}) {
     totalLessons: memories.length,
     excludedLessons: allMemories.length - memories.length,
     returned: Math.min(limit, results.length),
-    results: results.slice(0, limit),
+    results: results.slice(0, limit).map((entry) => (entry.category === 'error' && entry.systemResponse.lifecycle
+    ? { ...entry, repeats: measureRepeats(entry, scopedFeedback) }
+    : entry)),
     backend: 'jsonl-jaccard',
   };
 }
@@ -570,7 +677,7 @@ function tryFts5Search(query, options) {
   let db = null;
   try {
     const { initDB, searchLessons: fts5Search, getStats } = require('./lesson-db');
-    db = initDB();
+    db = tenantDataScope() ? initDB(path.join(resolveLessonPaths(options).FEEDBACK_DIR, 'lessons.sqlite')) : initDB();
     const stats = getStats(db);
 
     // If DB is empty, skip (not yet backfilled)
@@ -670,6 +777,13 @@ function formatLessonSearchResults(payload) {
     if (result.systemResponse.memoryLifecycle) {
       const memoryLifecycle = result.systemResponse.memoryLifecycle;
       lines.push(`   Memory: scope=${memoryLifecycle.scope} | decay=${memoryLifecycle.decay.state} | hybrid=${memoryLifecycle.retrievalHints.hybridScore}`);
+    }
+    const { lifecycle } = result.systemResponse;
+    if (lifecycle && lifecycle.adviceNote) {
+      lines.push(`   Enforcement: ${lifecycle.adviceNote}`);
+    }
+    if (result.repeats) {
+      lines.push(`   Repeats since saved: ${result.repeats.count} of ${result.repeats.laterThumbsDown} later thumbs-downs (text match; repeats nobody thumbed down are not counted)`);
     }
     if (result.lesson.summary) {
       lines.push(`   Lesson: ${result.lesson.summary}`);

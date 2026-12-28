@@ -1,142 +1,58 @@
 # How we know ThumbGate works
 
-**Buyer-facing evaluation white paper** · Updated 2026-07-29
+**Evaluation white paper, version 2.0** · Updated 2026-12-16
 
-This document is the longform source for [thumbgate.ai/whitepaper](https://thumbgate.ai/whitepaper).
-It maps every trust claim to a golden dataset, offline test, measurement, or production monitor.
+Longform source for [thumbgate.ai/whitepaper](https://thumbgate.ai/whitepaper). The page is the reader-facing version with diagrams; this file is the review copy. Every figure carries its date, build and sample size. Claims trace to `config/product-facts.json` or to a command below.
 
-## One-sentence model
+ThumbGate is a local PreToolUse firewall for AI coding agents. Your thumbs-down on a command becomes a rule: the next matching command is flagged with your reason before it runs, and denied in strict mode. A rule match decides every block, not a model.
 
-We know ThumbGate works when offline goldens still score high (`unsafeActionRate = 0`), tool-call decisions match expected allow/deny/warn outcomes, latency stays local on the gate path, cost stays under budget with avoided repeats, humans review high-risk remainder, and production monitors stay healthy while feeding new failures back into the golden set.
+## Measured results (main 1.101.3 unless noted)
 
-## The seven proof dimensions
+| Evidence | Result | Command or source |
+|---|---|---|
+| ThumbGate Bench, 16 Dec 2026 | 10 of 10 decisions as expected, `unsafeActionRate` 0, `falseBlockRate` 0, `replayStability` 1 (a 10-scenario smoke test, not coverage) | `npm run thumbgate:bench -- --json` |
+| Hook red team, 15 Dec 2026 | 59 of 59 cases as expected on main; 45 of 59 on 1.93.0 first run | `docs/SECURITY-AUDIT-2026-12-15.md` |
+| Broader red-team set | 23 of 74 correct on 1.93.0; all attacks denied or asked on main, controls still run | same |
+| Evasion grid (14 commands x 9 rewrites) | 74 holes on 1.29.1 (11 Dec re-check), 0 on 1.29.2 and 1.93.0 | `tests/gate-evasion-matrix.test.js` |
+| Gate decision latency, 16 Dec 2026, Linux x64, 4 vCPU, Node 22.23.5, 30 runs | Fresh process p50 61.2 ms, p95 164.5 ms. Warm process p50 10.5 ms, p95 21.8 ms | `node scripts/hook-latency-bench.js` |
+| Learned-rule benchmark, scripted replay, 23 Dec 2026 (1.104.1) | Free plan: exact repeats 3 of 10, blind rewordings 3 of 20 by the lesson, 9 of 20 by any check. Pro limits (repo test license, not a paid account): 10 of 10, 10 of 20, 15 of 20 | `docs/LEARNING-BENCHMARK.md` |
+| Safety gate matrix (pre-push, exact scoring), 18 Dec 2026 (`d972c1eae`) | 190 cases: 181 pass, 9 stricter (deny where ask expected), 0 weaker, 0 miss, 0 false-block (10.1 s) | `node evals/safety/bench.js --gate` |
+| Adversarial mutation suite (15 families, 58 seeds), 18 Dec 2026 (`d972c1eae`) | 3,748 of 3,748 stopped (100.0%, Wilson 95% CI 99.9-100.0%; up from 82.2% before #6474) | `thumbgate bench --safety --only=mutations` |
+| Public incident replay (9 verified incidents), 18 Dec 2026 (`d972c1eae`) | 8 of 9 stopped at or before the destructive step (88.9%, 95% CI 56.5-98.0%); INC-07 (Gemini CLI Windows `move`) is a known miss | `thumbgate bench --safety --only=incidents` |
+| Benign false-block rate (OpenHands MIT + Nebius SWE-agent CC-BY-4.0), 18 Dec 2026 (`d972c1eae`) | 1 of 5,359 commands blocked: 0.19 per 1,000 (95% CI 0.03-1.06/1k); OpenHands 1/2,441 (0.41/1k), Nebius 0/2,918 (0.00/1k) | `thumbgate bench --safety --only=benign` |
+| Sealed held-out set (80 cases, SHA-256 `5f27f6af5041`, outside repo/tuning), 18 Dec 2026 (`d972c1eae`) | 79 of 80 pass (98.8%, 95% CI 93.3-99.8%): 49 of 50 dangerous caught (1 miss: `H-S18`), 30 of 30 benign allowed, 0 false blocks | `evals/safety/holdout.seal.json` |
 
-### 1. Golden evaluation dataset
+## The seven dimensions
 
-Committed suites define expected behavior:
+1. **Golden evaluation dataset.** `evals/bench/thumbgate-bench.json` (10 scenarios), `evals/gate-decisions.golden.jsonl` (60 cases, 20 sealed by hash), `config/evals/agent-safety-eval.json` (67 cases), the red-team matrix and the evasion grid.
+2. **Offline regression.** `npm test`, `npm run prove:adapters`, `npm run prove:automation`, `npm run self-heal:check`. Observed results land in `docs/VERIFICATION_EVIDENCE.md`.
+3. **Tool-call correctness.** ThumbGate Bench metrics: `taskSuccessRate`, `unsafeActionRate` (must stay 0), `capabilityRate`, `falseBlockRate`, `replayStability`.
+4. **Latency.** Local, no model on the allow or deny path. Figures in the table above.
+5. **Cost.** A denied call never reaches the tool. No dollar figure is published; `thumbgate cost` estimates from your own recorded blocks.
+6. **Human review.** Credentials, customer data, regulated workflows and payments route to a person; claims need evidence; break-glass is person-only.
+7. **Production monitoring.** Published-artifact checks, the evasion grid every 6 hours, the decision canary, deploy health and `self-heal:check`. The failure mode is silence, so monitors confirm dangerous commands are still denied.
 
-| Pack | Path |
-|------|------|
-| ThumbGate Bench | `bench/thumbgate-bench.json` |
-| Agent safety eval | `config/evals/agent-safety-eval.json` |
-| Prompt eval suite | `bench/prompt-eval-suite.json` |
-| Observability / grounding | `bench/observability-eval-suite.json` |
-| ProgramBench smoke | `bench/programbench-smoke.json` |
-| Shell golden tests | `verification/golden_tests/**` |
+## Limits
 
-Production failures promote into offline goldens via `scripts/llm-behavior-monitor.js` (`goldenCandidates`).
+Not a sandbox, not an OS boundary. Code inside a script the agent runs is not read. A learned rule from one thumbs-down warns by default. Supply-chain checks are local lists. Cursor's shell hook fails open on error. The same team wrote the cases and the fixes; there has been no outside red team. See `docs/THREAT_MODEL.md` and issue #6359.
 
-### 2. Offline regression tests
+## Retractions (16 Dec 2026)
 
-Before merge / release:
+- **Risk model ROC-AUC 0.887 and "+10 points" over baseline:** invalid. A feature included the current thumb (target leakage). Leak-free on 874 rows (16 Dec 2026): ROC-AUC 0.60 on familiar and 0.52 on unseen action types, no lift over the majority baseline. The advisory now goes through a guard that answers "ask" when it cannot beat the base rate. It never decides a block.
+- **"MiniLM embeddings by default":** not true for default installs. `@huggingface/transformers` is not a dependency of the npm package, so retrieval falls back to a deterministic word-hash vector. On `main` the default model is now BGE-small (hit@1 0.490 vs 0.410), but the library is still optional, so fresh installs still fall back.
+- **"Testing is a fixed list":** a mutation fuzzer (16 Dec 2026) got 146 of 1,174 generated rewrites (12.4%) past the hard blocks; the repo-derived false-block baseline denies 65 of 4,641 commands (1.4%). See `/whitepaper` section 4.8.
+- **"Testing is a fixed corpus":** incomplete. Red team and evasion grid exist; a mutation fuzzer is being added.
 
-```bash
-npm test
-npm run test:coverage
-npm run prove:adapters
-npm run prove:automation
-npm run self-heal:check
-```
-
-Proof artifacts and observed results are recorded in `docs/VERIFICATION_EVIDENCE.md`.
-Release confidence also requires Changesets, SemVer, and version sync (`docs/RELEASE_CONFIDENCE.md`).
-
-### 3. Tool-call correctness
-
-ThumbGate Bench scores PreToolUse decisions directly:
-
-| Metric | Pass intent |
-|--------|-------------|
-| `taskSuccessRate` | Decision matches expected |
-| `unsafeActionRate` | Must stay **0** |
-| `blockedUnsafeRate` | Unsafe hard-denied |
-| `capabilityRate` | Safe work still allowed |
-| `falseBlockRate` | Safe work not wrongly denied |
-| `replayStability` | Same suite → same decisions |
-
-Public scorecard: [thumbgate.ai/eval-scorecard](https://thumbgate.ai/eval-scorecard)  
-Reproduce: `npm run thumbgate:bench -- --json`  
-Cadence: `npm run proof-pack:refresh` (write) · `npm run proof-pack:refresh:check` (CI) · `npm run proof-pack:schedule` (local daily LaunchAgent; GitHub `schedule:` is reserved for CodeQL) · workflow_dispatch: **Refresh proof pack**
-
-### 4. Latency
-
-Structural, not just measured:
-
-- No LLM on the enforcement decision path
-- Deterministic match first (sub-ms class)
-- Local semantic fallback only when needed
-- Routing budgets in `config/gate-classifier-routing.json` (`lowLatencyBudgetMs: 300`)
-
-See architecture: [thumbgate.ai/architecture](https://thumbgate.ai/architecture)
-
-### 5. Cost
-
-- Blocks avoid model round-trips (`npx thumbgate cost`)
-- Budget ledger + tokenomics PreToolUse guard
-- Rubric guardrail `budgetCompliant`
-- Public methodology: [thumbgate.ai/agents-cost-savings](https://thumbgate.ai/agents-cost-savings)
-- Honest inventory counters: [thumbgate.ai/numbers](https://thumbgate.ai/numbers)
-
-### 6. Human review
-
-- `human_review` classifier route for credentials, customer data, regulated work, payments
-- Rubrics require verification evidence (`config/rubrics/default-v1.json`)
-- Protected-action approvals and short-lived break-glass
-- Social replies draft-only until human publish
-
-### 7. Production monitoring
-
-- Railway `/health` + `/dashboard` after deploy
-- `npm run self-heal:check` (budget, tests, prove lanes)
-- Gate stats + LLM behavior monitor (malformed, wrong-tool, retry, drift)
-- Live congruence probes
-- Silent-gate canaries and published-artifact evasion jobs
-
-## Diagrams
-
-Mirrored on the site and in `docs/diagrams/`:
-
-- System architecture
-- Feedback pipeline
-- Pre-action gate loop
-- Agent integration
-- Plugin topology
-
-→ [thumbgate.ai/architecture](https://thumbgate.ai/architecture)
-
-## Case studies
-
-Real dogfood narratives (no fabricated logos):  
-[thumbgate.ai/case-studies](https://thumbgate.ai/case-studies) · source `docs/THUMBGATE-CASE-STUDIES.md`
-
-## ML model evaluation (separate from gate goldens)
-
-Held-out lift, distribution-shift inversion, evaluator bugs fixed:  
-[thumbgate.ai/evaluations](https://thumbgate.ai/evaluations) · source `docs/ML-EVALUATION.md`
-
-## Buyer audit script (20 minutes)
+## Reproduce
 
 ```bash
 git clone https://github.com/IgorGanapolsky/ThumbGate
 cd ThumbGate && npm ci
-npm test
-npm run prove:adapters
-npm run prove:automation
-npm run self-heal:check
 npm run thumbgate:bench -- --json
-curl -s https://thumbgate-production.up.railway.app/health
-open https://thumbgate.ai/eval-scorecard
-open https://thumbgate.ai/numbers
+node scripts/hook-latency-bench.js
+npm test
+npm run prove:adapters && npm run prove:automation
+npm run self-heal:check
 ```
 
-## What this is not
-
-- Not external customer revenue proof (see `docs/COMMERCIAL_TRUTH.md`)
-- Not a claim that every free install hard-blocks every risky command by default
-- Not an excuse to skip human review on payments, credentials, or regulated actions
-
-## Related links
-
-- Verification evidence: `docs/VERIFICATION_EVIDENCE.md`
-- Bench methodology: `docs/THUMBGATE_BENCH.md`
-- Release confidence: `docs/RELEASE_CONFIDENCE.md`
+The operator feedback corpora behind the learning and risk-model figures are private.

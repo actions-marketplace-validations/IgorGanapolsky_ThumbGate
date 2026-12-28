@@ -124,11 +124,79 @@ const CLI_COMMANDS = [
     ],
   },
   {
+    name: 'decision-check',
+    description: 'Run sample commands through the default gates (nothing executed) and show allow / warn / block',
+    group: 'discovery',
+    flags: [
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
     name: 'gate-stats',
     description: 'Check engine statistics — active checks, blocks, warns, time saved',
     group: 'discovery',
     flags: [
       { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'blocks',
+    description: 'Every block in a window and what happened next (held, overridden, re-run and allowed), with the false-block count on routine work',
+    group: 'discovery',
+    flags: [
+      { name: 'since', type: 'string', description: 'Window, e.g. 90m, 12h, 7d (default), 2w' },
+      { name: 'all', type: 'boolean', description: 'Read every ThumbGate store on this machine' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'brief',
+    description: 'Pre-task packet: lessons that fit the task plus pinned rules checked against the code. Subcommands: pin, pins, unpin, verify',
+    group: 'discovery',
+    flags: [
+      { name: 'limit', type: 'string', description: 'Most lessons to include (default 5)' },
+      { name: 'scope', type: 'string', description: 'JSON four-field scope (entityId, projectId, processId, sessionId) to limit lessons to' },
+      { name: 'must-match', type: 'string', description: 'With pin: <file>:<regex> the code must contain' },
+      { name: 'must-not-match', type: 'string', description: 'With pin: <file>:<regex> the code must not contain' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'recap',
+    description: 'Shareable markdown recap for a standup, PR or handoff: blocks, false blocks, new lessons and the commit each block happened around',
+    group: 'discovery',
+    flags: [
+      { name: 'since', type: 'string', description: 'Window, e.g. 90m, 12h, 7d (default), 2w' },
+      { name: 'repo', type: 'string', description: 'Git repository to read commits from (default: current directory)' },
+      { name: 'all', type: 'boolean', description: 'Read every ThumbGate store on this machine' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'gate-audit',
+    description: 'Replay learned rules on past allowed actions: false fires, sample size, 95% upper bound',
+    group: 'discovery',
+    flags: [
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'assurance-report',
+    description: 'Agent assurance report: what was stopped, which rules to fix first, what people decided, and the log evidence',
+    group: 'discovery',
+    flags: [
+      { name: 'days', type: 'number', description: 'How many days back to cover (default 30)' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+      { name: 'out', type: 'string', description: 'Write the report to this file' },
+    ],
+  },
+  {
+    name: 'desktop-snapshot',
+    description: 'One read-only JSON snapshot (blocks, thumbs-downs, rules, plan) for desktop and menu bar apps',
+    group: 'discovery',
+    flags: [
+      { name: 'json',  type: 'boolean', description: 'Output as JSON' },
+      { name: 'limit', type: 'number',  description: 'Items per list (default 10, max 50)' },
     ],
   },
   {
@@ -328,7 +396,7 @@ const CLI_COMMANDS = [
     mcpTool: 'plan_chatgpt_ads_readiness',
     flags: [
       jsonFlag(),
-      { name: 'offer', type: 'string', description: 'Offer to advertise, such as Pro or Workflow Hardening Sprint' },
+      { name: 'offer', type: 'string', description: 'Offer to advertise, such as Pro or Setup Sprint' },
       { name: 'audience', type: 'string', description: 'Audience segment to target' },
       { name: 'budget', type: 'number', description: 'Initial test budget' },
       { name: 'keywords', type: 'string', description: 'Comma-separated high-intent conversational queries' },
@@ -397,6 +465,16 @@ const CLI_COMMANDS = [
       { name: 'high-risk-workflows', type: 'string', description: 'Comma-separated workflows touching money, prod, secrets, data, or publishing' },
     ],
   }),
+  {
+    name: 'crypto-inventory',
+    description: 'Report potential post-quantum migration work in source files',
+    group: 'gates',
+    flags: [
+      { name: 'enable', type: 'boolean', description: 'Opt in to the report-only scan' },
+      { name: 'root', type: 'string', description: 'Git working directory to scan' },
+      { name: 'session', type: 'string', description: 'Restrict to files recorded for this session' },
+    ],
+  },
   discoveryCommand({
     name: 'ai-inventory',
     aliases: ['ai-component-inventory', 'ml-bom', 'mlbom'],
@@ -509,6 +587,42 @@ const CLI_COMMANDS = [
   }),
 
   discoveryCommand({
+    name: 'omp-coordination-honesty',
+    aliases: ['omp-coordination', 'omp-honesty'],
+    description: 'omp.sh session/subagent/collab FORMAT on the checkout lease (does not install omp)',
+    flags: [
+      jsonFlag(),
+      { name: 'strict', type: 'boolean', description: 'Exit non-zero on fail' },
+      { name: 'claim', type: 'string', description: 'Claim or handoff text to audit' },
+      { name: 'handoff', type: 'string', description: 'Path to a saved handoff JSON or markdown header' },
+      { name: 'map-only', type: 'boolean', description: 'Print omp → ThumbGate rail map' },
+    ],
+  }),
+
+  discoveryCommand({
+    name: 'harness-ceiling',
+    aliases: ['harness-ceiling-doctor'],
+    description: 'arXiv:2610.11655 diagnose-then-intervene rail: failure composition and harness evolution ceiling detection',
+    flags: [
+      jsonFlag(),
+      { name: 'map-only', type: 'boolean', description: 'Print arXiv:2610.11655 → ThumbGate rail map' },
+      { name: 'evaluate', type: 'boolean', description: 'Evaluate failure intervention for given process and content failure counts' },
+      { name: 'process', type: 'number', description: 'Count of process failures to evaluate' },
+      { name: 'content', type: 'number', description: 'Count of content failures to evaluate' },
+    ],
+  }),
+
+  discoveryCommand({
+    name: 'decisive-step',
+    aliases: ['decisive-step-doctor', 'nvidia-decisive-step'],
+    description: 'NVIDIA arXiv:2610.10478 decisive-step evaluation (predicts post-training coding skill at rho=0.964)',
+    flags: [
+      jsonFlag(),
+      { name: 'map-only', type: 'boolean', description: 'Print arXiv:2610.10478 → ThumbGate rail map' },
+    ],
+  }),
+
+  discoveryCommand({
     name: 'ci-gha-buildkite-patterns',
     aliases: ['ci-buildkite-patterns', 'gha-buildkite-honesty', 'first-fail-gha'],
     description: 'Buildkite pipeline FORMAT on GitHub Actions: first-fail step, PR fail-fast, needs:/skip/annotations (does not add Buildkite)',
@@ -538,30 +652,6 @@ const CLI_COMMANDS = [
       { name: 'map-only', type: 'boolean', description: 'Print DeepPattern → ThumbGate rail map' },
       { name: 'claim-ready', type: 'boolean', description: 'Fail unless layer-check + closeout are clean' },
       { name: 'clone-deeppattern', type: 'boolean', description: 'Refuse AQG/DE SKU clone' },
-    ],
-  }),
-
-  discoveryCommand({
-    name: 'typesafe-typed-questions',
-    aliases: ['typesafe-hook', 'typed-questions', 'jev-typed-questions'],
-    description: 'TypeSafe FORMAT steal: typed noul/choice/score over PreToolUse state, code-owned pass/review/block (does not install typesafe-sdk or clone Jev)',
-    flags: [
-      jsonFlag(),
-      { name: 'strict', type: 'boolean', description: 'Exit non-zero on fail or actionable findings' },
-      { name: 'root', type: 'string', description: 'Repo root for relative paths (default cwd)' },
-      { name: 'payload', type: 'string', description: 'Path to PreToolUse JSON payload' },
-      { name: 'battery', type: 'string', description: 'Path to typed questions JSON' },
-      { name: 'tool-name', type: 'string', description: 'Shortcut tool_name' },
-      { name: 'command', type: 'string', description: 'Shortcut tool_input.command' },
-      { name: 'policy', type: 'string', description: 'strict|permissive route policy' },
-      { name: 'map-only', type: 'boolean', description: 'Print TypeSafe → ThumbGate rail map' },
-      { name: 'claim-ready', type: 'boolean', description: 'Fail unless code owns the route' },
-      { name: 'clone-jev', type: 'boolean', description: 'Refuse TypeSafe/Jev SKU clone' },
-      { name: 'use-typesafe-api', type: 'boolean', description: 'Refuse live api.typesafe.ai as the PreToolUse gate' },
-      { name: 'live', type: 'boolean', description: 'Shadow battery against System One in one batched POST; code still owns route' },
-      { name: 'fan-out-questions', type: 'boolean', description: 'Refuse N single-question HTTP calls (parallel_questions cookbook)' },
-      { name: 'llm-adjudicate', type: 'boolean', description: 'Refuse LLM adjudicator (#3690/#3687 parked)' },
-      { name: 'model-emitted-verdict', type: 'string', description: 'Refuse a model-emitted pass/review/block' },
     ],
   }),
 
@@ -747,6 +837,142 @@ const CLI_COMMANDS = [
       { name: 'json',    type: 'boolean', description: 'Output as JSON' },
     ],
   },
+  {
+    name: 'lesson-drift',
+    description: 'Report lessons that only name project files which no longer exist (report-only)',
+    group: 'discovery',
+    flags: [
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'lesson-consolidate',
+    description: 'Find duplicate and drifted lessons; report only unless --apply demotes them (backup saved first)',
+    group: 'discovery',
+    flags: [
+      { name: 'apply', type: 'boolean', description: 'Demote the duplicates and drifted lessons after saving a backup' },
+      { name: 'all-projects', type: 'boolean', description: 'Check every lesson in the store, including old ones saved before project tracking' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'memory-export',
+    description: 'Export everything ThumbGate remembers for this project as Markdown: one file per lesson, rules.md and memory-tool notes (secrets redacted, read-only)',
+    group: 'discovery',
+    flags: [
+      { name: 'out', type: 'string', description: 'Folder to write (default thumbgate-memory-export-<time>)' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'audit-verify',
+    description: 'Check the audit log hash chain; exits 1 if a line was edited, deleted or reordered (tail truncation and a full rewrite are not detected)',
+    group: 'discovery',
+    flags: [
+      { name: 'file', type: 'string', description: 'Verify this audit-trail.jsonl instead of the project log' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'audit-export',
+    description: 'Print the audit log as JSON lines (one per gate decision: rule, reason, verdict, override, model, ThumbGate version) for a SIEM or an auditor',
+    group: 'discovery',
+    flags: [
+      { name: 'since', type: 'string', description: 'Only decisions at or after this ISO date' },
+      { name: 'verdict', type: 'string', description: 'Only allow, deny, warn, ask or override decisions' },
+      { name: 'limit', type: 'number', description: 'Only the newest N rows' },
+      { name: 'file', type: 'string', description: 'Export this audit-trail.jsonl instead of the project log' },
+    ],
+  },
+  {
+    name: 'why-blocked',
+    description: 'Explain the newest recorded block as a checkable trace (rule, matched text and span, checker verdict, next step); --verify re-checks a saved receipt',
+    group: 'discovery',
+    flags: [
+      { name: 'gate', type: 'string', description: 'Explain the newest block from this gate id' },
+      { name: 'id', type: 'string', description: 'Explain the block with this audit id' },
+      { name: 'file', type: 'string', description: 'Read this audit-trail.jsonl instead of the project log' },
+      { name: 'verify', type: 'string', description: 'Re-check a saved receipt file against current rules' },
+      { name: 'json', type: 'boolean', description: 'Output a receipt as JSON' },
+    ],
+  },
+  {
+    name: 'prove-blocks',
+    description: 'Re-check every recorded block with a small checker separate from the gate engine; flags blocks that cannot be re-derived or that match across two commands; report only',
+    group: 'discovery',
+    flags: [
+      { name: 'days', type: 'number', description: 'How far back to read the decision log (default 30)' },
+      { name: 'warn', type: 'boolean', description: 'Also re-check warnings, not only blocks' },
+      { name: 'file', type: 'string', description: 'Read this audit-trail.jsonl instead of the project log' },
+      { name: 'strict', type: 'boolean', description: 'Exit 1 when a pattern block cannot be re-derived' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'lesson-goldfish',
+    description: 'Goldfish check: flag lessons a fresh session could not use (lean on the chat, no fix, nothing concrete); report only',
+    group: 'discovery',
+    flags: [
+      { name: 'all', type: 'boolean', description: 'List every flagged lesson, not only the first 20' },
+      { name: 'all-projects', type: 'boolean', description: 'Check every lesson on this machine, not only this project' },
+      { name: 'fresh-model', type: 'boolean', description: 'Opt-in: a zero-context model reads each lesson (same provider setup as rule-audit); dry run unless --send' },
+      { name: 'send', type: 'boolean', description: 'With --fresh-model: send the redacted lessons to the provider' },
+      { name: 'batch-size', type: 'number', description: 'With --fresh-model: lessons per request (default 40)' },
+      { name: 'model', type: 'string', description: 'With --fresh-model: model id (default: SubQ Savant, or THUMBGATE_AUDIT_MODEL)' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'forget',
+    description: 'Forget a lesson and everything built on it: thumbs, memory records, lesson database rows, wiki entries and the exported skill. Dry run by default; --apply needs an interactive terminal',
+    group: 'discovery',
+    flags: [
+      { name: 'apply', type: 'boolean', description: 'Delete for real (interactive terminal only; type "forget" to confirm)' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'compact',
+    description: 'Archive the old part of oversized logs in ~/.thumbgate so hook checks stay fast. Nothing is deleted: older lines move to archive/*.gz. Dry run by default',
+    group: 'ops',
+    flags: [
+      { name: 'apply', type: 'boolean', description: 'Archive for real' },
+      { name: 'keep-mb', type: 'string', description: 'Newest MiB of each log to keep in place (default 32)' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'wiki',
+    description: 'Lesson wiki (WikiSkill): merge thumbs and recovered failures into one entry per lesson, link gates, export proven entries as a Claude Code skill',
+    group: 'discovery',
+    flags: [
+      { name: 'skills', type: 'string', description: 'Also write the skill: claude (.claude/skills/thumbgate-lessons/SKILL.md, default), agents (.agents/skills/...) or all' },
+      { name: 'show', type: 'string', description: 'Print one entry page by id or slug' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'sessions',
+    description: 'Search past Claude Code sessions for this project and show the lessons each one was shown',
+    group: 'discovery',
+    flags: [
+      { name: 'all-projects', type: 'boolean', description: 'Search every project, not only this one' },
+      { name: 'limit', type: 'number', description: 'Max sessions to show (default 5)' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
+  {
+    name: 'log',
+    description: 'Query the raw thumbs, lessons and gate-decision logs: describe, search <terms>, read <table> <seq>, query "<SELECT ...>" (read-only SQL)',
+    group: 'discovery',
+    flags: [
+      { name: 'table', type: 'string', description: 'search: only this table (feedback, lessons or decisions)' },
+      { name: 'to', type: 'number', description: 'read: last row of the window (max 20 rows)' },
+      { name: 'limit', type: 'number', description: 'Max rows or matches (query default 50, max 500)' },
+      { name: 'all-projects', type: 'boolean', description: 'Read every project, not only this one' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+    ],
+  },
 
   // -------------------------------------------------------------------------
   // Gates
@@ -757,6 +983,8 @@ const CLI_COMMANDS = [
     group: 'gates',
     flags: [],
   },
+  { name: 'antigravity-notes', group: 'gates', flags: [], description: 'Antigravity PreInvocation hook: hands the model the warnings gate-check left for this conversation' },
+  { name: 'skill-shell-gate', group: 'gates', flags: [], description: 'PreSkillShellCommand hook: checks shell commands skills run while loading (warn-only unless THUMBGATE_SKILL_SHELL_GATE=enforce)' },
   {
     name: 'verify-claims',
     aliases: ['verify-claim'],
@@ -774,6 +1002,54 @@ const CLI_COMMANDS = [
   {
     name: 'hermes-gate',
     description: 'Hermes Agent pre_tool_call hook: gate runtime tool calls (incl. skill_manage) before they run',
+    group: 'gates',
+    flags: [],
+  },
+  {
+    name: 'cuda-gate',
+    aliases: ['cuda-gate-batch'],
+    description: 'CUDA-inspired parallel PreToolUse gate evaluation (SIMT + shared-memory hot cache)',
+    group: 'gates',
+    flags: [
+      { name: 'tool', type: 'string', description: 'Tool name being gated (e.g. Bash, Write, Read)' },
+      { name: 'input', type: 'string', description: 'Path to JSON file with tool input' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+      { name: 'map-only', type: 'boolean', description: 'Output only category/rule mapping' },
+    ],
+  },
+  {
+    name: 'dream',
+    aliases: ['dream-mode'],
+    description: 'Anthropic Dream Mode — 4-phase memory consolidation (orientation → gather → consolidate → prune & index)',
+    group: 'advanced',
+    flags: [
+      { name: 'force', type: 'boolean', description: 'Force run regardless of trigger thresholds' },
+      { name: 'dry-run', type: 'boolean', description: 'Preview what would change without writing' },
+      { name: 'json', type: 'boolean', description: 'Output as JSON' },
+      { name: 'memory-dir', type: 'string', description: 'Custom memory directory path' },
+    ],
+  },
+  {
+    name: 'cursor-shell-gate',
+    description: 'Cursor beforeShellExecution hook: map command JSON to gate pipeline and emit permission allow/deny',
+    group: 'gates',
+    flags: [],
+  },
+  {
+    name: 'pax-gate',
+    description: 'Pydantic AI Pax before_tool hook: map Pax tool calls to the gate pipeline; exit 2 blocks with the reason on stderr',
+    group: 'gates',
+    flags: [],
+  },
+  {
+    name: 'freehand-gate',
+    description: 'Freehand pre_bash hook: map the bash command to the gate pipeline; exit 2 blocks with the reason on stderr',
+    group: 'gates',
+    flags: [],
+  },
+  {
+    name: 'tool-result-scan',
+    description: 'PostToolUse hook: flag instruction-like text (prompt injection) in WebFetch, WebSearch and MCP results; report-only',
     group: 'gates',
     flags: [],
   },
@@ -911,7 +1187,7 @@ const CLI_COMMANDS = [
   {
     name: 'diagnostic',
     aliases: ['workflow-diagnostic', 'sprint-diagnostic'],
-    description: '$499 Workflow Hardening Diagnostic for one repeated AI-agent workflow failure',
+    description: 'Request a 14-day team pilot for a team rolling out a coding agent',
     group: 'ops',
     flags: [],
   },

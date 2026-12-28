@@ -18,6 +18,7 @@ process.env.THUMBGATE_CONTEXTFS_DIR = path.join(tmpDir, 'contextfs');
 process.env.THUMBGATE_API_KEY = 'test-search-key';
 process.env.THUMBGATE_PROOF_DIR = tmpProofDir;
 process.env.THUMBGATE_NO_RATE_LIMIT = '1';
+process.env.THUMBGATE_PRO_KEY = 'tg_pro_test_fixture'; // Pro fixture (license-format key); env flags no longer unlock Pro
 process.env.THUMBGATE_DISABLE_MCP_FIREWALL = '1';
 process.env._TEST_API_KEYS_PATH = path.join(tmpDir, 'api-keys.json');
 process.env._TEST_FUNNEL_LEDGER_PATH = path.join(tmpDir, 'funnel-events.jsonl');
@@ -59,6 +60,17 @@ const feedbackEntries = [
     whatToChange: 'run the linter before every commit',
     timestamp: new Date().toISOString(),
   },
+  {
+    // A real pair source: the rejected action, the prompt window, and the corrective action on the same task.
+    id: 'fb-proof-pair',
+    signal: 'negative',
+    context: 'skipped the database integration test and missed a migration failure',
+    whatWentWrong: 'skipped the database integration test and missed a migration failure',
+    lastAction: 'release without running the database integration test',
+    conversationWindow: 'User: ship the migration\nAssistant: released without running the database integration test',
+    whatToChange: 'run the database integration test before the release',
+    timestamp: new Date().toISOString(),
+  },
 ];
 
 fs.writeFileSync(
@@ -76,6 +88,7 @@ fs.writeFileSync(
       category: 'error',
       importance: 'high',
       tags: ['database', 'testing'],
+      sourceFeedbackId: 'fb-proof-pair',
       timestamp: new Date().toISOString(),
     },
     {

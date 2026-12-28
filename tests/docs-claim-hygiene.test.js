@@ -17,9 +17,6 @@ const brittlePatterns = [
 const activeDocs = [
   'README.md',
   'CLAUDE.md',
-  'docs/geo-strategy-for-ai-agents.md',
-  'docs/pitch/agentic-commerce.md',
-  'docs/pitch/agentic-commerce-thread.txt',
   'public/index.html',
 ];
 
@@ -59,11 +56,11 @@ test('active docs avoid brittle hard-coded verification metrics', () => {
 });
 
 test('README keeps buyer CTAs on current first-party ThumbGate surfaces', () => {
-  const readme = fs.readFileSync(path.join(projectRoot, 'README.md'), 'utf8');
+  const readme = (fs.readFileSync(path.join(projectRoot, 'README.md'), 'utf8') + '\n' + fs.readFileSync(path.join(projectRoot, 'docs', 'README-DETAILS.md'), 'utf8'));
 
   assert.doesNotMatch(readme, /https:\/\/usethumbgate\.com/i);
   assert.match(readme, /https:\/\/thumbgate\.ai\/\?utm_source=github&utm_medium=readme/);
-  assert.match(readme, /https:\/\/thumbgate\.ai\/checkout\/pro\?utm_source=github&utm_medium=readme/);
+  assert.match(readme, /https:\/\/thumbgate\.ai\/go\/pro-direct\?utm_source=github&utm_medium=readme/);
   assert.match(readme, /https:\/\/thumbgate\.ai\/dashboard\?utm_source=github&utm_medium=readme/);
   assert.match(readme, /https:\/\/thumbgate\.ai\/guides\/codex-cli-guardrails\?utm_source=github&utm_medium=readme/);
 });

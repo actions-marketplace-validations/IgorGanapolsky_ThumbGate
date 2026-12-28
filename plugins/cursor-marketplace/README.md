@@ -5,11 +5,11 @@
 
 The canonical short description is:
 
-> 👍👎 Thumbs down a mistake — your AI agent won't repeat it. Thumbs up good work — it remembers the pattern.
+> ThumbGate checks shell commands before they run. Give a command a thumbs-down to flag matching retries. Learned rules warn by default.
 
 How it works:
 
-- 👎 **Thumbs down** a mistake — it gets blocked from happening again
+- 👎 **Thumbs down** a command to warn the agent before a matching retry.
 - 👍 **Thumbs up** good work — the agent remembers the pattern
 - **History-aware lesson distillation** — vague thumbs-down signals can be grounded in up to 8 prior recorded entries and the failed tool call
 - **Cross-session memory** — lessons persist between conversations
@@ -54,6 +54,8 @@ How it works:
 | Hook | Trigger | Description |
 |------|---------|-------------|
 | `beforeShellExecution` | `git push`, `rm -rf`, `npm publish`, `deploy` | Runs `scripts/gate-check.sh` to evaluate the command through ThumbGate `gate-check` before execution. |
+| `beforeShellExecution` | `swarm-claim.py`, `az repos pr update`, `git commit`, `but commit`, `but push` | Runs `scripts/gate-check.sh` before a losing agent's next commit or push, a second-risk draft publish, and the claim script itself. |
+| `afterShellExecution` | `swarm-claim.py` | Runs after the command finishes, including a non-zero exit. Exit 3 ends the turn and arms the next edit, commit, or push deny for that session only. |
 
 ### MCP Server
 
@@ -92,8 +94,11 @@ If a manual submission form asks for `Name`, use `ThumbGate` instead of the slug
 Use the existing project bootstrap:
 
 ```bash
-npx thumbgate init --agent cursor
+curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh
+thumbgate init --agent cursor
 ```
+
+The script installs the newest GitHub release after checking its SHA-256 (macOS, Linux and WSL). On native Windows, install with the same script inside WSL, then run `thumbgate init --agent cursor`.
 
 Or copy the plugin MCP config into `.cursor/mcp.json`:
 
@@ -101,8 +106,8 @@ Or copy the plugin MCP config into `.cursor/mcp.json`:
 {
   "mcpServers": {
     "thumbgate": {
-      "command": "npx",
-      "args": ["--yes", "--package", "thumbgate@latest", "thumbgate", "serve"]
+      "command": "thumbgate",
+      "args": ["serve"]
     }
   }
 }
@@ -112,7 +117,7 @@ Full setup guide: https://thumbgate.ai/guide
 
 ## Update behavior
 
-- Runtime updates: the plugin asks npm for `thumbgate@latest`, so new npm releases can flow into the Cursor runtime without editing the plugin config.
+- Runtime updates: the plugin runs the `thumbgate` you installed; update it with `thumbgate update`.
 - Metadata updates: `npm publish` does not refresh the marketplace description, screenshots, README, or directory listing copy. Republish the plugin bundle when those assets change.
 - Guaranteed rollouts: if you need deterministic behavior for a specific release, pin a version manually in local config instead of relying on `@latest`.
 

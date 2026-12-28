@@ -1,0 +1,150 @@
+'use strict';
+
+// Per-session dedupe for the static context ThumbGate hooks attach to every tool call
+// (recent corrective actions, recurring failure patterns). The same text re-read on every
+// call costs input tokens; inject each unique lesson or static block at most once per session.
+
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const MAX_SEEN_HASHES = 500;
+const DEFAULT_MAX_INJECTION_BYTES = 600;
+
+function storeDir(options = {}) {
+  return options.dir || process.env.THUMBGATE_CONTEXT_DEDUPE_DIR
+    || path.join(os.tmpdir(), 'thumbgate-context-dedupe');
+}
+
+function safeSessionId(sessionId) {
+  return String(sessionId || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 80);
+}
+
+function hashText(text) {
+  return crypto.createHash('sha256').update(String(text)).digest('hex');
+}
+
+function readState(file) {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+    const hashes = Array.isArray(parsed.hashes)
+      ? parsed.hashes
+      : (parsed.hash ? [parsed.hash] : []);
+    const warnedOverrides = Array.isArray(parsed.warnedOverrides) ? parsed.warnedOverrides : [];
+    return { hash: parsed.hash || '', hashes, warnedOverrides };
+  } catch {
+    return { hash: '', hashes: [], warnedOverrides: [] };
+  }
+}
+
+function writeState(file, state) {
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({
+      hash: state.hash || '',
+      hashes: state.hashes.slice(-MAX_SEEN_HASHES),
+      warnedOverrides: state.warnedOverrides.slice(-200),
+      at: Date.now(),
+    }));
+  } catch {
+    // a failed write only means the next call injects again
+  }
+}
+
+/**
+ * @param {string} sessionId
+ * @param {string|null} text static context for this call
+ * @returns {string|null} text if it should be injected, null if already injected in this session.
+ *   Without a session id nothing is deduped.
+ */
+function dedupeSessionContext(sessionId, text, options = {}) {
+  if (typeof text !== 'string' || text.length === 0) return null;
+  const sid = safeSessionId(sessionId);
+  if (!sid) return text;
+  const file = path.join(storeDir(options), `${sid}.json`);
+  const state = readState(file);
+  const hash = hashText(text);
+  if (state.hash === hash || state.hashes.includes(hash)) return null;
+  state.hash = hash;
+  state.hashes.push(hash);
+  writeState(file, state);
+  return text;
+}
+
+/**
+ * Record an overridden-gate warning once per (session, gate).
+ * Returns true on the first call so the warning prints once; returns false on subsequent calls
+ * in the same session so "logged, not blocked" does not spam context (2026-12-19 Finding 4).
+ */
+function markOverrideWarned(sessionId, gateId, options = {}) {
+  const sid = safeSessionId(sessionId);
+  const gate = String(gateId || '').trim();
+  if (!sid || !gate) return true;
+  const file = path.join(storeDir(options), `${sid}.json`);
+  const state = readState(file);
+  if (state.warnedOverrides.includes(gate)) return false;
+  state.warnedOverrides.push(gate);
+  writeState(file, state);
+  return true;
+}
+
+/**
+ * Enforce a per-call byte budget on injected lesson/context text, truncating cleanly at line boundaries.
+ */
+function enforceInjectionBudget(text, maxBytes = Number(process.env.THUMBGATE_MAX_INJECTION_BYTES) || DEFAULT_MAX_INJECTION_BYTES) {
+  if (typeof text !== 'string' || !text) return text;
+  const limit = Number.isFinite(maxBytes) && maxBytes > 0 ? maxBytes : DEFAULT_MAX_INJECTION_BYTES;
+  if (Buffer.byteLength(text, 'utf8') <= limit) return text;
+  const lines = text.split('\n');
+  const kept = [];
+  let used = 0;
+  for (const line of lines) {
+    const lineBytes = Buffer.byteLength(line, 'utf8') + (kept.length ? 1 : 0);
+    if (used + lineBytes > limit) {
+      if (kept.length === 0) {
+        // Keep a truncated first line so we never return empty when text was non-empty
+        let slice = line.slice(0, Math.max(16, limit - 4));
+        while (Buffer.byteLength(slice + '…', 'utf8') > limit && slice.length > 1) slice = slice.slice(0, -1);
+        kept.push(slice + '…');
+      }
+      break;
+    }
+    kept.push(line);
+    used += lineBytes;
+  }
+  return kept.join('\n');
+}
+
+function resetSessionContext(sessionId, options = {}) {
+  const sid = safeSessionId(sessionId);
+  if (!sid) return false;
+  const file = path.join(storeDir(options), `${sid}.json`);
+  try {
+    if (!fs.existsSync(file)) return false;
+    fs.unlinkSync(file);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function logInjection(entry, options = {}) {
+  try {
+    const dir = options.logDir || process.env.THUMBGATE_CONTEXT_DEDUPE_LOG_DIR || storeDir(options);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.appendFileSync(path.join(dir, 'injection-bytes.jsonl'), `${JSON.stringify(entry)}\n`);
+  } catch {
+    // logging is best effort
+  }
+}
+
+module.exports = {
+  dedupeSessionContext,
+  markOverrideWarned,
+  enforceInjectionBudget,
+  resetSessionContext,
+  logInjection,
+  hashText,
+  DEFAULT_MAX_INJECTION_BYTES,
+};

@@ -21,6 +21,8 @@ const tmpProofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-job-api-pro
 process.env.THUMBGATE_FEEDBACK_DIR = tmpFeedbackDir;
 process.env.THUMBGATE_PROOF_DIR = tmpProofDir;
 process.env.THUMBGATE_API_KEY = 'test-api-key';
+// Pro fixture: a license-format key, since env flags no longer unlock Pro.
+process.env.THUMBGATE_PRO_KEY = 'tg_pro_test_fixture';
 process.env.THUMBGATE_HOSTED_JOB_LAUNCH_MODE = 'inline';
 process.env.THUMBGATE_BUILD_METADATA_PATH = path.join(tmpFeedbackDir, 'build-metadata.json');
 fs.writeFileSync(
@@ -104,9 +106,19 @@ test.after(async () => {
 test('async DPO export launches as a hosted job and persists its output artifact', async () => {
   const memoryLogPath = path.join(tmpFeedbackDir, 'memory-log.jsonl');
   const outputPath = path.join(tmpFeedbackDir, 'exports', 'dpo.jsonl');
+  fs.writeFileSync(path.join(tmpFeedbackDir, 'feedback-log.jsonl'), JSON.stringify({
+    id: 'fb-err-1',
+    signal: 'negative',
+    context: 'pushed straight to main before anyone reviewed it',
+    whatWentWrong: 'pushed straight to main before anyone reviewed it',
+    lastAction: 'push directly to main',
+    conversationWindow: 'User: land the change\nAssistant: pushed directly to main',
+    whatToChange: 'open a PR and run verification before merge',
+  }) + '\n', 'utf8');
   fs.writeFileSync(memoryLogPath, [
     JSON.stringify({
       id: 'err-1',
+      sourceFeedbackId: 'fb-err-1',
       category: 'error',
       title: 'ERROR: force push to main',
       content: 'Force-pushed directly to main before review.',

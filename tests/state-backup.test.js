@@ -14,7 +14,6 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
-const backupModule = require('../scripts/state-backup.js');
 
 function makeHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-state-'));
@@ -62,6 +61,16 @@ test('a snapshot captures the irreplaceable state', () => {
     for (const expected of ['gate-stats.json', 'lessons.sqlite', 'lessons-index.jsonl', 'audit-trail.jsonl']) {
       assert.ok(files.includes(expected), `${expected} must be backed up`);
     }
+  });
+});
+
+test('a snapshot captures per-project governance files that enforcement reads', () => {
+  const home = makeHome();
+  fs.writeFileSync(path.join(home, 'governance-state.project-abc123.json'), '{"taskScope":{}}');
+  withEnv(home, (mod) => {
+    assert.equal(mod.backup(Date.now()), 0);
+    const files = fs.readdirSync(path.join(home, 'backups', mod.listSnapshots()[0]));
+    assert.ok(files.includes('governance-state.project-abc123.json'));
   });
 });
 

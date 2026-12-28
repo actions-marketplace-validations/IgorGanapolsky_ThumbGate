@@ -33,7 +33,7 @@ function deployUrl(pathname = '/') {
   return new URL(pathname, deployOrigin).toString();
 }
 
-function runDeployScopeFixture(changePath, eventName = 'push', beforeShaOverride = null, deployedSha = null) {
+function runDeployScopeFixture(changePath, eventName = 'push', beforeShaOverride = null, deployedSha = null, recentSubmitSha = null, extraEnv = {}) {
   const repoDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-deploy-scope-'));
   const githubOutput = path.join(repoDir, 'github-output.txt');
   const jsonOutput = path.join(repoDir, 'deploy-scope.json');
@@ -60,6 +60,7 @@ function runDeployScopeFixture(changePath, eventName = 'push', beforeShaOverride
     execFileSync('git', ['commit', '-m', `change ${changePath}`], { cwd: repoDir, stdio: 'ignore' });
     const headSha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim();
     const resolvedDeployedSha = deployedSha === '__HEAD__' ? headSha : (deployedSha || '');
+    const resolvedRecentSubmitSha = recentSubmitSha === '__HEAD__' ? headSha : (recentSubmitSha || '');
 
     execFileSync('bash', [DEPLOY_SCOPE_SCRIPT], {
       cwd: repoDir,
@@ -74,6 +75,12 @@ function runDeployScopeFixture(changePath, eventName = 'push', beforeShaOverride
         // Empty = "deployed SHA unknown" (preserves historical skip behaviour).
         RAILWAY_HEALTHCHECK_URL: '',
         DEPLOY_SCOPE_DEPLOYED_SHA: resolvedDeployedSha,
+        DEPLOY_SCOPE_RECENT_SUBMIT_SHA: resolvedRecentSubmitSha,
+        // Manual-dispatch inputs; tests opt in through extraEnv.
+        DISPATCH_URGENT: '',
+        DISPATCH_REASON: '',
+        DISPATCH_REF: '',
+        ...extraEnv,
       },
       stdio: 'pipe',
     });
@@ -308,6 +315,14 @@ test('CI workflow stays test-only and leaves Railway deploys to the dedicated wo
   assert.doesNotMatch(workflow, /https:\/\/thumbgate-710216278770\.us-central1\.run\.app\/health/);
 });
 
+test('CI Node 20 keeps better-sqlite3 on a release that still runs there', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(workflow, /node-version:\s*'20'/);
+  // 13.0.3 declares node >=22. Loading it on the CI Node 20 job
+  // segfaults inside feedback-loop and prompt-eval (exit 139).
+  assert.match(pkg.dependencies['better-sqlite3'], /^\^12\./);
+});
+
 test('CI workflow enforces and uploads prompt and task-outcome evaluation artifacts', () => {
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 
@@ -333,10 +348,19 @@ test('runtime Docker image installs git for operational integrity checks', () =>
   assert.match(dockerfile, /apt-get install[^\n]*\bgit\b/);
 });
 
+test('GCP adapter image uses the same supported Node base as the runtime image', () => {
+  const dockerfile = fs.readFileSync(path.join(PROJECT_ROOT, 'adapters', 'gcp', 'Dockerfile'), 'utf8');
+
+  assert.match(dockerfile, /^FROM node:22-bookworm-slim$/m);
+});
+
 test('runtime Docker image copies the canonical OpenAPI spec used by hosted GPT Actions import', () => {
   const dockerfile = fs.readFileSync(path.join(PROJECT_ROOT, 'Dockerfile'), 'utf8');
 
-  assert.match(dockerfile, /COPY openapi\/ \.\/openapi\//);
+  // The spec lives at config/openapi/openapi.yaml (moved off the repository root on 2026-12-16),
+  // so the image gets it through the config/ copy.
+  assert.match(dockerfile, /COPY config\/ \.\/config\//);
+  assert.ok(fs.existsSync(path.join(PROJECT_ROOT, 'config', 'openapi', 'openapi.yaml')));
 });
 
 test('Deploy to Railway workflow is the single authoritative Railway deploy lane', () => {
@@ -615,6 +639,159 @@ test('deploy-scope forces a catch-up deploy when production has drifted behind m
   assert.equal(unknown.scopeReason, 'non_runtime_changes');
 });
 
+test('deploy-scope hourly schedule deploys only when production is not serving main HEAD', () => {
+  const atHead = runDeployScopeFixture('src/runtime-change.js', 'schedule', null, '__HEAD__');
+  assert.equal(atHead.shouldDeploy, false);
+  assert.equal(atHead.scopeReason, 'scheduled_prod_at_head');
+
+  const behind = runDeployScopeFixture('docs/only-a-note.md', 'schedule', null, '0000000000000000000000000000000000000000');
+  assert.equal(behind.shouldDeploy, true);
+  assert.equal(behind.scopeReason, 'scheduled_catch_up');
+  // The verifier starts the batch's receipts from the build production served before this run.
+  assert.equal(behind.previousDeployedSha, '0000000000000000000000000000000000000000');
+
+  // An earlier hourly run already submitted HEAD and Railway still holds it -> do not re-upload.
+  const pending = runDeployScopeFixture('docs/only-a-note.md', 'schedule', null, '0000000000000000000000000000000000000000', '__HEAD__');
+  assert.equal(pending.shouldDeploy, false);
+  assert.equal(pending.scopeReason, 'scheduled_head_already_submitted');
+
+  // Live SHA unknown -> deploy rather than risk production never catching up.
+  const unknown = runDeployScopeFixture('docs/only-a-note.md', 'schedule');
+  assert.equal(unknown.shouldDeploy, true);
+  assert.equal(unknown.scopeReason, 'scheduled_catch_up');
+});
+
+test('deploy verification covers every PR an hourly deploy shipped and stays quiet on idle hours', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'verify-deploy-comment.yml'), 'utf8');
+  assert.match(workflow, /previous_sha=\$\{scope\.previousDeployedSha \|\| ''\}/);
+  assert.match(workflow, /scheduled_prod_at_head/);
+  assert.match(workflow, /git rev-list --first-parent "\$\{PREVIOUS_SHA\}\.\.\$\{MERGE_SHA\}"/);
+  assert.match(workflow, /"\$\{RANGE_BASE\}" "\$\{MERGE_SHA\}"/);
+  assert.match(workflow, /for pr in \$\{PRS\}; do/);
+  // deploy-scope must run before the PR lookup, since the lookup reads its range.
+  assert.ok(workflow.indexOf('id: deploy-scope') < workflow.indexOf('id: find-pr'));
+});
+
+test('hourly deploy does not re-upload a commit an earlier hourly run already submitted', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'deploy-railway.yml'), 'utf8');
+  assert.match(workflow, /id: recent-submit\n\s+if: github\.event_name == 'schedule'\n\s+continue-on-error: true/);
+  assert.match(workflow, /DEPLOY_SCOPE_RECENT_SUBMIT_SHA='\$\{\{ steps\.recent-submit\.outputs\.sha \}\}'/);
+  assert.match(workflow, /  deploy:\n    runs-on: ubuntu-latest\n(?:    #.*\n)*    permissions:\n      contents: read\n      actions: read\n/);
+});
+
+function extractStepRun(workflow, stepId) {
+  const at = workflow.indexOf(`id: ${stepId}\n`);
+  assert.ok(at >= 0, `step ${stepId}`);
+  const runAt = workflow.indexOf('run: |\n', at);
+  const lines = workflow.slice(runAt + 'run: |\n'.length).split('\n');
+  const body = [];
+  for (const line of lines) {
+    if (line.trim() !== '' && !line.startsWith('          ')) break;
+    body.push(line.slice(10));
+  }
+  return body.join('\n');
+}
+
+function isoAgo(hours) {
+  return new Date(Date.now() - hours * 3600 * 1000).toISOString().replace(/\.\d+Z$/, 'Z');
+}
+
+// runs: [{ id, conclusion, deployStep: { conclusion, completedHoursAgo } }]
+function runRecentSubmitLookup({ runs = [], apiFails = false }) {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'deploy-railway.yml'), 'utf8');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-recent-submit-'));
+  try {
+    const binDir = path.join(dir, 'bin');
+    const fixtures = path.join(dir, 'fixtures');
+    fs.mkdirSync(binDir);
+    fs.mkdirSync(fixtures);
+    fs.writeFileSync(path.join(fixtures, 'runs.json'), JSON.stringify({
+      workflow_runs: runs.map((r) => ({ id: r.id, conclusion: r.conclusion })),
+    }));
+    for (const r of runs) {
+      const step = r.deployStep;
+      fs.writeFileSync(path.join(fixtures, `jobs-${r.id}.json`), JSON.stringify({
+        jobs: [{ steps: [
+          { name: 'Checkout', conclusion: 'success', completed_at: isoAgo(3.9) },
+          ...(step ? [{ name: 'Deploy to Railway', conclusion: step.conclusion, completed_at: isoAgo(step.completedHoursAgo) }] : []),
+        ] }],
+      }));
+    }
+    // Stand-in for the gh CLI: applies the workflow's own --jq filter to fixture API responses with real jq.
+    fs.writeFileSync(path.join(binDir, 'gh'), [
+      '#!/usr/bin/env bash',
+      'if [ "$FAKE_GH_FAIL" = "1" ]; then echo "HTTP 502" >&2; exit 1; fi',
+      'url="$2"; filter=""',
+      'while [ $# -gt 0 ]; do if [ "$1" = "--jq" ]; then filter="$2"; fi; shift; done',
+      'case "$url" in',
+      '  *"/runs?"*) file="$FAKE_FIXTURES/runs.json" ;;',
+      '  */runs/*/jobs) id="${url%/jobs}"; id="${id##*/}"; file="$FAKE_FIXTURES/jobs-$id.json" ;;',
+      '  *) exit 1 ;;',
+      'esac',
+      'jq -r "$filter" "$file"',
+      '',
+    ].join('\n'), { mode: 0o755 });
+    const scriptPath = path.join(dir, 'step.sh');
+    fs.writeFileSync(scriptPath, extractStepRun(workflow, 'recent-submit'));
+    const outputPath = path.join(dir, 'out.txt');
+    fs.writeFileSync(outputPath, '');
+    execFileSync('bash', ['-e', scriptPath], {
+      env: {
+        ...process.env,
+        PATH: `${binDir}${path.delimiter}${process.env.PATH}`,
+        GITHUB_OUTPUT: outputPath,
+        GITHUB_REPOSITORY: 'owner/repo',
+        GITHUB_SHA: 'a'.repeat(40),
+        GITHUB_RUN_ID: '999',
+        FAKE_FIXTURES: fixtures,
+        FAKE_GH_FAIL: apiFails ? '1' : '0',
+      },
+      stdio: 'pipe',
+    });
+    const match = fs.readFileSync(outputPath, 'utf8').match(/^sha=(.*)$/m);
+    assert.ok(match, 'step writes a sha= output');
+    return match[1];
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test('recent-submit lookup returns HEAD only for a successful run that uploaded in the last 3 hours', () => {
+  const HEAD = 'a'.repeat(40);
+  const uploaded = (completedHoursAgo) => ({ conclusion: 'success', completedHoursAgo });
+  assert.equal(runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'success', deployStep: uploaded(1) }] }), HEAD, 'recent upload');
+  assert.equal(
+    runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'success', deployStep: uploaded(2.9) }] }),
+    HEAD,
+    'run started over 3h ago but uploaded inside the window',
+  );
+  assert.equal(runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'success', deployStep: uploaded(3.2) }] }), '', 'upload older than 3h');
+  assert.equal(runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'failure', deployStep: uploaded(1) }] }), '', 'failed run does not count');
+  assert.equal(
+    runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'success', deployStep: { conclusion: 'skipped', completedHoursAgo: 1 } }] }),
+    '',
+    'run that skipped the upload',
+  );
+  assert.equal(runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'success' }] }), '', 'run with no upload step');
+  assert.equal(runRecentSubmitLookup({ runs: [{ id: 999, conclusion: 'success', deployStep: uploaded(1) }] }), '', 'the current run is ignored');
+  assert.equal(runRecentSubmitLookup({ runs: [] }), '', 'no earlier run');
+  assert.equal(runRecentSubmitLookup({ runs: [{ id: 101, conclusion: 'success', deployStep: uploaded(1) }], apiFails: true }), '', 'API failure means upload again');
+});
+
+test('deploy receipt stays quiet when an earlier hourly run already queued HEAD', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'verify-deploy-comment.yml'), 'utf8');
+  const at = workflow.indexOf('"${SCOPE_REASON}" = "scheduled_head_already_submitted"');
+  assert.ok(at > 0, 'pending-deploy reason handled');
+  const branch = workflow.slice(at, workflow.indexOf('fi\n', at));
+  assert.match(branch, /echo "pr=" >> "\$GITHUB_OUTPUT"/);
+  assert.match(branch, /exit 0/);
+});
+
+test('ship gate does not dispatch a Railway deploy per merge', () => {
+  const shipGate = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ship-gate.yml'), 'utf8');
+  assert.doesNotMatch(shipGate, /gh workflow run deploy-railway\.yml/);
+});
+
 test('deploy-scope script decides from the actual push range and writes reusable evidence', () => {
   const docsOnly = runDeployScopeFixture('docs/release-note.md');
   assert.equal(docsOnly.shouldDeploy, false);
@@ -641,9 +818,12 @@ test('deploy-scope script decides from the actual push range and writes reusable
   assert.equal(workerRuntimeChange.scopeReason, 'non_runtime_changes');
   assert.deepEqual(workerRuntimeChange.changedFiles, ['workers/src/index.ts']);
 
+  // A manual run without urgent=true and a reason is held: routine work ships in the daily deploy.
   const manualDeploy = runDeployScopeFixture('docs/manual-note.md', 'workflow_dispatch');
-  assert.equal(manualDeploy.shouldDeploy, true);
-  assert.equal(manualDeploy.scopeReason, 'workflow_dispatch');
+  assert.equal(manualDeploy.shouldDeploy, false);
+  assert.equal(manualDeploy.scopeReason, 'dispatch_not_urgent');
+  assert.equal(manualDeploy.dispatchUrgent, false);
+  assert.equal(manualDeploy.dispatchReason, null);
 
   const unreachableBefore = runDeployScopeFixture(
     'docs/unreachable-note.md',
@@ -703,10 +883,30 @@ test('Deploy verification fails closed on authenticated production search and ex
   assert.match(workflow, /name: Verify authenticated production search and export/);
   assert.match(workflow, /THUMBGATE_API_KEY:\s*\$\{\{ secrets\.THUMBGATE_API_KEY \}\}/);
   assert.match(workflow, /node scripts\/prove-production-authenticated\.js/);
-  assert.match(workflow, /--expected-version="\$\{\{ steps\.pkg\.outputs\.version \}\}"/);
-  assert.match(workflow, /--expected-sha="\$\{GITHUB_SHA\}"/);
+  assert.match(workflow, /--expected-version="\$\{EXPECTED_VERSION\}"/);
+  assert.match(workflow, /--expected-sha="\$\{\{ steps\.health\.outputs\.build_sha \}\}"/);
+  assert.match(workflow, /merge-base --is-ancestor "\$TARGET_SHA" "\$served"/);
   assert.match(workflow, /--max-attempts=6/);
   assert.match(workflow, /--retry-delay-ms=10000/);
+  // Production deploys hourly, so a pushed commit is not live yet: verification runs after the deploy, not on push.
+  assert.match(workflow, /workflow_run:\n\s+workflows: \["Deploy to Railway"\]/);
+  assert.doesNotMatch(workflow, /\n  push:/);
+  assert.match(workflow, /--name deploy-scope/);
+  assert.match(workflow, /needs\.scope\.outputs\.required == 'true'/);
+  assert.match(workflow, /TARGET_SHA: \$\{\{ github\.event\.workflow_run\.head_sha \|\| github\.sha \}\}/);
+});
+
+// thumbgate.ai and thumbgate-production.up.railway.app are different Railway deployments that rebuild at
+// different times (seen 2026-11-11). Release checks must read the host customers use.
+test('release checks verify the customer-facing host, thumbgate.ai', () => {
+  const oldHost = 'thumbgate-production.up.railway.app';
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'deploy-verify.yml'), 'utf8');
+  const gate = fs.readFileSync(path.join(PROJECT_ROOT, 'CLAUDE.md'), 'utf8');
+  const marketing = fs.readFileSync(path.join(PROJECT_ROOT, 'scripts', 'verify-marketing-pages-deployed.js'), 'utf8');
+  assert.match(workflow, /PROD_URL: https:\/\/thumbgate\.ai\b/);
+  assert.ok(!workflow.includes(oldHost));
+  assert.match(gate, /PROD_URL\s+= https:\/\/thumbgate\.ai\b/);
+  assert.ok(!marketing.includes(oldHost));
 });
 
 test('Deploy verification workflow keeps embedded heredoc scripts valid YAML', () => {
@@ -737,26 +937,65 @@ test('Deploy to Railway workflow stamps runtime deployment env metadata before h
   assert.match(workflow, /LIVE_SHA=\$\(node -e "const fs = require\('fs'\); const data = JSON\.parse/);
 });
 
+test('Publish to NPM tag step survives a plugin workflow creating the same tag first (1.75.1)', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'publish-npm.yml'), 'utf8');
+  const step = workflow.split('- name: Create release tag')[1].split('- name:')[0];
+  const script = step.split('run: |')[1].split('\n').map((line) => line.replace(/^ {10}/, '')).join('\n');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tag-step-'));
+  // Fake git: `push` always loses the race; `ls-remote` answers from PEELED (annotated ^{}) / DIRECT (lightweight).
+  fs.writeFileSync(path.join(dir, 'git'), [
+    '#!/bin/bash',
+    'case "$1" in',
+    '  push) exit 1 ;;',
+    '  rev-parse) [ -n "$LOCAL" ] && echo "$LOCAL"; exit 0 ;;',
+    '  tag) [ -n "$LOCAL" ] && exit 128; exit 0 ;;',
+    '  ls-remote) if [[ "$3" == *"^{}" ]]; then [ -n "$PEELED" ] && printf "%s\\t%s\\n" "$PEELED" "$3"; else [ -n "$DIRECT" ] && printf "%s\\t%s\\n" "$DIRECT" "$3"; fi; exit 0 ;;',
+    '  *) exit 0 ;;',
+    'esac',
+  ].join('\n'), { mode: 0o755 });
+  const run = (extra) => {
+    try {
+      execFileSync('bash', ['-e', '-c', script], {
+        env: { PATH: `${dir}:${process.env.PATH}`, VERSION: '9.9.9', GITHUB_SHA: 'a'.repeat(40), PEELED: '', DIRECT: '', LOCAL: '', ...extra },
+        stdio: 'pipe',
+      });
+      return 0;
+    } catch (err) { return err.status; }
+  };
+  try {
+    assert.equal(run({ PEELED: 'a'.repeat(40), DIRECT: 'f'.repeat(40) }), 0, 'annotated tag on this commit');
+    assert.equal(run({ DIRECT: 'a'.repeat(40) }), 0, 'lightweight tag on this commit');
+    assert.notEqual(run({ PEELED: 'b'.repeat(40), DIRECT: 'f'.repeat(40) }), 0, 'annotated tag on another commit');
+    assert.notEqual(run({ DIRECT: 'b'.repeat(40) }), 0, 'lightweight tag on another commit');
+    assert.notEqual(run({}), 0, 'push failed and no tag found');
+    // fetch-depth: 0 already fetched the tag another workflow made (1.101.1 died on `git tag` exit 128).
+    assert.equal(run({ LOCAL: 'a'.repeat(40), DIRECT: 'a'.repeat(40) }), 0, 'local tag already on this commit');
+    assert.notEqual(run({ LOCAL: 'b'.repeat(40), DIRECT: 'b'.repeat(40) }), 0, 'local tag on another commit');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('Publish to NPM workflow uses the tested publish-decision guardrail', () => {
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'publish-npm.yml'), 'utf8');
 
   assert.match(workflow, /name:\s*Publish to NPM/);
   assert.match(workflow, /concurrency:/);
-  assert.match(workflow, /group:\s*publish-npm-\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.ref\s*\}\}/);
+  assert.match(workflow, /group:\s*publish-npm-thumbgate/);
   assert.match(workflow, /cancel-in-progress:\s*false/);
-  assert.match(workflow, /permissions:\s+contents:\s+write\s+id-token:\s+write/s);
-  assert.match(workflow, /Publishing via GitHub Actions OIDC trusted publisher/);
-  assert.match(workflow, /THUMBGATE_NPM_TOKEN_FALLBACK/);
+  assert.match(workflow, /permissions:\s+contents:\s+read\s+id-token:\s+write/s);
+  assert.match(workflow, /Stage once via OIDC/);
+  assert.doesNotMatch(workflow, /NPM_TOKEN|token_fallback/);
   assert.match(workflow, /node-version:\s*'24\.x'/);
   assert.match(workflow, /timeout-minutes:\s*25/);
   assert.match(workflow, /package-manager-cache:\s*false/);
   assert.doesNotMatch(workflow, /cache:\s*'npm'/);
   assert.match(workflow, /Require npm CLI for OIDC trusted publishing/);
-  assert.match(workflow, /Trusted publishing needs npm >= 11\.5\.1/);
+  assert.match(workflow, /npm-stage-receipt\.js preflight/);
   assert.match(workflow, /node scripts\/npm-oidc-cli-floor\.js --version=/);
-  assert.match(workflow, /token_fallback:/);
-  assert.match(workflow, /GAT bypass-2FA direct publish is scheduled to die Jan 2027/);
-  assert.match(workflow, /Allow npm publish/);
+  assert.match(workflow, /npm-stage-receipt\.js reserve/);
+  assert.match(workflow, /npm-stage-receipt\.js stage/);
+  assert.match(workflow, /THUMBGATE_NPM_STAGING_ENABLED/);
   assert.match(workflow, /name: Run release safety checks/);
   assert.match(workflow, /node scripts\/sync-version\.js --check/);
   assert.match(workflow, /npm run test:deployment/);
@@ -766,7 +1005,7 @@ test('Publish to NPM workflow uses the tested publish-decision guardrail', () =>
   assert.match(workflow, /npm pack --dry-run/);
   assert.match(workflow, /name: Verify published npm commit identity/);
   assert.match(workflow, /node scripts\/verify-npm-githead\.js/);
-  assert.match(workflow, /--expected-sha="\$\{GITHUB_SHA\}"/);
+  assert.match(workflow, /--expected-sha="\$\{SOURCE_SHA\}"/);
   assert.doesNotMatch(workflow, /run:\s*npm test/);
   assert.match(workflow, /name: Plan publish action/);
   assert.match(workflow, /run: node scripts\/publish-decision\.js/);
@@ -789,8 +1028,8 @@ test('Publish to NPM workflow uses the tested publish-decision guardrail', () =>
     /Treating this no-op as release-audited until the next versioned publish lands\./,
     'the unbounded exemption must not return',
   );
-  assert.match(workflow, /NPM_TAG:\s*\$\{\{\s*steps\.plan\.outputs\.npm_tag \|\| 'latest'\s*\}\}/);
-  assert.match(workflow, /npm publish --tag "\$\{NPM_TAG\}" --provenance/);
+  assert.match(workflow, /NPM_TAG:\s*\$\{\{\s*needs\.build\.outputs\.tag\s*\}\}/);
+  assert.doesNotMatch(workflow, /npm publish --/);
   assert.match(workflow, /unset NODE_AUTH_TOKEN/);
   assert.match(workflow, /--install-attempts 12 --install-delay-ms 10000/);
 });
@@ -843,19 +1082,41 @@ test('CI workflow treats GitHub About sync as best-effort but still verifies the
   assert.doesNotMatch(workflow, /name: Verify live GitHub About congruence on main[\s\S]*?GITHUB_TOKEN:\s*\$\{\{\s*secrets\.GH_PAT\s*\}\}/);
 });
 
-test('CI workflow supports merge queue and cancels stale non-main runs', () => {
+test('CI workflow runs on PRs and merges to main and cancels stale non-main runs', () => {
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 
   assert.match(workflow, /permissions:\s+contents:\s+read\s+pull-requests:\s+read/s);
-  assert.match(workflow, /push:\s+#[\s\S]*?branches:\s*\[main\]/);
-  assert.doesNotMatch(workflow, /branches:\s*\[main,\s*feat\/\*\*\]/);
-  assert.match(workflow, /merge_group:/);
-  assert.match(workflow, /types:\s*\[checks_requested\]/);
-  assert.match(workflow, /group:\s*ci-\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.event\.pull_request\.number \|\| github\.ref\s*\}\}/);
+  // Full suite on every PR to main, every merge to main, v* tags and by hand.
+  assert.match(workflow, /^\s{2}pull_request:\s+branches:\s*\[main\]/m);
+  assert.match(workflow, /push:\s+branches:\s*\[main\]\s+tags:\s*\['v\*'\]\s+workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /merge_group:/);
+  assert.match(workflow, /group:\s*ci-\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.event\.pull_request\.number \|\| \(github\.ref == 'refs\/heads\/main' && github\.sha\) \|\| github\.ref\s*\}\}/);
+  assert.match(workflow, /^  test:\n(?:    #.*\n)*    name: CI full suite$/m);
   assert.match(workflow, /cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/main'\s*\}\}/);
   assert.match(workflow, /name: Check operational integrity[\s\S]*?GH_TOKEN:\s*\$\{\{\s*github\.token\s*\}\}[\s\S]*?npm run ops:integrity:ci/);
-  assert.match(workflow, /name: Check branch protection congruence[\s\S]*?if:\s*github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'[\s\S]*?GH_TOKEN:\s*\$\{\{\s*secrets\.GH_PAT \|\| github\.token\s*\}\}[\s\S]*?npm run branch-protection:check/);
+  assert.match(workflow, /name: Check branch protection congruence[\s\S]*?if:\s*github\.event_name != 'pull_request' \|\| github\.event\.pull_request\.user\.login != 'dependabot\[bot\]'[\s\S]*?GH_TOKEN:\s*\$\{\{\s*github\.event_name != 'pull_request' && secrets\.GH_PAT \|\| github\.token\s*\}\}[\s\S]*?npm run branch-protection:check/);
   assert.match(workflow, /name: Check repository ruleset congruence[\s\S]*?npm run rulesets:check/);
+});
+
+test('CI runs the sharded suite and coverage lanes in parallel and the required check waits for the suite, shards and lcov, not coverage', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+
+  // Coverage re-runs every test file (about 17 minutes). It runs as its own job so the two lanes
+  // overlap, and "CI full suite" (the required check) does not wait for it (Igor, 2026-12-24).
+  assert.match(workflow, /^  suite:\n(?:    #.*\n)*    name: CI suite \(tests, proofs, evals\)$/m);
+  assert.match(workflow, /^  coverage:\n    name: CI coverage lane$/m);
+  assert.match(workflow, /^  coverage:\n    name: CI coverage lane\n(?:    #.*\n)*    if: github\.event_name != 'pull_request'$/m);
+  assert.match(workflow, /^  test:\n(?:    #.*\n)*    name: CI full suite\n    runs-on: ubuntu-latest\n    needs: \[suite, suite-shards, lcov\]/m);
+  assert.match(workflow, /SUITE_RESULT: \$\{\{ needs\.suite\.result \}\}[\s\S]*?SHARDS_RESULT: \$\{\{ needs\.suite-shards\.result \}\}[\s\S]*?LCOV_RESULT: \$\{\{ needs\.lcov\.result \}\}/);
+  assert.doesNotMatch(workflow, /COVERAGE_RESULT/, 'the coverage lane must not hold the required check');
+  assert.match(workflow, /\[ "\$\{SUITE_RESULT\}" = "success" \] && \[ "\$\{SHARDS_RESULT\}" = "success" \] && \[ "\$\{LCOV_RESULT\}" = "success" \]/);
+  // The npm test chain runs as 3 shards (1 in `suite`, 2 and 3 in `suite-shards`), 3 in total, never fewer.
+  assert.match(workflow, /run: node scripts\/ci-test-shards\.js run --shard 1 --of 3/);
+  assert.match(workflow, /run: node scripts\/ci-test-shards\.js run --shard \$\{\{ matrix\.shard \}\} --of 3/);
+  assert.match(workflow, /shard: \[2, 3\]/);
+  // Coverage must not also sit inside the suite job, or the lanes would run it twice.
+  const suiteJob = workflow.slice(workflow.indexOf('\n  suite:'), workflow.indexOf('\n  coverage:'));
+  assert.doesNotMatch(suiteJob, /npm run test:coverage/);
 });
 
 test('CI workflow gives the full suite enough runtime budget', () => {
@@ -875,40 +1136,76 @@ test('CI workflow runs budget status and coverage checks before proof lanes', ()
   assert.match(workflow, /npm run test:coverage/);
 });
 
-test('CI workflow routes web-only PRs through focused revenue tests', () => {
+test('CI workflow runs the full suite on every PR, with no focused scope modes', () => {
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 
-  assert.match(workflow, /name:\s*Detect CI scope/);
-  assert.match(workflow, /reason=web-revenue-surface-only/);
-  assert.match(workflow, /public\//);
-  assert.match(workflow, /scripts\/dashboard\\.js/);
-  assert.match(workflow, /tests\/\(api-server\|dashboard\|public-landing\|landing-page-claims\|funnel-invariants\|verify-marketing-pages-deployed\|public-static-assets\)\\\.test\\\.js/);
-  assert.match(workflow, /name:\s*Run focused web\/revenue tests[\s\S]*?if:\s*steps\.ci-scope\.outputs\.mode == 'web'[\s\S]*?tests\/api-server\.test\.js[\s\S]*?tests\/public-landing\.test\.js[\s\S]*?tests\/verify-marketing-pages-deployed\.test\.js/);
-  assert.match(workflow, /name:\s*Run tests[\s\S]*?if:\s*steps\.ci-scope\.outputs\.mode == 'full'[\s\S]*?run:\s*npm test/);
-  assert.match(workflow, /Merge queue and main pushes still run full CI/);
+  // Focused web/deps modes skipped npm test and the regression gates on PRs,
+  // so their failures could first show up on main.
+  assert.doesNotMatch(workflow, /ci-scope|Run focused (web|deps)/);
+  assert.match(workflow, /name:\s*Run tests\n(?:\s*#.*\n)*\s*env:[\s\S]*?run:\s*node scripts\/ci-test-shards\.js run --shard 1 --of 3/);
+  assert.match(workflow, /name:\s*Verify holdout verdicts \(regression gate\)\n(?:\s*#.*\n)*\s*run:\s*npm run eval:holdout:verify/);
+  // Coverage runs on PRs too.
+  assert.match(workflow, /name:\s*Run coverage\n(?:\s*#.*\n)*\s*env:/);
 });
 
-test('CI workflow routes pure-deps and workflow-only PRs through focused smoke tests', () => {
+test('CI workflow syncs GitHub About only from the newest main commit', () => {
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
 
-  assert.match(workflow, /reason=deps-or-workflow-surface-only/);
-  assert.match(workflow, /mode=deps/);
-  assert.match(workflow, /package-lock\.json/);
-  assert.match(workflow, /workers\/package-lock\.json/);
-  assert.match(workflow, /\\.github\/workflows\//);
-  assert.match(workflow, /name:\s*Run focused deps\/workflow smoke tests[\s\S]*?if:\s*steps\.ci-scope\.outputs\.mode == 'deps'[\s\S]*?tests\/public-core-boundary\.test\.js[\s\S]*?tests\/deployment\.test\.js/);
-  // Coverage re-runs the full suite; skip it on ordinary PRs to cut wall clock.
-  assert.match(workflow, /name:\s*Run coverage[\s\S]*?if:\s*steps\.ci-scope\.outputs\.mode == 'full' && github\.event_name != 'pull_request'/);
-  assert.match(workflow, /git merge-base/);
-  assert.match(workflow, /merge_base=/);
-  assert.match(workflow, /Changed files \(vs merge base\)/);
+  assert.match(workflow, /id:\s*main-head[\s\S]*?git ls-remote origin refs\/heads\/main[\s\S]*?latest=/);
+  assert.match(workflow, /name: Sync GitHub About metadata on main\n\s*if:[^\n]*steps\.main-head\.outputs\.latest == 'true'/);
+  assert.match(workflow, /name: Verify live GitHub About congruence on main\n\s*if:[^\n]*steps\.main-head\.outputs\.latest == 'true'/);
+});
+
+test('CI main-head step reports latest=true only when origin main is this commit', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  const step = workflow.match(/id:\s*main-head[\s\S]*?run: \|\n((?: {10}.*\n)+)/);
+  assert.ok(step, 'main-head step must have a run block');
+  const script = step[1].replace(/^ {10}/gm, '');
+  const os = require('node:os');
+  const { execFileSync } = require('node:child_process');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ci-main-head-'));
+  try {
+    const head = 'a'.repeat(40);
+    const fakeGit = path.join(dir, 'git');
+    fs.writeFileSync(fakeGit, '#!/bin/sh\nprintf "%s\\trefs/heads/main\\n" "$FAKE_REMOTE_SHA"\n', { mode: 0o755 });
+    const run = (remoteSha) => {
+      const out = path.join(dir, `out-${remoteSha.slice(0, 1)}`);
+      fs.writeFileSync(out, '');
+      execFileSync('bash', ['-c', script], {
+        env: { PATH: `${dir}:${process.env.PATH}`, GITHUB_SHA: head, GITHUB_OUTPUT: out, FAKE_REMOTE_SHA: remoteSha },
+      });
+      return fs.readFileSync(out, 'utf8').trim();
+    };
+    assert.equal(run(head), 'latest=true');
+    assert.equal(run('b'.repeat(40)), 'latest=false');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('CI pull_request runs get no repository secrets', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  // PR runs execute the branch's own code; a secret reference must be gated off
+  // for pull_request or sit in a step that runs only on a push to main.
+  const lines = workflow.split('\n');
+  const refs = lines.map((line, i) => ({ line, i })).filter(({ line }) => /secrets\./.test(line));
+  assert.ok(refs.length > 0);
+  for (const { line, i } of refs) {
+    if (/github\.event_name != 'pull_request' && secrets\.[A-Z_]+ \|\| /.test(line)) continue;
+    const stepStart = lines.slice(0, i).map((l, j) => j).filter((j) => /^\s*- name:/.test(lines[j])).pop();
+    const stepIf = lines.slice(stepStart, i).find((l) => /^\s*if:/.test(l)) || '';
+    assert.match(stepIf, /github\.event_name == 'push' && github\.ref == 'refs\/heads\/main'/, `ungated secret on line ${i + 1}: ${line.trim()}`);
+  }
 });
 
 test('CodeQL workflow supports merge queue and cancels stale non-main runs', () => {
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'codeql.yml'), 'utf8');
 
-  assert.match(workflow, /merge_group:/);
-  assert.match(workflow, /types:\s*\[checks_requested\]/);
+  // Direct-push policy (2026-11-18): tag/dispatch plus the weekly scan; no PR or push-to-main runs.
+  assert.match(workflow, /push:\s+tags:\s*\['v\*'\]/);
+  assert.match(workflow, /schedule:/);
+  assert.match(workflow, /workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /merge_group:|^\s{2}pull_request:/m);
   assert.match(workflow, /group:\s*codeql-\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.event\.pull_request\.number \|\| github\.ref\s*\}\}/);
   assert.match(workflow, /cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/main'\s*\}\}/);
 });
@@ -917,11 +1214,9 @@ test('SonarCloud workflow gates PRs and keeps main refresh non-blocking', () => 
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'sonarcloud.yml'), 'utf8');
 
   assert.match(workflow, /^name:\s*SonarCloud/m);
-  assert.match(workflow, /push:\s+branches:\s*\[main\]/);
-  assert.match(workflow, /workflow_dispatch:/);
-  assert.match(workflow, /pull_request:/);
-  assert.match(workflow, /merge_group:/);
-  assert.match(workflow, /types:\s*\[checks_requested\]/);
+  // Direct-push policy (2026-11-18): SonarCloud runs on a v* tag or by hand only.
+  assert.match(workflow, /push:\s+tags:\s*\['v\*'\]\s+workflow_dispatch:/);
+  assert.doesNotMatch(workflow, /merge_group:|^\s{2}pull_request:/m);
   assert.match(workflow, /group:\s*sonarcloud-\$\{\{\s*github\.workflow\s*\}\}-\$\{\{\s*github\.event\.pull_request\.number \|\| github\.ref\s*\}\}/);
   assert.match(workflow, /cancel-in-progress:\s*\$\{\{\s*github\.ref != 'refs\/heads\/main'\s*\}\}/);
   assert.match(workflow, /name:\s*SonarCloud Code Analysis\s*\n\s*runs-on:/);
@@ -934,8 +1229,8 @@ test('SonarCloud workflow gates PRs and keeps main refresh non-blocking', () => 
   assert.match(workflow, /Read package version[\s\S]*?require\("\.\/package\.json"\)\.version/);
   assert.match(workflow, /Build Sonar mainline analysis version[\s\S]*?sha\.\$SHORT_SHA/);
   assert.match(workflow, /Run SonarCloud scan \(default branch refresh\)[\s\S]*?github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch'/);
-  assert.match(workflow, /Skipping default-branch Sonar scanner refresh/);
-  assert.match(workflow, /mainline_version=\$\{\{\s*steps\.sonar-mainline-version\.outputs\.value\s*\}\}/);
+  assert.match(workflow, /Run SonarCloud scan \(default branch refresh\)[\s\S]*?sonarqube-scan-action/);
+  assert.match(workflow, /-Dsonar\.projectVersion=\$\{\{\s*steps\.sonar-mainline-version\.outputs\.value\s*\}\}/);
 });
 
 test('SonarCloud workflow polls quality gates only for PR and merge-queue scans', () => {
@@ -951,7 +1246,7 @@ test('SonarCloud workflow polls quality gates only for PR and merge-queue scans'
   assert.match(workflow, /SONAR_TOKEN:\s*\$\{\{\s*secrets\.SONAR_TOKEN\s*\}\}/);
   assert.match(pullRequestScanStep[0], /github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
   assert.match(pullRequestScanStep[0], /!\(github\.event_name == 'pull_request' && github\.event\.pull_request\.user\.login == 'dependabot\[bot\]'\)/);
-  assert.match(pullRequestScanStep[0], /uses:\s*SonarSource\/sonarqube-scan-action@(?:v8\.0\.0|[0-9a-f]{40} # v8\.0\.0)/);
+  assert.match(pullRequestScanStep[0], /uses:\s*SonarSource\/sonarqube-scan-action@(?:v8\.\d+\.\d+|[0-9a-f]{40} # v8\.\d+\.\d+)(?=\s|$)/);
   assert.match(pullRequestScanStep[0], /-Dsonar\.projectVersion=\$\{\{\s*steps\.package-version\.outputs\.version\s*\}\}/);
   assert.doesNotMatch(pullRequestScanStep[0], /qualitygate\.wait=true/);
   assert.match(qualityGateStep[0], /github\.event_name == 'pull_request' \|\| github\.event_name == 'merge_group'/);
@@ -977,8 +1272,78 @@ test('Deploy to Railway workflow serializes main deploys without cancelling in-f
   const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'deploy-railway.yml'), 'utf8');
 
   assert.match(workflow, /concurrency:/);
-  assert.match(workflow, /group:\s*deploy-railway/);
+  // Scheduled runs and complete urgent dispatches share one queue; a manual run that will be held
+  // gets a group of its own, so it can never replace a pending deploy.
+  assert.match(workflow, /group: \$\{\{ \(github\.event_name == 'workflow_dispatch' && \(inputs\.urgent != true \|\| inputs\.reason == '' \|\| github\.ref != 'refs\/heads\/main'\)\) && format\('deploy-railway-held-\{0\}', github\.run_id\) \|\| 'deploy-railway' \}\}/);
   assert.match(workflow, /cancel-in-progress:\s*false/);
+});
+
+test('manual deploys need main, urgent=true and a reason, and never redeploy what production serves', () => {
+  const urgent = runDeployScopeFixture('docs/a.md', 'workflow_dispatch', null, null, null, {
+    DISPATCH_URGENT: 'true', DISPATCH_REASON: '  checkout is broken  ', DISPATCH_REF: 'refs/heads/main',
+  });
+  assert.equal(urgent.shouldDeploy, true);
+  assert.equal(urgent.scopeReason, 'workflow_dispatch');
+  assert.equal(urgent.dispatchUrgent, true);
+  assert.equal(urgent.dispatchReason, 'checkout is broken');
+
+  const blankReason = runDeployScopeFixture('docs/a.md', 'workflow_dispatch', null, null, null, {
+    DISPATCH_URGENT: 'true', DISPATCH_REASON: ' \t ', DISPATCH_REF: 'refs/heads/main',
+  });
+  assert.equal(blankReason.shouldDeploy, false);
+  assert.equal(blankReason.scopeReason, 'dispatch_not_urgent');
+
+  const cleaned = runDeployScopeFixture('docs/a.md', 'workflow_dispatch', null, null, null, {
+    DISPATCH_URGENT: 'true', DISPATCH_REASON: `fix 100%\n::error::fake\r${'é'.repeat(300)}`, DISPATCH_REF: 'refs/heads/main',
+  });
+  assert.equal(cleaned.shouldDeploy, true);
+  assert.doesNotMatch(cleaned.dispatchReason, /[\r\n]/);
+  assert.equal([...cleaned.dispatchReason].length, 200);
+  assert.doesNotMatch(cleaned.dispatchReason, /\uFFFD/);
+  assert.match(cleaned.dispatchReason, /^fix 100% ::error::fake /);
+
+  const otherBranch = runDeployScopeFixture('docs/a.md', 'workflow_dispatch', null, null, null, {
+    DISPATCH_URGENT: 'true', DISPATCH_REASON: 'hotfix', DISPATCH_REF: 'refs/heads/fix/branch',
+  });
+  assert.equal(otherBranch.shouldDeploy, false);
+  assert.equal(otherBranch.scopeReason, 'dispatch_not_main');
+
+  const atHead = runDeployScopeFixture('docs/a.md', 'workflow_dispatch', null, '__HEAD__', null, {
+    DISPATCH_URGENT: 'true', DISPATCH_REASON: 'hotfix', DISPATCH_REF: 'refs/heads/main',
+  });
+  assert.equal(atHead.shouldDeploy, false);
+  assert.equal(atHead.scopeReason, 'dispatch_prod_at_head');
+
+  const scheduled = runDeployScopeFixture('src/x.js', 'schedule');
+  assert.equal(scheduled.dispatchUrgent, false);
+  assert.equal(scheduled.dispatchReason, null);
+});
+
+test('production deploys once a day and announces urgent manual deploys', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'deploy-railway.yml'), 'utf8');
+  assert.match(workflow, /schedule:\n    - cron: '17 7 \* \* \*'\n/);
+  assert.doesNotMatch(workflow, /cron: '17 \* \* \* \*'/);
+  assert.match(workflow, /workflow_dispatch:\n    inputs:\n      urgent:[\s\S]*?type: boolean[\s\S]*?reason:[\s\S]*?type: string/);
+  // Inputs reach the script only as data.
+  assert.match(workflow, /id: deploy-scope\n        env:\n(?:.*\n)*?          DISPATCH_URGENT: \$\{\{ inputs\.urgent \}\}\n          DISPATCH_REASON: \$\{\{ inputs\.reason \}\}\n          DISPATCH_REF: \$\{\{ github\.ref \}\}/);
+  const scopeRun = workflow.slice(workflow.indexOf('id: deploy-scope'), workflow.indexOf('Upload deploy scope evidence'));
+  assert.doesNotMatch(scopeRun, /inputs\.reason \}\}'/);
+  // An urgent dispatch upload counts for the night run's duplicate-upload check.
+  assert.match(workflow, /deploy-railway\.yml\/runs\?head_sha=\$\{GITHUB_SHA\}/);
+  assert.doesNotMatch(workflow, /runs\?event=schedule/);
+  const announce = workflow.indexOf('- name: Announce urgent deploy');
+  assert.ok(announce > workflow.indexOf('- name: Deploy to Railway'));
+  assert.ok(announce < workflow.indexOf('- name: Cancel superseded Railway deploys'));
+  assert.match(workflow, /if: success\(\) && github\.event_name == 'workflow_dispatch' && steps\.railway-config\.outputs\.enabled == 'true'/);
+  assert.match(workflow, /gsub\("<"; "&lt;"\)/);
+});
+
+test('deploy receipt stays quiet on held manual runs and covers a full daily batch', () => {
+  const workflow = fs.readFileSync(path.join(PROJECT_ROOT, '.github', 'workflows', 'verify-deploy-comment.yml'), 'utf8');
+  assert.match(workflow, /dispatch_not_urgent\|dispatch_not_main\|dispatch_prod_at_head\)/);
+  assert.ok(workflow.indexOf('dispatch_not_urgent|') < workflow.indexOf('RANGE_BASE="${MERGE_SHA}~1"\n          COMMITS='));
+  assert.match(workflow, /head -n 300\)/);
+  assert.doesNotMatch(workflow, /head -n 50\)/);
 });
 
 test('Publish Tessl workflow verifies exports and only publishes when a Tessl token exists', () => {
@@ -1017,7 +1382,8 @@ test('Dependabot auto-merge trusts the pull request author instead of the trigge
   assert.match(workflow, /GH_TOKEN:\s*\$\{\{\s*secrets\.GH_PAT \|\| github\.token\s*\}\}/);
   assert.match(workflow, /group:\s*dependabot-automerge-\$\{\{\s*github\.event\.pull_request\.number \|\| github\.run_id\s*\}\}/);
   assert.match(workflow, /jobs:\s+dependabot-automerge:\s+name:\s*dependabot-automerge/s);
-  assert.match(workflow, /THUMBGATE_MAIN_MERGE_PROVIDER:\s*trunk/);
+  assert.doesNotMatch(workflow, /THUMBGATE_MAIN_MERGE_PROVIDER/);
+  assert.match(workflow, /name: Enable GitHub native auto-merge/);
   assert.match(workflow, /name:\s*Checkout trusted base workflow tools/);
   assert.match(workflow, /name:\s*Checkout Dependabot head/);
   assert.match(workflow, /name:\s*Add generated changeset for manifest-only dependency bumps/);
@@ -1029,9 +1395,9 @@ test('Dependabot auto-merge trusts the pull request author instead of the trigge
   assert.doesNotMatch(workflow, /output_path="\.dependabot-head\/\.changeset\//);
   assert.doesNotMatch(workflow, /git -C \.dependabot-head diff --quiet -- "\$output_path"/);
   assert.match(workflow, /git -C \.dependabot-head push origin "HEAD:\$\{HEAD_REF\}"/);
-  assert.match(workflow, /gh api "repos\/\$\{GITHUB_REPOSITORY\}\/issues\/\$\{PR_NUMBER\}\/comments"/);
-  assert.match(workflow, /-f body='\/trunk merge'/);
-  assert.doesNotMatch(workflow, /gh pr checks "\$PR_URL"/);
+  assert.match(workflow, /gh api\s+-X PUT\s+"repos\/\$\{GITHUB_REPOSITORY\}\/pulls\/\$\{PR_NUMBER\}\/auto-merge"/);
+  assert.match(workflow, /merge_method=squash/);
+  assert.doesNotMatch(workflow, /-f body='\/trunk merge'/);
 });
 
 test('Publish Claude Plugin workflow builds the MCPB and review zip and uploads channel-safe release assets', () => {
@@ -1129,7 +1495,7 @@ test('merge workflows never arm raw GitHub auto-merge before terminal quality ch
   assert.match(agentWorkflow, /node scripts\/pr-manager\.js "\$PR_NUMBER"/);
 
   const dependabotWorkflow = fs.readFileSync(path.join(workflowsDir, 'dependabot-automerge.yml'), 'utf8');
-  assert.match(dependabotWorkflow, /name: Request merge automation/);
+  assert.match(dependabotWorkflow, /name: Enable GitHub native auto-merge/);
   assert.doesNotMatch(dependabotWorkflow, /gh pr checks "\$PR_URL"/);
   assert.doesNotMatch(dependabotWorkflow, /gh pr checks "\$PR_URL" --required/);
 
@@ -1203,4 +1569,20 @@ test('.gitignore keeps local SQLite sidecars out of git status and removes stale
 
   assert.match(gitignore, /^\.claude\/memory\/\*\.sqlite\*$/m);
   assert.doesNotMatch(gitignore, /^!\.env\.aider\.example$/m);
+});
+
+test('plugin and IDE workflows pin gh release create to the triggering commit', () => {
+  // On 2026-12-02 a plugin workflow on the 1.72.0 release commit created the
+  // GitHub Release with the default target (moving main). main had already moved
+  // to the next merge, so tag v1.72.0 landed on a non-release commit and
+  // publish-decision.js refused every later npm publish of 1.72.0.
+  const dir = path.join(__dirname, '..', '.github', 'workflows');
+  for (const name of ['publish-claude-plugin.yml', 'publish-codex-plugin.yml', 'publish-ide-marketplace.yml']) {
+    const body = fs.readFileSync(path.join(dir, name), 'utf8');
+    const creates = body.split('\n').filter((line) => line.includes('gh release create'));
+    assert.ok(creates.length > 0, `${name} should create the release`);
+    for (const line of creates) {
+      assert.match(line, /--target "\$\{GITHUB_SHA\}"/, `${name}: ${line.trim()}`);
+    }
+  }
 });

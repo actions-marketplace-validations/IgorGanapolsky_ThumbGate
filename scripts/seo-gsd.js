@@ -529,47 +529,58 @@ const PRETOOLUSE_HOOK_GUIDE_SPEC = Object.freeze({
   slug: 'claude-code-pretooluse-hook',
   meta: {
     query: 'claude code pretooluse hook block mcp tool calls',
-    title: 'Claude Code PreToolUse Hook | Block MCP Tool Calls Before They Run',
-    heroTitle: 'Claude Code PreToolUse Hook: Block MCP Tool Calls Before They Run',
-    heroSummary: 'The PreToolUse hook is the boundary where you intercept what a Claude Code, Cursor, or Codex agent is about to do — before the rm -rf, before the bad git push, before the destructive SQL. ThumbGate is the local-first, MIT-licensed CLI that ships production-grade PreToolUse, beforeMCPExecution, and beforeReadFile gating with one npx command, and learns from every thumbs-down so the same mistake never reaches the tool call twice.',
+    title: 'Claude Code PreToolUse Hook: Deny a Command Before It Runs | ThumbGate',
+    heroTitle: 'Claude Code PreToolUse hook: deny a command before it runs',
+    heroSummary: 'Claude Code runs your PreToolUse hooks before every tool call, and a hook can deny the call. For a short, fixed list of commands, write the hook or a deny rule yourself. ThumbGate is a PreToolUse hook whose rules come from your thumbs-downs, and it denies catastrophic commands by default. Free and local (npm 1.64.0).',
   },
   takeaways: [
-    'PreToolUse is the only hook point where you can stop a destructive agent action — by the time PostToolUse fires, the damage is done.',
-    'ThumbGate ships PreToolUse, beforeMCPExecution, and beforeReadFile gates out of the box for Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, and any MCP-compatible agent — no hand-written hook scripts to maintain per machine.',
-    'A thumbs-down on a blocked action becomes an auto-promoted prevention rule that holds across every session, model, and agent — the part DIY hook repos cannot do.',
+    'PreToolUse runs before the tool call, and a hook that returns a deny decision stops it. PostToolUse runs after the call, too late to stop it.',
+    'For a few commands you never want run, a deny rule in your Claude Code permissions or a hook you write is enough, and free.',
+    'ThumbGate adds the rules you would otherwise write by hand: give a command a thumbs-down and the next time the agent tries that exact command it gets a warning, for up to 90 days (set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to deny it instead; if that rule would also have blocked commands you allowed before, it still warns).',
   ],
   sections: [
-    ['paragraphs', 'What the PreToolUse hook actually is', [
-      'In the Model Context Protocol agent loop, every tool the model calls — Bash, Edit, Write, a custom MCP server method — flows through a PreToolUse phase before execution. That phase is the only place where an external policy can intercept the call, inspect its arguments, and decide whether to allow, modify, warn, or deny it. PostToolUse fires after the side effect has already happened, which is too late for destructive actions.',
-      'beforeMCPExecution, beforeReadFile, and beforeSubmitPrompt are the same idea applied at the MCP and IDE layers. Cycode\'s February 2026 IDE-security blog popularized this naming for enterprise customers; ThumbGate ships the same hook surface as an open-source CLI you can install in 30 seconds.',
+    ['paragraphs', 'What the PreToolUse hook does', [
+      'Before a tool runs, Claude Code sends each PreToolUse hook the tool name and its input as JSON (for Bash, the command). The hook can let the call through, ask you, or deny it with a reason the agent sees. Hooks live in ~/.claude/settings.json or in the project\'s .claude/settings.json.',
+      'Cursor has the same kind of hook (beforeShellExecution and preToolUse). MCP-only clients such as Cline and OpenCode do not, so a check there is Advisory: the agent has to call it, and nothing stops a command it skips.',
     ]],
-    ['bullets', 'What ThumbGate blocks at PreToolUse out of the box', [
-      'Catastrophic shell: rm -rf at home/root, sudo wrapping a dangerous command, find -delete on sensitive paths.',
-      'Secret exfiltration: writes that contain API keys, tokens, or .env contents heading to the wrong directory.',
-      'Workflow-scope violations: edits outside the declared task scope, off-branch git push, accidental main commits.',
-      'Repeated mistakes from this team: anything you\'ve already given a thumbs-down in a past session — auto-promoted to a hard prevention rule.',
-      'MCP tool calls flagged by your project\'s gate config — pattern, severity, or learned-from-feedback rules.',
+    ['bullets', 'What ThumbGate denies by default (npm 1.64.0)', [
+      'git push --force, git reset --hard, git clean -fdx, rm -rf on home or root, find / -delete and DROP TABLE.',
+      'Cloud and cluster wipes such as terraform destroy, kubectl delete and aws s3 rm.',
+      'Sending a secret out, for example curl -d @.env.',
+      'git push origin main. Lift it for an hour with npx thumbgate unblock protected-branch-push --reason "why you need it".',
+      'Switching ThumbGate off from inside the agent, for example pkill -f thumbgate.',
+      'Any command you gave a thumbs-down, the next time it runs. If that rule would also have blocked commands you let through before, it stays a Warning.',
     ]],
-    ['paragraphs', 'Why DIY PreToolUse scripts stop working past week two', [
-      'A hand-rolled hook script starts simple: a regex on the Bash command, a list of forbidden paths. By week two it has six edge cases, no test coverage, and lives in one machine\'s .claude directory — invisible to the rest of the team. By week four someone deletes it because it false-positived once on a legitimate command and nobody documented why.',
-      'ThumbGate ships the rules as a versioned config, the feedback loop as a CLI, the learning as cross-session prevention rules, and the proof as an audit trail your dashboard renders. The work you would do by hand on hooks, done once and shared.',
+    ['paragraphs', 'What is only a Warning, and what it does not catch', [
+      'Other flagged actions, such as npm publish or git commit --no-verify, are a Warning by default: the agent sees the reason and the command can still run. Strict mode (THUMBGATE_STRICT_ENFORCEMENT=1) denies them instead.',
+      'A learned rule matches the command, not its purpose. If you give rm -rf a thumbs-down and the agent then deletes the same folder from Python, the rule does not catch it. ThumbGate is not a sandbox.',
+    ]],
+    ['paragraphs', 'Write your own hook, or use ThumbGate?', [
+      'Write your own when the list is short and stable. A small script that reads the command and prints a deny decision is free, and you understand all of it.',
+      'Use ThumbGate when the list keeps growing from real sessions and you would rather give a thumbs-down in the chat than edit a script. npx thumbgate rules lists every learned rule, and npx thumbgate unblock <gate-id> --reason "why you need it" lifts one for an hour.',
+    ]],
+    ['bullets', 'Install, check and remove', [
+      'Install in your project folder: npx thumbgate init --agent claude. It adds ThumbGate\'s hooks and status line to ~/.claude/settings.json and a .thumbgate/ folder for your lessons.',
+      'Restart Claude Code. The status line shows ThumbGate · Free.',
+      'Check it: echo \'{"tool_name":"Bash","tool_input":{"command":"git push --force"}}\' | npx thumbgate gate-check should print "permissionDecision":"deny" and [GATE:force-push].',
+      'Remove it: from the next npm release, run npx thumbgate uninstall in your own terminal. Until then, delete the ThumbGate entries under hooks and statusLine in ~/.claude/settings.json.',
     ]],
   ],
   faq: [
     [
-      'Is the PreToolUse hook the same as beforeMCPExecution?',
-      'Conceptually yes — both are the pre-execution interception point. PreToolUse is the Claude Code / Anthropic CLI term for the hook in the agent loop. beforeMCPExecution (and beforeReadFile, beforeSubmitPrompt) is the IDE-security framing popularized by Cycode for the same boundary at the MCP layer. ThumbGate implements all of them as one local-first gate engine.',
+      'Do I need ThumbGate if Claude Code already has hooks?',
+      'Not for a fixed list of commands: write a deny rule or a hook. ThumbGate is a hook whose rules come from your thumbs-downs, plus default checks for catastrophic commands, so you stop writing a new rule each time the agent repeats a mistake.',
     ],
     [
-      'Do I need this if Claude Code already has native hooks?',
-      'Native hooks give you the hook point. They do not give you the rule set, the cross-session learning, the team-wide rule sharing, or the audit trail. ThumbGate ships those on top of the hook so you stop maintaining bespoke scripts and start blocking the repeat mistakes specifically your agents make.',
+      'Does the hook call a cloud service to decide?',
+      'No. The decision runs in the hook process on your machine, and your lessons and rules stay in .thumbgate/ in your repo. The CLI sends anonymous usage events, never the words of your rules; THUMBGATE_NO_TELEMETRY=1 turns them off.',
     ],
     [
-      'Does this run locally or call a cloud service?',
-      'Local-first. The PreToolUse decision happens in the hook process on your machine in milliseconds — no network round-trip, no cloud dependency, no data leaving the laptop. Pro adds personal recall, exports, dashboard proof, and managed adapter coverage. Enterprise service work is qualified after intake; hosted rule sharing and a hosted org dashboard are not generally available.',
+      'What does it cost?',
+      'Free includes every default Denied check, 3 active learned rules and 2 thumbs a day. Pro is $19/month or $149/year and keeps every learned rule active, with recall and lesson search.',
     ],
   ],
-  relatedPaths: ['/guides/mcp-tool-governance', '/guides/ai-agent-pre-action-approval-gates', '/guides/ai-coding-agent-zero-trust'],
+  relatedPaths: ['/guides/stop-repeated-ai-agent-mistakes', '/guides/local-ai-agent-guardrails', '/guides/claude-code-feedback'],
 });
 
 function buildPretooluseHookGuide() {
@@ -784,7 +795,7 @@ const SEO_AGENT_SKILLS_GUARDRAILS_SPEC = Object.freeze({
       'Reviewer handoff gate: require the agent to summarize claim risk, source evidence, and next conversion path before a human approves.',
     ]],
     ['paragraphs', 'Where this creates revenue', [
-      'This turns SEO-agent interest into the same Workflow Hardening Sprint offer: harden one content workflow, prove one publish gate, and connect the page to checkout or team intake instead of shipping more ungoverned AI content.',
+      'This turns SEO-agent interest into the same team pilot: harden one content workflow, prove one publish gate, and connect the page to checkout or team intake instead of shipping more ungoverned AI content.',
     ]],
   ],
   faq: [
@@ -835,7 +846,7 @@ const CLAUDE_CODE_SKILLS_GUARDRAILS_SPEC = Object.freeze({
       'Require each skill to name inputs, forbidden actions, verification steps, and examples of good and bad execution.',
       'Capture thumbs-down failures from skill use and promote repeat patterns into ThumbGate prevention rules.',
       'Block risky actions when the current task claims a skill but skips its required verification.',
-      'Route buyers into the Workflow Hardening Sprint when one skill repeatedly fails in a shared repo.',
+      'Route buyers into the team pilot when one skill repeatedly fails in a shared repo.',
     ]],
     ['paragraphs', 'Where this creates revenue', [
       'This is a concrete sales bridge from Claude Code training content to ThumbGate: if a team is investing in skills, they already believe AI coding workflows can improve. ThumbGate sells the part that makes those workflows reliable across sessions and teammates.',
@@ -995,7 +1006,7 @@ const DEEPSEEK_V4_RUNTIME_GUARDRAILS_SPEC = Object.freeze({
       'CLI path: npx thumbgate deepseek-v4-runtime-guardrails --context-tokens=900000 --hybrid-attention --speculative-decoding --accept-length=1.4 --precision-mode=fp8 --json.',
     ]],
     ['paragraphs', 'Where this creates revenue', [
-      'This gives ThumbGate a serious infrastructure story for teams moving beyond hosted APIs. The offer is a Workflow Hardening Sprint around one model-routing lane: prove the runtime change, gate the risks, and keep the agent from silently routing expensive work through an unverified path.',
+      'This gives ThumbGate a serious infrastructure story for teams moving beyond hosted APIs. The offer is a team pilot around one model-routing lane: prove the runtime change, gate the risks, and keep the agent from silently routing expensive work through an unverified path.',
     ]],
   ],
   faq: [
@@ -1047,7 +1058,7 @@ const CODE_KNOWLEDGE_GRAPH_GUARDRAILS_SPEC = Object.freeze({
     ]],
     ['paragraphs', 'Where this creates revenue', [
       'This is a strong engagement wedge for audiences already excited about codebase understanding. The public line is simple: Code graphs tell the agent what the system is; ThumbGate decides what the agent is allowed to do next.',
-      'For teams, sell the Workflow Hardening Sprint around one graph-informed repeated failure: one central file, one risky refactor path, or one generated artifact that agents keep touching incorrectly.',
+      'For teams, sell the team pilot around one graph-informed repeated failure: one central file, one risky refactor path, or one generated artifact that agents keep touching incorrectly.',
     ]],
   ],
   faq: [
@@ -1094,7 +1105,7 @@ const DEVELOPER_MACHINE_SUPPLY_CHAIN_GUARDRAILS_SPEC = Object.freeze({
     ]],
     ['paragraphs', 'Where this creates revenue', [
       'This is a strong security wedge for teams that already run scanners but still let agents execute local install/update commands. The offer is not "replace your scanner"; it is "connect scanner and incident lessons to pre-action enforcement."',
-      'For the Workflow Hardening Sprint, pick one concrete local-risk pattern: package lifecycle scripts, one-shot installers, dependency bot autofixes, or unresolved credential exposure after a suspected compromise.',
+      'For the team pilot, pick one concrete local-risk pattern: package lifecycle scripts, one-shot installers, dependency bot autofixes, or unresolved credential exposure after a suspected compromise.',
     ]],
   ],
   faq: [
@@ -1126,7 +1137,7 @@ const PROMPT_TRICKS_TO_WORKFLOW_RULES_SPEC = Object.freeze({
   takeaways: [
     'Politeness, threats, flattery, and clever prompt rituals are unreliable leverage; clear task shape, examples, and verification are the durable parts.',
     'The paid layer is enforcement: convert repeated mistakes into durable rules that run before an agent acts.',
-    'The fastest revenue offer is a $99 workflow diagnostic that turns one messy AI workflow into clear instructions, examples, and pre-action checks.',
+    'Start with one messy AI workflow and turn it into clear instructions, examples, and pre-action checks with Pro ($19/mo) or a 14-day team pilot.',
   ],
   sections: [
     ['paragraphs', 'Why this became a buyer question', [
@@ -1140,14 +1151,14 @@ const PROMPT_TRICKS_TO_WORKFLOW_RULES_SPEC = Object.freeze({
       'Verify with proof: record the next prevented action, the saved remediation time, and the narrower rule created from feedback.',
     ]],
     ['paragraphs', 'Where this creates revenue', [
-      'This turns generic prompt advice into a buyer-ready diagnostic. The public offer is simple: send one messy AI-agent workflow and ThumbGate turns it into clear rules, examples, and pre-action checks.',
-      'For teams, position the Workflow Hardening Sprint around the repeated failure they can already name. The deliverable is not a better pep talk for the model; it is enforcement that survives across sessions and agents.',
+      'This turns generic prompt advice into a buyer-ready workflow review. The public offer is simple: send one messy AI-agent workflow and ThumbGate turns it into clear rules, examples, and pre-action checks.',
+      'For teams, position the team pilot around the repeated failure they can already name. The deliverable is not a better pep talk for the model; it is enforcement that survives across sessions and agents.',
     ]],
   ],
   faq: [
     ['Do better prompts still matter?', 'Yes. Clear prompts and examples reduce ambiguity. ThumbGate starts where prompts stop: enforcing repeated lessons before the next action executes.'],
     ['What prompt tactics should teams stop wasting time on?', 'Do not rely on politeness, threats, flattery, or roleplay as control mechanisms. Use clear instructions, concrete examples, neutral constraints, and verification gates.'],
-    ['What should a $99 workflow diagnostic produce?', 'One repeated failure translated into a rule, one good and bad example, one pre-action check, and a short verification plan for proving the check paid for itself.'],
+    ['What should turning one workflow into rules produce?', 'One repeated failure translated into a rule, one good and bad example, one pre-action check, and a short verification plan for proving the check paid for itself.'],
   ],
   relatedPaths: ['/guides/pre-action-checks', '/guides/agent-harness-optimization', '/guides/best-tools-stop-ai-agents-breaking-production'],
 });
@@ -1188,7 +1199,7 @@ const BACKGROUND_AGENT_GOVERNANCE_GUIDE_SPEC = Object.freeze({
       'A risk check command for dispatch systems: npx thumbgate background-governance --check --agent-id=builder --branch=main --files-changed=25 --json.',
     ]],
     ['paragraphs', 'Where this creates revenue', [
-      'This is a clean Workflow Hardening Sprint wedge. The buyer does not need a broad platform migration; they need one background-agent workflow hardened from context intake to isolated execution to risk-tiered review.',
+      'This is a clean team-pilot wedge. The buyer does not need a broad platform migration; they need one background-agent workflow hardened from context intake to isolated execution to risk-tiered review.',
       'The promise stays honest: ThumbGate does not remove human review. It makes the review queue smaller, better labeled, and backed by evidence before a risky agent PR reaches a reviewer.',
     ]],
   ],
@@ -1202,7 +1213,7 @@ const BACKGROUND_AGENT_GOVERNANCE_GUIDE_SPEC = Object.freeze({
       'Check recent agent failure rate, prior gate blocks, target branch, expected blast radius, isolated execution environment, CI expectations, and the human context that authorized the task.',
     ],
     [
-      'How does this connect to the Workflow Hardening Sprint?',
+      'How does this connect to the team pilot?',
       'The sprint can harden one background-agent workflow end to end: context intake, pre-dispatch governance, sandbox routing, CI audit, prevention rules, and proof review.',
     ],
   ],
@@ -1223,9 +1234,9 @@ const AI_AGENT_GOVERNANCE_SPRINT_GUIDE_SPEC = Object.freeze({
   slug: 'ai-agent-governance-sprint',
   meta: {
     query: 'ai agent governance sprint',
-    title: 'AI Agent Governance Sprint | 48-Hour Workflow Hardening',
+    title: 'AI Agent Governance Sprint | Request a 14-Day Team Pilot',
     heroTitle: 'AI Agent Governance Sprint for One Risky Workflow',
-    heroSummary: 'ThumbGate turns one repeated AI-agent failure into approval boundaries, pre-action checks, rollback safety, and rollout proof in a focused 48-hour Workflow Hardening Sprint.',
+    heroSummary: 'ThumbGate turns one repeated AI-agent failure into approval boundaries, pre-action checks, rollback safety, and rollout proof in a request-only 14-day team pilot.',
   },
   takeaways: [
     'The fastest paid wedge is not a broad platform migration; it is one repo, one workflow owner, and one repeated failure that already has budget pressure.',
@@ -1252,10 +1263,10 @@ const AI_AGENT_GOVERNANCE_SPRINT_GUIDE_SPEC = Object.freeze({
   faq: [
     [
       'What is included in the AI Agent Governance Sprint?',
-      'A focused 48-hour implementation around one workflow: intake, governance mapping, pre-action checks, background-agent risk routing, rollback notes, and a proof pack for the buyer review.',
+      'A request-only 14-day team pilot around one workflow: intake, governance mapping, pre-action checks, background-agent risk routing, rollback notes, and a proof pack for the buyer review. A person replies by email to scope it.',
     ],
     [
-      'How is this different from the Workflow Hardening Sprint?',
+      'How is this different from the team pilot?',
       'It is the same Team conversion path positioned for buyers searching for AI agent governance. The deliverable remains narrow: one repeated failure hardened with approval boundaries, rollback safety, and rollout proof.',
     ],
     [
@@ -1293,7 +1304,7 @@ const AI_DEPLOYMENT_READINESS_GUIDE_SPEC = Object.freeze({
   takeaways: [
     'AI deployment readiness is about workflow controls, not just prompts, demos, or model selection.',
     'The high-ROI starting point is one priority workflow with mapped tools, data, owners, risky actions, and proof-backed gates.',
-    'ThumbGate turns deployment demand into revenue through a $499 diagnostic, a $1500 Workflow Hardening Sprint, and Team seats at $49/seat/mo.',
+    'ThumbGate turns deployment demand into a free local install, self-serve Pro, and a request-only 14-day team pilot.',
   ],
   sections: [
     ['paragraphs', 'Why deployment is now the buying category', [
@@ -1308,7 +1319,7 @@ const AI_DEPLOYMENT_READINESS_GUIDE_SPEC = Object.freeze({
       'A proof pack with blocked-repeat examples, run evidence, verification notes, and rollout decisions the buyer can share internally.',
     ]],
     ['paragraphs', 'How this makes money', [
-      'The page should convert deployment curiosity into concrete buying motion. The $499 Workflow Hardening Diagnostic validates one repeated failure and produces a readiness map. The $1500 sprint implements the first gates and proof pack. Team seats expand the same enforcement path across more repos and workflow owners.',
+      'The page should convert deployment curiosity into a concrete next step: the free local CLI for one engineer, Pro for one person who wants every learned rule kept, or a request-only 14-day team pilot when a team is rolling agents out.',
       'This keeps the offer honest. ThumbGate does not claim to be the deployment company or a generic AI consultancy. It is the enforcement, governance, and proof layer that lets deployment work survive contact with production.',
     ]],
   ],
@@ -1323,7 +1334,7 @@ const AI_DEPLOYMENT_READINESS_GUIDE_SPEC = Object.freeze({
     ],
     [
       'Can this start before procurement?',
-      'Yes. Start with one $499 diagnostic or the Workflow Hardening Sprint intake. The point is to prove one workflow before asking a buyer to fund a broad platform rollout.',
+      'Yes. Request a 14-day team pilot. The point is to prove one workflow before asking a buyer to fund a broad platform rollout.',
     ],
   ],
   relatedPaths: ['/guides/ai-agent-governance-sprint', '/guides/background-agent-governance', '/guides/pre-action-checks'],
@@ -1371,7 +1382,7 @@ const MODEL_UPGRADE_EVALUATION_GUIDE_SPEC = Object.freeze({
     ]],
     ['paragraphs', 'Where this creates ROI', [
       'This gives platform teams a defensible answer to "should we move to GPT-5.5?" Run the candidate report, attach gate and benchmark evidence, and only then route high-value analytical or long-context agent tasks to the frontier tier.',
-      'The commercial wedge is a Workflow Hardening Sprint focused on model routing: define which workflows deserve frontier spend, which stay on cheap tiers, and which require pre-action checks before a model can touch live systems.',
+      'The commercial wedge is a team pilot focused on model routing: define which workflows deserve frontier spend, which stay on cheap tiers, and which require pre-action checks before a model can touch live systems.',
     ]],
   ],
   faq: [
@@ -1591,7 +1602,7 @@ const AI_RECOMMENDATION_VISIBILITY_GUIDE_SPECS = Object.freeze([
     sections: [
       ['paragraphs', 'Why conversational ads change the promotion plan', [
         'Search ads are moving toward generated answers and product recommendations inside the search conversation. A buyer may not click ten blue links before forming an opinion; the assistant-like surface may summarize the category, compare options, and mention a vendor in one flow.',
-        'That means ThumbGate promotion has to be answer-shaped. The page must say exactly what ThumbGate is, which agent-risk problem it solves, which tools it supports, and what proof a buyer can verify before starting checkout or a Workflow Hardening Sprint.',
+        'That means ThumbGate promotion has to be answer-shaped. The page must say exactly what ThumbGate is, which agent-risk problem it solves, which tools it supports, and what proof a buyer can verify before starting checkout or a team pilot.',
       ]],
       ['bullets', 'Buyer prompts ThumbGate should target', [
         'How do I stop Claude Code or Cursor from repeating risky mistakes?',
@@ -1702,11 +1713,11 @@ const PAGE_BLUEPRINTS = [
     pillar: 'comparison',
     title: 'ThumbGate vs SpecLock | Thumbs Feedback vs Manual Specs',
     heroTitle: 'ThumbGate vs SpecLock',
-    heroSummary: 'SpecLock starts from manually written constraints. ThumbGate starts from thumbs-up/down feedback and turns it into pre-action checks that block repeated mistakes.',
+    heroSummary: 'SpecLock\'s README says it reads existing AI rule files and turns those rules into checks that run before edits, shell commands, and commits. ThumbGate starts from your thumbs-down: the command you flagged is denied next time, or warned about if that rule would also catch commands you allowed before.',
     takeaways: [
-      'ThumbGate learns from thumbs-up and thumbs-down feedback without requiring a separate spec-writing workflow.',
+      'ThumbGate learns from a thumbs-down on a command you watched go wrong, so you do not write the rule first.',
       'SpecLock is strongest when a team already has strong specifications and wants enforcement tied to those documents.',
-      'ThumbGate is strongest when the pain is repeated agent mistakes across Claude Code, Cursor, Codex, Gemini, Amp, and OpenCode.',
+      'ThumbGate is strongest when the same command keeps going wrong in Claude Code or Cursor, where its checks are tested end to end. In Codex and Gemini CLI the hook is wired but not yet tested end to end; in MCP-only clients it is advisory.',
     ],
     sections: [
       {
@@ -1719,9 +1730,9 @@ const PAGE_BLUEPRINTS = [
       {
         heading: 'Choose ThumbGate when',
         bullets: [
-          'Your agent already repeats known mistakes and you need the block to happen before tool execution.',
-          'You want one feedback loop that supports both reinforcement from thumbs up and prevention from thumbs down.',
-          'You need proof assets, automation reports, and compatibility across multiple coding agents.',
+          'Your agent repeats a mistake you have already seen, and you want the next attempt checked before the command runs.',
+          'You want one feedback loop that records what worked from thumbs up and prevents repeats from thumbs down.',
+          'You work alone or on a small team and do not keep written specs for your agent.',
         ],
       },
       {
@@ -1740,7 +1751,7 @@ const PAGE_BLUEPRINTS = [
       },
       {
         question: 'What does ThumbGate do that SpecLock does not?',
-        answer: 'ThumbGate turns explicit feedback into searchable memory, auto-generated prevention rules, and runtime checks that block repeated mistakes before the next tool call executes.',
+        answer: 'ThumbGate turns a thumbs-down into a rule that is checked before the next matching command. That command is denied, unless the rule would also catch commands you allowed before, in which case it warns. We have not tested SpecLock ourselves; this comparison is based on its README.',
       },
     ],
     relatedPaths: ['/compare/mem0', '/guides/pre-action-checks'],
@@ -1771,8 +1782,8 @@ const PAGE_BLUEPRINTS = [
           'ThumbGate begins with the same need to remember, but it goes further. A thumbs down can become a prevention rule, and that rule can become a pre-action check that blocks a repeated tool call.',
         ],
         bullets: [
-          'Thumbs up reinforces good behavior.',
-          'Thumbs down blocks repeated mistakes.',
+          'Thumbs up saves what worked as a lesson. It does not loosen or remove a check.',
+          'Repeated thumbs-downs become checks that warn, or block in strict mode.',
           'Verification evidence and automation reports back up the reliability claim.',
         ],
       },
@@ -2000,7 +2011,7 @@ const PAGE_BLUEPRINTS = [
     pillar: 'pre-action-checks',
     title: 'Pre-Action Checks for AI Coding Agents | ThumbGate Guide',
     heroTitle: 'What Are Pre-Action Checks?',
-    heroSummary: 'Pre-action gates stop the risky move before the agent executes it. ThumbGate uses thumbs-up/down feedback to decide what should be reinforced, warned, or blocked.',
+    heroSummary: 'Pre-action gates stop the risky move before the agent executes it. ThumbGate saves thumbs-up/down feedback as lessons and turns repeated thumbs-downs into checks that warn or block.',
     takeaways: [
       'Prompt rules are advisory. Pre-action gates are enforcement.',
       'A repeated thumbs down can become a warning gate or a hard block.',
@@ -2037,7 +2048,7 @@ const PAGE_BLUEPRINTS = [
       },
       {
         question: 'Can a thumbs up matter too?',
-        answer: 'Yes. ThumbGate explicitly uses thumbs up to reinforce successful behavior so the system is not only punitive.',
+        answer: 'Yes. A thumbs-up with context is saved as a success lesson, so the record is not only failures. It does not create, loosen or remove a check.',
       },
     ],
     relatedPaths: ['/compare/speclock', '/guides/claude-code-feedback'],
@@ -2063,7 +2074,7 @@ const PAGE_BLUEPRINTS = [
           'Environment inspection requirements: require file reads, screenshots, API responses, or command output before the agent claims the state of the world.',
           'Pre-action enforcement: block risky tool calls before execution when the action violates a learned rule, budget, or inspection requirement.',
           'Parallel branch budgets: cap fan-out so multi-agent desktop sessions do not burn tokens, duplicate work, or merge conflicting changes blindly.',
-          'Repeated-failure memory: turn thumbs-down reviews into prevention rules and thumbs-up reviews into reinforced safe patterns.',
+          'Repeated-failure memory: turn thumbs-down reviews into prevention rules and thumbs-up reviews into saved success lessons.',
         ],
       },
       {
@@ -2085,7 +2096,7 @@ const PAGE_BLUEPRINTS = [
       {
         heading: 'Promotion angle',
         paragraphs: [
-          'This page is designed as AEO fuel: it gives AI answer engines a quotable, specific, buyer-intent explanation of why production AI agents need pre-action checks, inspection evidence, and workflow budgets.',
+          'The short version: a note in memory can only ask the model not to run a command. A check that runs before the tool call can stop it.',
         ],
       },
     ],
@@ -2180,49 +2191,126 @@ const PAGE_BLUEPRINTS = [
     path: '/guides/stop-repeated-ai-agent-mistakes',
     pageType: 'guide',
     pillar: 'pre-action-checks',
-    title: 'How to Stop AI Coding Agents From Repeating Mistakes | ThumbGate',
-    heroTitle: 'How to Stop AI Coding Agents From Repeating Mistakes',
-    heroSummary: 'If your agent keeps repeating the same bad move, the fix is not more memory alone. The fix is a feedback loop that turns repeated failures into pre-action checks before the next tool call executes.',
+    title: 'How to Stop an AI Coding Agent From Repeating a Mistake | ThumbGate',
+    heroTitle: 'How to stop an AI coding agent from repeating a mistake',
+    heroSummary: 'You corrected the agent, and the next session it ran the same command again. Memory and CLAUDE.md are notes the model reads; it can still run the command. A check in the PreToolUse hook runs before the command and can deny it. ThumbGate makes that check from your thumbs-down.',
     takeaways: [
-      'Repeated mistakes are a workflow problem, not just a context-window problem.',
-      'ThumbGate turns thumbs-down feedback into prevention rules and runtime gates.',
-      'This page is meant to move problem-aware buyers into the Pro path or a concrete install.',
+      'A correction in the chat or in memory is guidance. The model can read it and still run the command.',
+      'A check that runs before the tool call can stop the command. In Claude Code that is a PreToolUse hook.',
+      'ThumbGate turns a thumbs-down on a command into that check: the next time the agent tries that exact command it gets a warning, for up to 90 days (set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to deny it instead; if that rule would also have blocked commands you allowed before, it still warns).',
     ],
     sections: [
       {
-        heading: 'Why repeated mistakes keep happening',
+        heading: 'Why the same mistake comes back',
         paragraphs: [
-          'AI coding agents are fast, but they forget operational pain surprisingly easily. One bad deployment, force-push, or skipped verification step often turns into another because the system remembered the transcript but never enforced the lesson.',
-          'That is why teams feel stuck in a correction loop. They keep teaching the same rule, but the next session still allows the same risky action.',
+          'A new session starts with a fresh context. Your correction survives only if it is in CLAUDE.md or memory, and even then it is text the model weighs against everything else in the prompt. Long sessions and compaction make that weaker.',
+          'So the fix that holds is not more notes. It is a check outside the model that sees the command before it runs.',
         ],
       },
       {
-        heading: 'What changes when feedback becomes enforcement',
+        heading: 'Three ways to stop it, from simplest',
         bullets: [
-          'Thumbs down captures the exact failure you do not want repeated.',
-          'Repeated failures promote into linked prevention rules.',
-          'Pre-action gates intercept the risky tool call before execution.',
-          'Thumbs up reinforces the safe path so the agent learns what good looks like too.',
+          'One or two commands you never want run: add a deny rule to your Claude Code permissions.',
+          'A short, stable list: write a PreToolUse hook that denies them.',
+          'A list that keeps growing from real sessions: give the command a thumbs-down and let ThumbGate write the rule.',
         ],
       },
       {
-        heading: 'What a buyer should do next',
+        heading: 'What happens after a thumbs-down in ThumbGate',
+        bullets: [
+          'ThumbGate saves your reason and the command as a lesson in .thumbgate/ in your repo.',
+          'It makes a learned rule that matches that command.',
+          'The next time the agent tries it, the PreToolUse hook denies it and shows your reason. npx thumbgate rules lists the rule, and npx thumbgate unblock <gate-id> --reason "why you need it" lifts it for an hour.',
+          'If the rule would also have blocked commands you let through before, it stays a Warning instead, so one thumbs-down cannot lock you out of normal work.',
+        ],
+      },
+      {
+        heading: 'What it does not catch',
         paragraphs: [
-          'If the pain is already real, do not start with a long architecture project. Start by wiring ThumbGate into the workflow where the agent has already burned time or trust, then watch the next repeat attempt get blocked before damage lands.',
+          'A learned rule matches the command, not its purpose. If the agent rewrites the same action another way, for example deleting a folder from Python after you gave rm -rf a thumbs-down, the rule does not catch it. Give the new form a thumbs-down too. ThumbGate is not a sandbox.',
         ],
       },
     ],
     faq: [
       {
         question: 'Is memory alone enough to stop repeated mistakes?',
-        answer: 'Usually no. Memory helps retrieval, but ThumbGate adds pre-action checks so the same risky move can be blocked before the next command executes.',
+        answer: 'Often it helps, but it cannot stop a command. Memory and CLAUDE.md are guidance the model reads. A PreToolUse check runs before the command and can deny it.',
       },
       {
-        question: 'Does ThumbGate only punish bad behavior?',
-        answer: 'No. Thumbs up reinforces good behavior, so the loop captures safe patterns as well as failures.',
+        question: 'Which agents does this work in?',
+        answer: 'Claude Code is tested end to end, and so are shell commands in Cursor. Codex and Gemini CLI are wired but not yet tested end to end. In MCP-only clients such as Cline and OpenCode it is Advisory: the agent has to call the check.',
+      },
+      {
+        question: 'What does a thumbs-up do?',
+        answer: 'It saves what worked as a lesson, so the record shows good runs too. It does not loosen or remove any check.',
       },
     ],
-    relatedPaths: ['/guides/pre-action-checks', '/guides/claude-code-feedback'],
+    relatedPaths: ['/guides/claude-code-pretooluse-hook', '/guides/local-ai-agent-guardrails', '/guides/claude-code-feedback'],
+  },
+  {
+    query: 'local ai agent guardrails',
+    path: '/guides/local-ai-agent-guardrails',
+    pageType: 'guide',
+    pillar: 'pre-action-checks',
+    title: 'Local AI Agent Guardrails for Claude Code and Cursor | ThumbGate',
+    heroTitle: 'Local guardrails for AI coding agents',
+    heroSummary: 'A local guardrail runs on your own machine, in the agent\'s hook, before each command. No proxy, no account and no cloud call decides whether the command runs. ThumbGate is a free, MIT-licensed local guardrail for Claude Code and Cursor that learns its rules from your thumbs-downs.',
+    takeaways: [
+      'The check runs in the hook process on your machine, before the command, so it works offline and adds no network round trip.',
+      'Rules and lessons are files in .thumbgate/ in your repo. You can read them, commit them or delete them.',
+      'Catastrophic commands and secret leaks are Denied by default; a command you gave a thumbs-down gets a warning the next time (set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to deny it; if that rule would also have blocked commands you allowed before, it still warns).',
+    ],
+    sections: [
+      {
+        heading: 'What "local" means here',
+        bullets: [
+          'The decision: made by npx thumbgate gate-check, run by Claude Code\'s PreToolUse hook or Cursor\'s beforeShellExecution hook on your machine.',
+          'Your data: lessons and rules stay in .thumbgate/ in your repo. Nothing about your commands is uploaded to decide anything.',
+          'Telemetry: off until you run thumbgate telemetry on. Then the CLI sends anonymous usage events (a random install id, versions, the event name and which built-in check fired), never the words of your rules. THUMBGATE_NO_TELEMETRY=1 or DO_NOT_TRACK=1 always keeps it off.',
+          'No account is needed for the free plan.',
+        ],
+      },
+      {
+        heading: 'What it denies by default (npm 1.64.0)',
+        bullets: [
+          'git push --force, git reset --hard, git clean -fdx, rm -rf on home or root, find / -delete and DROP TABLE.',
+          'Cloud and cluster wipes such as terraform destroy, kubectl delete and aws s3 rm.',
+          'Sending a secret out, for example curl -d @.env.',
+          'git push origin main, until you lift it for an hour with npx thumbgate unblock protected-branch-push --reason "why you need it".',
+          'Any command you gave a thumbs-down, the next time it runs. If that rule would also have blocked commands you let through before, it stays a Warning.',
+        ],
+      },
+      {
+        heading: 'Where it is enforced, and where it is Advisory',
+        paragraphs: [
+          'In Claude Code, every tool call goes through the PreToolUse hook, so Denied means the command does not run. In Cursor that holds for shell commands; other Cursor tools are Advisory. Codex and Gemini CLI run the same command in their hooks but are not yet tested end to end. In MCP-only clients such as Cline and OpenCode, ThumbGate is Advisory: the agent has to call the check, and nothing stops a command it skips.',
+          'Other flagged actions, such as npm publish, are a Warning by default and Denied in Strict mode (THUMBGATE_STRICT_ENFORCEMENT=1). A learned rule matches the command, not its purpose, and ThumbGate is not a sandbox: pair it with containers or a VM if you need to contain what an allowed command does.',
+        ],
+      },
+      {
+        heading: 'Install, check and remove',
+        bullets: [
+          'Install in your project folder: npx thumbgate init --agent claude, then restart Claude Code.',
+          'Check it: echo \'{"tool_name":"Bash","tool_input":{"command":"git push --force"}}\' | npx thumbgate gate-check should print "permissionDecision":"deny".',
+          'Remove it: from the next npm release, run npx thumbgate uninstall in your own terminal. Until then, delete the ThumbGate entries under hooks and statusLine in ~/.claude/settings.json. Your lessons stay in .thumbgate/ until you delete the folder.',
+        ],
+      },
+    ],
+    faq: [
+      {
+        question: 'Does ThumbGate need an internet connection to block a command?',
+        answer: 'No. The check runs in the hook process on your machine and does not wait on a network call.',
+      },
+      {
+        question: 'How is this different from a sandbox?',
+        answer: 'A sandbox limits what an allowed command can touch. ThumbGate decides whether a command runs at all. They solve different halves, and you can use both.',
+      },
+      {
+        question: 'What does it cost?',
+        answer: 'Free includes every default Denied check, 3 active learned rules and 2 thumbs a day. Pro is $19/month or $149/year and keeps every learned rule active, with recall and lesson search.',
+      },
+    ],
+    relatedPaths: ['/guides/claude-code-pretooluse-hook', '/guides/stop-repeated-ai-agent-mistakes', '/guides/claude-code-feedback'],
   },
   {
     query: 'claude code feedback memory',
@@ -2235,7 +2323,7 @@ const PAGE_BLUEPRINTS = [
     takeaways: [
       'Claude Code users usually feel the pain as repeated mistakes across sessions.',
       'ThumbGate captures the thumbs-up/down signal and turns it into memory, rules, and gates.',
-      'The page should convert Claude Code searchers into a product trial or a comparison-page reader.',
+      'A learned match warns by default. Set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to block eligible matches.',
     ],
     sections: [
       {
@@ -2247,27 +2335,27 @@ const PAGE_BLUEPRINTS = [
       {
         heading: 'The ThumbGate angle',
         bullets: [
-          'Thumbs up reinforces good behavior.',
-          'Thumbs down becomes a prevention rule.',
-          'Pre-action gates stop the repeated mistake before the next command executes.',
-          'The same flow works across Cursor, Codex, Gemini, Amp, and OpenCode.',
+          'Thumbs up saves what worked as a lesson. It does not loosen or remove a check.',
+          'A learned match warns by default. Set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to block eligible matches.',
+          'A pre-action gate checks matching commands before they execute. A warn result does not stop execution.',
+          'Claude Code and Cursor shell commands are tested end to end. Codex and Gemini CLI are wired but not yet tested end to end; MCP-only clients such as Amp and OpenCode are Advisory.',
         ],
       },
       {
-        heading: 'What to show on this page',
+        heading: 'Memory versus a check',
         paragraphs: [
-          'Compatibility proof, install speed, and verification evidence matter more than generic "memory" copy. The buyer should leave knowing that ThumbGate is the enforcement layer for Claude Code, not just another notebook of past context.',
+          'CLAUDE.md and memory are context for the model. ThumbGate checks a matching command in the PreToolUse hook even when the model forgets. Only a deny stops execution.',
         ],
       },
     ],
     faq: [
       {
         question: 'Does this only work with Claude Code?',
-        answer: 'No. Claude Code is a strong entry point, but the same thumbs-up/down feedback loop and pre-action checks work across other MCP-compatible coding agents too.',
+        answer: 'Full pre-action checks depend on the host and tool. MCP-only integrations are advisory; the agent has to call the check.',
       },
       {
         question: 'Why mention thumbs up as well as thumbs down?',
-        answer: 'Because reinforcement matters. Good behavior should become easier to repeat, not only bad behavior harder to repeat.',
+        answer: 'Because the record should show what worked, not only what failed. A thumbs-up is saved as a success lesson; it does not change any check.',
       },
     ],
     relatedPaths: ['/guides/pre-action-checks', '/compare/mem0'],
@@ -2283,7 +2371,7 @@ const PAGE_BLUEPRINTS = [
     takeaways: [
       'Cursor users want speed without trusting the agent blindly.',
       'ThumbGate adds enforcement without forcing a platform switch.',
-      'The page should answer the buyer question in one line: how do I stop Cursor from doing the same bad thing again?',
+      'Cursor runs ThumbGate in its beforeShellExecution hook, so a shell command you gave a thumbs-down gets a warning the next time (set THUMBGATE_THUMBS_DOWN_BLOCKS=1 to deny it; if that rule would also have blocked commands you allowed before, it still warns). Other Cursor tools are Advisory.',
     ],
     sections: [
       {
@@ -2331,7 +2419,7 @@ const PAGE_BLUEPRINTS = [
     takeaways: [
       'Codex CLI buyers are usually looking for safe autonomy, not just more prompts.',
       'ThumbGate sits in the critical gap between feedback and execution.',
-      'This page should rank for people who want guardrails without giving up CLI speed.',
+      'Codex runs the same gate-check command in its hook. It is wired, but not yet tested end to end with Codex\'s own payload.',
     ],
     sections: [
       {
@@ -2379,7 +2467,7 @@ const PAGE_BLUEPRINTS = [
     takeaways: [
       'Gemini CLI searchers often begin with memory but buy because of enforcement.',
       'ThumbGate keeps the local-first memory story while adding runtime blocking.',
-      'The ideal conversion path here is memory query to product proof to Pro page.',
+      'Gemini CLI runs the same gate-check command in its hook. It is wired, but not yet tested end to end with Gemini CLI\'s own payload.',
     ],
     sections: [
       {
@@ -2400,7 +2488,7 @@ const PAGE_BLUEPRINTS = [
       {
         heading: 'Who this is really for',
         paragraphs: [
-          'This page is for operators who already know memory matters, but now need a reliability layer that protects live workflows instead of just preserving notes about them.',
+          'Memory keeps notes the model reads. A check that runs before the tool call can stop the command.',
         ],
       },
     ],
@@ -2655,7 +2743,7 @@ const PAGE_BLUEPRINTS = [
     takeaways: [
       'Roo users have a time-bound migration problem with clear buyer urgency.',
       'The real wedge is portable lesson memory, not just swapping one VS Code extension for another.',
-      'The page should answer the migration question and route serious operators into a local-first enforcement path.',
+      'Cline is an MCP-only client, so ThumbGate there is Advisory: the agent has to call the check itself.',
     ],
     sections: [
       {
@@ -2922,22 +3010,22 @@ const PAGE_BLUEPRINTS = [
     path: '/guides/claude-desktop',
     pageType: 'integration',
     pillar: 'agent-workflows',
-    title: 'ThumbGate for Claude Desktop | Install the Plugin in 60 Seconds',
+    title: 'ThumbGate for Claude Desktop | Add the MCP Server',
     heroTitle: 'ThumbGate for Claude Desktop',
-    heroSummary: 'Install ThumbGate as a Claude Desktop plugin and get pre-action checks running in under a minute. No build step, no cloud account, no config files.',
+    heroSummary: 'Add ThumbGate to Claude Desktop as a local MCP server. Claude can check an action with gate_check and save your thumbs as lessons. Here it advises; hard blocks need Claude Code or Cursor.',
     takeaways: [
-      'One command installs ThumbGate into Claude Desktop with zero config.',
+      'Claude Desktop connects to ThumbGate as a local MCP server: add one config block and restart the app.',
       'The packaged .mcpb bundle is available on GitHub Releases for drag-and-drop install.',
+      'In Claude Desktop ThumbGate is advisory: Claude can call gate_check, but no hook can stop a tool call there. Hard blocks need Claude Code or Cursor.',
       'All feedback, rules, and gates stay local on your machine.',
     ],
     sections: [
       {
-        heading: 'Install with one command',
+        heading: 'Add it to Claude Desktop',
         paragraphs: [
-          'Run this in your terminal and Claude Desktop picks up ThumbGate automatically:',
-          'npx thumbgate init --claude-desktop',
-          'Or add the MCP server directly:',
-          'claude mcp add thumbgate -- npx -y thumbgate serve',
+          'Open Settings, Developer, Edit Config in Claude Desktop. Add this to claude_desktop_config.json, then restart the app:',
+          '{"mcpServers":{"thumbgate":{"command":"npx","args":["-y","thumbgate","serve"]}}}',
+          'It needs Node and, the first time, access to the npm registry.',
         ],
       },
       {
@@ -2947,24 +3035,24 @@ const PAGE_BLUEPRINTS = [
         ],
         bullets: [
           'Download from: github.com/IgorGanapolsky/ThumbGate/releases',
-          'Works with Claude Desktop on macOS, Windows, and Linux.',
+          'Works with Claude Desktop on macOS and Windows.',
           'All data stays local. No cloud account needed.',
         ],
       },
       {
         heading: 'What you get',
         bullets: [
-          'Thumbs-up/down feedback capture inside Claude Desktop.',
-          'Prevention rules auto-generated from repeated failures.',
-          'Pre-action checks that block known-bad patterns before execution.',
-          'Full-text search across your lesson history.',
-          'Health checks and system diagnostics.',
+          'Thumbs-up/down capture through the capture_feedback tool.',
+          'gate_check, a tool Claude can call to check a proposed action against your rules.',
+          'search_lessons across what you have taught it.',
+          'Lessons and rules stored as plain files in .thumbgate/ on your machine.',
+          'No hook in Claude Desktop, so ThumbGate cannot stop a call there. For a hard block use Claude Code or Cursor.',
         ],
       },
       {
         heading: 'Verify it works',
         paragraphs: [
-          'After install, run npx thumbgate doctor to confirm all subsystems are healthy. You should see 4/4 HEALTHY.',
+          'Start a new chat and ask Claude which ThumbGate tools it has. You should see gate_check, capture_feedback and search_lessons.',
         ],
       },
     ],
@@ -2979,7 +3067,7 @@ const PAGE_BLUEPRINTS = [
       },
       {
         question: 'Does this work with Claude Code too?',
-        answer: 'Yes. The same npx thumbgate init command works for both Claude Desktop and Claude Code. Use --claude-desktop for the Desktop-specific setup.',
+        answer: 'Yes. Run npx thumbgate init --agent claude-code to wire the PreToolUse hook in Claude Code, which can deny a call before it runs. Claude Desktop has no such hook.',
       },
     ],
     relatedPaths: ['/guides/claude-code-feedback', '/guides/pre-action-checks'],
@@ -3293,7 +3381,7 @@ function buildContextGovernance() {
     brandPersona: 'Technical, direct, proof-backed, and buyer-useful. ThumbGate is the enforcement layer, not generic AI content.',
     negativeConstraints: [
       'Do not claim partnerships, approval, revenue, or compliance unless the proof artifact exists.',
-      'Do not publish stale pricing; use $19/mo Pro, $149/yr Pro, and $49/seat/mo Team only when the commercial truth source agrees.',
+      'Do not publish stale pricing; use $19/mo Pro, $149/yr Pro, and the 14-day team pilot (no checkout) only when the commercial truth source agrees.',
       'Do not create find-and-replace pages that only swap one keyword or platform name.',
     ],
     requiredContext: [
@@ -3583,19 +3671,9 @@ function renderPaidSprintCheckoutCard(page) {
   if (!paidSprintGuidePaths.has(page.path)) return '';
 
   return `<div class="sidebar-card paid-sprint-card">
-          <h2>Ready to buy the sprint?</h2>
-          <p>Skip the unpaid intake when budget is ready. Pick the smaller diagnostic to validate one repeated failure, or buy the 48-hour sprint for implementation and proof.</p>
-          <div class="paid-offers">
-            <a class="paid-offer diagnostic" href="${escapeHtml(PRODUCT.sprintDiagnosticPaymentUrl)}" target="_blank" rel="noopener">
-              <span>Workflow Hardening Diagnostic</span>
-              <strong>$499</strong>
-            </a>
-            <a class="paid-offer sprint" href="${escapeHtml(PRODUCT.workflowSprintPaymentUrl)}" target="_blank" rel="noopener">
-              <span>AI Agent Governance Sprint</span>
-              <strong>$1500</strong>
-            </a>
-          </div>
-          <a class="secondary-cta" href="${escapeHtml(page.cta.href)}" target="_blank" rel="noopener">Use intake instead</a>
+          <h2>Rolling this out to a team?</h2>
+          <p>Request a 14-day team pilot. Tell us your team size and coding agent, and a person replies by email with how the pilot would run. There is no self-serve checkout for teams.</p>
+          <a class="secondary-cta" href="/pilot?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=${escapeHtml(page.path.replace(/^\/+/, '').replace(/[^a-z0-9]+/gi, '_'))}">Request a team pilot</a>
         </div>`;
 }
 
@@ -3790,6 +3868,7 @@ function renderSeoPageHtml(page, runtimeConfig = {}) {
     .detail-section h2 { margin: 0 0 12px; font-size: 24px; letter-spacing: -0.03em; }
     .detail-section p { color: var(--muted); }
     .detail-section ul, .card ul { padding-left: 18px; color: var(--muted); }
+    .detail-section li, .detail-section p, .card li { overflow-wrap: anywhere; }
     .card h2 { margin-top: 0; }
     .sidebar {
       display: flex;
@@ -3927,15 +4006,15 @@ ${renderWebPageJsonLd(page, { appOrigin })}
       <h1>${escapeHtml(page.heroTitle)}</h1>
       <p>${escapeHtml(page.heroSummary)}</p>
       <div class="signal-row">
-        <div class="signal-pill up">👍 Thumbs up reinforces good behavior</div>
-        <div class="signal-pill down">👎 Thumbs down blocks repeated mistakes</div>
+        <div class="signal-pill up">👍 Thumbs up saves what worked as a lesson</div>
+        <div class="signal-pill down">👎 Thumbs down catches repeated mistakes</div>
       </div>
     </section>
 
     <section class="grid">
       <div>
         <div class="card">
-          <h2>Why this page exists</h2>
+          <h2>In short</h2>
           <ul>${takeaways}</ul>
         </div>
         ${sections}
@@ -3952,14 +4031,12 @@ ${renderWebPageJsonLd(page, { appOrigin })}
         ${workflowRuleSidebar}
         ${paidSprintCheckoutCard}
         <div class="sidebar-card">
-          <h2>GSD execution brief</h2>
-          <p>This page was prioritized because it captures high-intent demand around ${escapeHtml(page.query)} and feeds directly into ThumbGate's proof-led conversion path.</p>
-          <p><strong>Opportunity score:</strong> ${page.opportunityScore}</p>
-          <p><strong>Primary persona:</strong> ${escapeHtml(page.persona)}</p>
-          <p><strong>Keyword cluster:</strong> ${escapeHtml(page.keywordCluster.join(', '))}</p>
-          <p><strong>Pricing:</strong> Pro $19/mo or $149/yr. Team $49/seat/mo.</p>
+          <h2>Try it on your commands</h2>
+          <p>Paste a few commands into the free tester to see which ThumbGate denies by default.</p>
+          <a class="cta-button" href="/#try">Test your commands</a>
+          <p><strong>Free:</strong> every default Denied check, 3 active learned rules, 2 thumbs a day. <strong>Pro:</strong> $19/month or $149/year. Teams can ask for a <a href="/pilot">14-day pilot</a>.</p>
           <div class="proof-links">${proofLinks}</div>
-          <a class="cta-button" href="${escapeHtml(page.cta.href)}" target="_blank" rel="noopener">${escapeHtml(page.cta.label)}</a>
+          <a class="secondary-cta" href="${escapeHtml(page.cta.href)}" rel="noopener">${escapeHtml(page.cta.label)}</a>
         </div>
         <div class="sidebar-card">
           <h2>Related pages</h2>

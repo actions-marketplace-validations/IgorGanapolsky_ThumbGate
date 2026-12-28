@@ -193,7 +193,11 @@ test('the one-line category claim agrees across every surface that defines the p
   // ("self-improving", "pre-action", "coding agents") but must not sell a
   // different category. Transactional sub-pages (pricing) inherit the claim and
   // are not required to restate it — they are covered by the conflict check below.
-  const categoryClaim = /firewall for (?:your )?ai(?:[- ]coding)? agents/i;
+  // Igor's homepage edit on 2026-11-25 (eec6a167) says "local pre-execution gate for AI coding agents"
+  // instead of "firewall"; both name the same category (a gate that checks tool calls before they run).
+  // The README (25 Nov 2026, AGENT-3667) says "checks AI coding actions before they run: allow, warn or deny" instead of "firewall",
+  // because the product denies some actions and only warns on others.
+  const categoryClaim = /(?:(?:firewall|pre-execution gate) for (?:your )?ai(?:[- ]coding)? agents|checks ai coding actions before they run)/i;
   const definingSurfaces = [
     'README.md',
     'public/llm-context.md',
@@ -205,7 +209,7 @@ test('the one-line category claim agrees across every surface that defines the p
     assert.match(
       readText(file),
       categoryClaim,
-      `${file} does not state the canonical category claim ("firewall for AI agents")`,
+      `${file} does not state the canonical category claim ("firewall for AI agents" or "pre-execution gate for AI agents")`,
     );
   }
 
@@ -229,17 +233,7 @@ test('the one-line category claim agrees across every surface that defines the p
 });
 
 test('the npm package name agrees with package.json wherever it is published', () => {
-  // Surfaces that link to the registry must link to THIS package.
-  const surfacesLinkingToNpm = ['README.md', 'public/llm-context.md', '.well-known/llms.txt'];
-
-  for (const file of surfacesLinkingToNpm) {
-    const text = readText(file);
-    assert.ok(
-      text.includes(CANONICAL.npmUrl),
-      `${file} does not link to the canonical npm package ${CANONICAL.npmUrl}`,
-    );
-  }
-
+  // The npm registry is retired as an install route (2026-12-14), so no surface links to it.
   // No surface may advertise a different npm package as "the" package.
   for (const { file } of PUBLISHED_SURFACES) {
     const foreign = readText(file).match(/npmjs\.com\/package\/([\w@/-]+)/g) || [];
@@ -367,51 +361,50 @@ test('the version sweep reaches every served page, and exempts only real evidenc
 // Commercial terms: the Stripe revenue catalog is the source of truth
 // ---------------------------------------------------------------------------
 
-test('the promoted one-time offer is stated at the canonical amount wherever it appears', () => {
-  const offer = currentOffer('workflow_hardening_diagnostic');
-  const dollars = wholeDollars(offer);
-  assert.equal(offer.cadence, 'one_time');
+test('no public surface states a price for the retired one-time offers', () => {
+  // The $499 diagnostic / Workflow Gate / Setup Sprint was retired on 2026-11-25 and its Stripe
+  // product archived. The catalog keeps it for attribution of old orders only.
+  const { DEFAULT_STRIPE_REVENUE_CATALOG } = require('../scripts/stripe-revenue-catalog');
+  const retired = DEFAULT_STRIPE_REVENUE_CATALOG.find((entry) => entry.offerId === 'workflow_hardening_diagnostic');
+  assert.equal(retired.status, 'retired_existing_contracts_only');
+  assert.equal(retired.expectedProductActive, false);
 
-  // Any three-or-four figure amount presented as a one-time/diagnostic/managed
-  // gate price must be THE amount. Catches "$599 Diagnostic" drift on one page.
-  const oneTimeContext = /\$(\d{3,4})(?=\s*(?:one-time|once|Diagnostic|diagnostic|managed|Enterprise Workflow Gate|enterprise gate))/g;
-
-  let statedSomewhere = false;
-
+  // Any three-or-four figure amount presented as a one-time/diagnostic/managed gate price.
+  const oneTimeContext = /\$(\d{3,4})(?=\s*(?:one-time|once|Diagnostic|diagnostic|managed|Setup Sprint|enterprise gate))/g;
   for (const file of priceBearingSurfaces()) {
-    for (const match of claimText(file).matchAll(oneTimeContext)) {
-      assert.equal(
-        Number(match[1]),
-        dollars,
-        `${file} states the one-time offer as $${match[1]} but the canonical catalog says $${dollars}`,
-      );
-      statedSomewhere = true;
-    }
+    const hits = [...claimText(file).matchAll(oneTimeContext)].map((match) => match[0]);
+    assert.deepEqual(hits, [], `${file} still states a retired one-time offer price`);
   }
-
-  assert.ok(statedSomewhere, 'no published surface states the promoted one-time offer amount');
 });
 
 test('the recurring subscription prices agree with the canonical catalog', () => {
   const monthlyDollars = wholeDollars(currentOffer('pro_monthly'));
   const annualDollars = wholeDollars(currentOffer('pro_annual'));
 
+  const extraMonthlyBySurface = {};
+  // /team-approval quotes Team per seat ($24/user/month) and the 2, 5 and 10 seat totals, monthly and yearly.
+  // Each amount is the canonical Team seat price times the seat count (and 12 months), never a typed-in price.
+  const teamSeatDollars = wholeDollars(currentOffer('team_seat_monthly'));
+  const teamTotals = (months) => [1, 2, 5, 10].map((seats) => teamSeatDollars * seats * months);
+  if (priceBearingSurfaces().includes('public/team-approval.html')) extraMonthlyBySurface['public/team-approval.html'] = teamTotals(1);
+  const extraAnnualBySurface = { 'public/team-approval.html': teamTotals(12) };
+
   for (const file of priceBearingSurfaces()) {
     const text = claimText(file);
+    const allowedMonthly = [monthlyDollars, ...(extraMonthlyBySurface[file] || [])];
 
     for (const match of text.matchAll(MONTHLY_PRICE)) {
-      assert.equal(
-        Number(match[1]),
-        monthlyDollars,
-        `${file} advertises $${match[1]}/mo but the canonical catalog says $${monthlyDollars}/mo`,
+      assert.ok(
+        allowedMonthly.includes(Number(match[1])),
+        `${file} advertises $${match[1]}/mo but the canonical catalog says $${allowedMonthly.join(' or $')}/mo`,
       );
     }
 
+    const allowedAnnual = [annualDollars, ...(extraAnnualBySurface[file] || [])];
     for (const match of text.matchAll(ANNUAL_PRICE)) {
-      assert.equal(
-        Number(match[1]),
-        annualDollars,
-        `${file} advertises $${match[1]}/yr but the canonical catalog says $${annualDollars}/yr`,
+      assert.ok(
+        allowedAnnual.includes(Number(match[1])),
+        `${file} advertises $${match[1]}/yr but the canonical catalog says $${allowedAnnual.join(' or $')}/yr`,
       );
     }
   }
@@ -451,38 +444,23 @@ test('the price sweep reaches the surfaces that carry a commercial call to actio
   }
   assert.ok(covered.size > 10, `the price sweep collapsed to ${covered.size} surfaces`);
 
-  // The sweep must see the pricing hero, which markup splits. If claimText()
-  // stopped rejoining it, this count would fall back to the plain-text-only
-  // occurrences and the most prominent price on the site would go unchecked.
-  const monthlyOnPricingPage = [...claimText('public/pricing.html').matchAll(MONTHLY_PRICE)];
-  assert.ok(
-    monthlyOnPricingPage.length >= 6,
-    `the pricing page yielded only ${monthlyOnPricingPage.length} monthly-price claims — `
-      + 'markup-split or word-cadence prices are being skipped again',
-  );
+  const pricing = readText('public/pricing.html');
+  assert.match(pricing, /\$__PRO_PRICE_DOLLARS__/);
+  assert.match(pricing, /href="\/checkout\/pro"/);
+  assert.match(pricing, /data-plan-id="pro"/);
+  assert.doesNotMatch(pricing, /\$499|Setup Sprint|Workflow Sprint/i);
 });
 
-test('every AI-discovery surface describes the promoted paid offer', () => {
-  // An llms.txt/llm-context.md that lists tiers but silently omits the promoted
-  // offer teaches retrieval engines an incomplete answer. Both must name it and
-  // point at the canonical terms page.
-  const offerName = /Managed AI Agent Workflow Gate/;
-  const termsUrl = `${CANONICAL.appOrigin}/pricing`;
-  const canonicalDollars = wholeDollars(currentOffer('workflow_hardening_diagnostic'));
-
+test('every AI-discovery surface describes the team pilot and Pro, and no retired offer', () => {
+  // An llms.txt/llm-context.md that lists tiers but silently omits the team
+  // offer teaches retrieval engines an incomplete answer. Both must name the
+  // request-only team pilot, link /pilot, and never revive the retired $499 Setup Sprint.
+  const pilotUrl = `${CANONICAL.appOrigin}/pilot`;
   for (const file of ['public/llm-context.md', '.well-known/llms.txt']) {
     const text = readText(file);
-    assert.match(text, offerName, `${file} never names the promoted paid offer`);
-
-    // Terms must be resolvable from the surface itself: either it states the
-    // canonical amount inline, or it links to the canonical terms page.
-    const statesAmount = text.includes(`$${canonicalDollars}`);
-    const linksTerms = text.includes(termsUrl);
-    assert.ok(
-      statesAmount || linksTerms,
-      `${file} names the promoted paid offer but gives no way to resolve its terms — ` +
-        `state the canonical amount inline or link ${termsUrl}`,
-    );
+    assert.match(text, /14-day team pilot/, `${file} never names the team pilot`);
+    assert.ok(text.includes(pilotUrl), `${file} names the team pilot but does not link ${pilotUrl}`);
+    assert.doesNotMatch(text, /Setup Sprint|\$499/, `${file} still advertises the retired $499 Setup Sprint`);
   }
 });
 

@@ -48,7 +48,7 @@ governance framework. Combine vlt with:
 - Perplexity hybrid inference: local for sensitive vlt workspace operations, cloud for reasoning
 - Agent identity separation: claw agents must not use human credentials for audit trails
 
-See: [adapters/claw/CLAW.md](../claw/CLAW.md) and [adapters/perplexity/HYBRID.md](../perplexity/HYBRID.md)
+See: [adapters/claw/CLAW.md](../../adapters/claw/CLAW.md) and [adapters/perplexity/HYBRID.md](../../adapters/perplexity/HYBRID.md)
 
 ## Implemented Gate Templates
 
@@ -63,8 +63,7 @@ Five new templates in `config/gate-templates.json` under the
 | `gate-vlt-package-publishing` | critical | block | `vlt publish`/`npm publish` without provenance, unsigned, or typosquatting scope |
 | `block-vlt-private-registry-bypass` | critical | block | `.npmrc`/env/`vlt config` redirects to non-allowlisted registry hosts |
 
-**Enable**: Add these to your `config/gates/default.json` or use
-`npx thumbgate gate-templates` to install from the template catalog.
+**Enable**: the definitions live in the template catalog, `config/gate-templates.json`. Copy the ones you want into `config/gates/default.json`. There is no CLI command that installs templates.
 
 ## Model Candidates
 
@@ -94,7 +93,7 @@ npx thumbgate serve
 # Codex (~/.codex/config.toml):
 # [hooks.pre_tool_use]
 # command = "npx"
-# args = ["--yes", "--package", "thumbgate@1.34.3", "thumbgate", "gate-check"]
+# args = ["--yes", "--package", "thumbgate@1.39.1", "thumbgate", "gate-check"]
 
 # OpenCode (~/.config/opencode.json):
 # Add the thumbgate MCP server with preToolUse gate-check hook
@@ -105,9 +104,7 @@ See `adapters/vlt/config.toml`, `adapters/vlt/opencode.json`, and
 
 ### Step 2: Enable vlt Gate Templates
 
-```bash
-npx thumbgate gate-templates | grep "JavaScript Package Registry Governance"
-```
+Copy the "JavaScript Package Registry Governance" entries from `config/gate-templates.json` into `config/gates/default.json`.
 
 ### Step 3: Capture Feedback from vlt Agent Sessions
 
@@ -122,10 +119,10 @@ npx thumbgate capture \
 
 ## Proof & Verification
 
-Run the vlt proof harness:
+Run the vlt governance harness:
 
 ```bash
-npm run prove:vlt
+npm run prove:vlt-governance-harness
 ```
 
 This validates:
@@ -134,6 +131,8 @@ This validates:
 - Model candidates are registered and recommendable
 - Adapter files are valid and pin the shipped version
 - All templates satisfy the shared rollout metadata contract
+
+`npm run prove:vlt` is the local `vlt` client smoke (`scripts/prove-vlt-dogfood.js`), not this harness.
 
 ## References
 

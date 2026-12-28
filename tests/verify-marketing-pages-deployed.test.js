@@ -367,17 +367,19 @@ test('manifest contract: shipped config/post-deploy-marketing-pages.json is vali
     homeHtml.includes(home.sentinel),
     'home-page sentinel must match shipped public/index.html before deployment',
   );
-  const diagnostic = m.pages.find((p) => p.route === '/diagnostic');
-  assert.ok(diagnostic, 'manifest must include /diagnostic');
-  const diagnosticHtml = fs.readFileSync(path.resolve(__dirname, '..', 'public', 'diagnostic.html'), 'utf8');
+  // /diagnostic is retired (410), so the team pilot page is the high-intent page checked after deploy.
+  assert.equal(m.pages.find((p) => p.route === '/diagnostic'), undefined, 'retired /diagnostic must not be verified as a live page');
+  const pilot = m.pages.find((p) => p.route === '/pilot');
+  assert.ok(pilot, 'manifest must include /pilot');
+  const pilotHtml = fs.readFileSync(path.resolve(__dirname, '..', 'public', 'pilot.html'), 'utf8');
   assert.ok(
-    diagnosticHtml.includes(diagnostic.sentinel),
-    'diagnostic sentinel must match shipped public/diagnostic.html before deployment',
+    pilotHtml.includes(pilot.sentinel),
+    'pilot sentinel must match shipped public/pilot.html before deployment',
   );
   const checkout = m.pages.find((p) => p.route === '/checkout/pro');
   assert.ok(checkout, 'manifest must include the revenue-critical Pro checkout route');
-  assert.match(checkout.sentinel, /attributable buyer intent/);
-  assert.ok(checkout.mustNotContain.includes('Optional. Stripe can collect your email on the secure checkout page.'));
+  assert.match(checkout.sentinel, /refund your first payment within 7 days/);
+  assert.ok(checkout.mustNotContain.includes('attributable buyer intent'));
   assert.equal(checkout.userAgent, 'curl/8.0.0');
   const serverSource = fs.readFileSync(path.resolve(__dirname, '..', 'src', 'api', 'server.js'), 'utf8');
   assert.ok(

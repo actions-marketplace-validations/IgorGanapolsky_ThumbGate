@@ -5,6 +5,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { execFileSync } = require('child_process');
+const seoIndexPolicy = require('./seo-index-policy');
 
 const ROOT = path.join(__dirname, '..');
 
@@ -71,10 +72,10 @@ async function run() {
 
         if (!/"@type": "TechArticle"/.test(html)) throw new Error('TechArticle JSON-LD missing');
         if (!/"@type": "FAQPage"/.test(html)) throw new Error('FAQPage JSON-LD missing');
-        if (!/👍 Thumbs up reinforces good behavior/u.test(html)) {
+        if (!/👍 Thumbs up saves what worked as a lesson/u.test(html)) {
           throw new Error('Thumbs-up proof copy missing');
         }
-        if (!/👎 Thumbs down blocks repeated mistakes/u.test(html)) {
+        if (!/👎 Thumbs down catches repeated mistakes/u.test(html)) {
           throw new Error('Thumbs-down proof copy missing');
         }
         if (!/Verification evidence/.test(html)) {
@@ -145,9 +146,16 @@ async function run() {
           '/guides/autoresearch-agent-safety',
           '/guides/govern-claude-for-legal-agents',
           '/guides/claude-code-pretooluse-hook',
+          '/guides/stop-repeated-ai-agent-mistakes',
+          '/guides/local-ai-agent-guardrails',
           '/compare/cycode',
           '/compare/claude-code-hooks-mastery',
         ]) {
+          // Pages pruned from search (config/seo-index-policy.json) must stay out of the sitemap.
+          if (seoIndexPolicy.isNoindexPath(pathname)) {
+            if (sitemap.includes(`<loc>https://app.example.com${pathname}</loc>`)) throw new Error(`Sitemap lists noindex page ${pathname}`);
+            continue;
+          }
           const loc = pathname === '/'
             ? '<loc>https://app.example.com/</loc>'
             : `<loc>https://app.example.com${pathname}</loc>`;

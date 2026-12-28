@@ -1,7 +1,7 @@
 {
   "name": "thumbgate",
-  "version": "1.37.3",
-  "description": "👍👎 Thumbs down a mistake — your AI agent won't repeat it. Thumbs up good work — it remembers the pattern.",
+  "version": "1.105.0",
+  "description": "ThumbGate checks shell commands before they run. Give a command a thumbs-down to flag matching retries. Learned rules warn by default.",
   "author": {
     "name": "Igor Ganapolsky",
     "url": "https://github.com/IgorGanapolsky"
@@ -30,12 +30,8 @@
   ],
   "mcpServers": {
     "thumbgate": {
-      "command": "npx",
+      "command": "thumbgate",
       "args": [
-        "--yes",
-        "--package",
-        "thumbgate@latest",
-        "thumbgate",
         "serve"
       ]
     }

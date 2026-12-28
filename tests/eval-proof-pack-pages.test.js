@@ -22,11 +22,11 @@ const PAGES = [
     file: 'whitepaper.html',
     mustInclude: [
       'How we know ThumbGate works',
-      'Golden evaluation dataset',
-      'Tool-call correctness',
-      'unsafeActionRate',
-      'Human review',
-      'Production monitoring',
+      'Threat model',
+      'Security baseline that cannot be overridden',
+      'Person-only override',
+      'Limitations',
+      'safety proof bench',
     ],
   },
   {
@@ -132,7 +132,7 @@ describe('generate-eval-scorecard renderer', () => {
           passed: true,
         },
       ],
-      sourcePath: 'bench/thumbgate-bench.json',
+      sourcePath: 'evals/bench/thumbgate-bench.json',
     });
     assert.ok(html.includes('Updated: 2026-07-29'));
     assert.ok(html.includes('100.0%'));

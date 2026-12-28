@@ -19,6 +19,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
+const PROHIBITED_REAL_ESTATE_RE =
+  /real.?estate|tax.?deed|197\.552|\bfolios?\b|miami-dade|broward|propstream|rexera|eliseai/i;
+// LinkedIn (via Metricool) cannot download SVG media: "Error downloading the
+// image: .../thumbgate-mark-inline-v3.svg" (2026-12-09). Use the .png twin.
+const URL_RE = /https?:\/\/[^\s)"'<>]+/gi;
+function findSvgMediaUrl(body) {
+  for (const raw of body.match(URL_RE) || []) {
+    try {
+      if (new URL(raw).pathname.toLowerCase().endsWith('.svg')) return raw;
+    } catch { /* not a URL */ }
+  }
+  return null;
+}
 const LIMITS = {
   threads:   { max: 500,  note: 'Meta/Threads API hard limit. Exceeding = publish failure (code:100 THApiException).' },
   x:         { max: 280,  note: 'Free X/Twitter. Premium lifts to 4000 but most audiences still read first-280 preview.' },
@@ -92,13 +105,29 @@ const FEED_POST_PLATFORMS = new Set([
 
 function evaluateBlock(block) {
   const len = charCount(block.body);
+  const prohibitedMatch = PROHIBITED_REAL_ESTATE_RE.exec(block.body);
+  const prohibitedTerm = prohibitedMatch ? prohibitedMatch[0] : null;
+  const svgUrl = findSvgMediaUrl(block.body);
   const results = [];
   for (const [platform, { max, note }] of Object.entries(LIMITS)) {
-    const ok = len <= max;
-    const blocking = FEED_POST_PLATFORMS.has(platform);
-    results.push({ platform, ok, len, max, note, over: Math.max(0, len - max), blocking });
+    const ok = len <= max && !prohibitedTerm && !svgUrl;
+    const blocking = FEED_POST_PLATFORMS.has(platform) || Boolean(prohibitedTerm) || Boolean(svgUrl);
+    let effectiveNote = note;
+    if (prohibitedTerm) effectiveNote = `prohibited real-estate/tax-deed term "${prohibitedTerm}"`;
+    else if (svgUrl) effectiveNote = `SVG media URL ${svgUrl} (LinkedIn/Metricool reject SVG; use a PNG)`;
+    results.push({
+      platform,
+      ok,
+      len,
+      max,
+      note: effectiveNote,
+      over: Math.max(0, len - max),
+      prohibitedTerm,
+      svgUrl,
+      blocking,
+    });
   }
-  return { block, len, results };
+  return { block, len, prohibitedTerm, results };
 }
 
 function previewBody(body) {
@@ -112,7 +141,12 @@ function resultMarker(result) {
 }
 
 function renderResult(result) {
-  const tail = result.ok ? '' : `  — OVER by ${result.over} (${result.note})`;
+  let tail = '';
+  if (!result.ok) {
+    tail = result.prohibitedTerm || result.svgUrl
+      ? `  — BLOCKED (${result.note})`
+      : `  — OVER by ${result.over} (${result.note})`;
+  }
   console.log(`    ${resultMarker(result)} ${result.platform.padEnd(10)} ${result.len}/${result.max}${tail}`);
   return !result.ok && result.blocking ? 1 : 0;
 }
@@ -156,6 +190,8 @@ if (isDirectRun()) {
 module.exports = {
   LIMITS,
   FEED_POST_PLATFORMS,
+  PROHIBITED_REAL_ESTATE_RE,
+  findSvgMediaUrl,
   charCount,
   parseArgs,
   readSources,

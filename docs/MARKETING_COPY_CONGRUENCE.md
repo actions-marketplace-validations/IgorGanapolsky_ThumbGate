@@ -1,8 +1,8 @@
 # Marketing Copy Congruence
 
 ## Core Identity
-**Store story:** ThumbGate: the self-improving firewall for AI agents — Every approval teaches it what to allow, block, or escalate next time.
-**Qualifier:** self-improving under your control (not silent policy rewrite).
+**Store story:** Turn Claude Code corrections into checks before the next command.
+**Qualifier:** no promise that it learns or improves the agent until the repeat rate is measured.
 **Hierarchy:** Hermes Mobile = control surface; ThumbGate = learning safety layer inside it.
 
 **Product Name:** ThumbGate
@@ -13,21 +13,21 @@
 ### Cursor Directory (cursor.directory/thumbgate)
 > Pre-action checks that flag repeated risky actions before execution and block matching actions when strict policy is enabled. Accepted feedback becomes local lessons; repeated failures can become prevention rules.
 
-### Public Landing Page (thumbgate-production.up.railway.app)
-> Stop AI agent mistakes before they cost you. Self-serve is $19/mo; the $499 Diagnostic installs one hard, test-backed safety gate for a supported AI-agent workflow in two business days.
+### Public Landing Page (thumbgate.ai)
+ThumbGate offers a free local CLI and self-serve Pro that keeps every learned rule active and adds recall, lesson search, and exports. Current plans: https://thumbgate.ai/pricing
 
 ### NPM package.json
-> ThumbGate Pre-Action Checks self-improve from ranked lessons and repeated failures, hard-block detected secret leaks, and block matches in strict mode.
+> ThumbGate Pre-Action Checks, the guardrail and learning layer for Claude Code, deny catastrophic commands and secret leaks by default.
 
 ### GitHub Repo About
 **Canonical source:** `config/github-about.json`
-> ThumbGate Pre-Action Checks self-improve from ranked lessons and repeated failures, hard-block detected secret leaks, and block matches in strict mode.
+> ThumbGate Pre-Action Checks, the guardrail and learning layer for Claude Code, deny catastrophic commands and secret leaks by default.
 
 **Canonical topics:** `thumbgate`, `pre-action-checks`, `mcp`, `mcp-server`, `ai-agents`, `agent-reliability`, `guardrails`, `ai-safety`, `developer-tools`, `feedback-loop`, `claude-code`, `cursor`, `codex`, `gemini`, `amp`, `opencode`, `thompson-sampling`, `self-improving-agents`
 
 ### Stripe Pro Offer
 **Title:** ThumbGate Pro — Personal Local Dashboard + DPO Export
-**Description:** ThumbGate Pro gives individual operators a personal local dashboard, DPO export, advanced data exports, and review-ready workflow support. Enterprise remains intake-first for scoped shared-governance requirements; hosted team lesson sync and a hosted org dashboard are not general-availability runtime features.
+ThumbGate offers a free local CLI and self-serve Pro that keeps every learned rule active and adds recall, lesson search, and exports. Compare current plans at /pricing. https://thumbgate.ai/pricing
 
 ### DEV.TO Blog Post
 **Title:** I built pre-action checks that flag Claude Code's repeat mistakes — and hard-block secret exfiltration by default
@@ -94,7 +94,9 @@
 - Anthropic Academy lessons: workflows are easier to evaluate and more reliable; agents are more flexible but harder to instrument, test, evaluate, and budget.
 
 ## Surface Rules
-- Root landing page stays vendor-neutral. Claude-first positioning belongs only on Claude-specific distribution pages, extension docs, and Anthropic-facing partner assets.
+- Root landing page leads with Claude Code (decided 16 Nov 2026): hero, install, pricing, FAQ and proof speak to Claude Code. Every other agent is named only in the short "Also works with" section near the footer, with the per-agent enforcement table unchanged.
 - Promote shipped surfaces explicitly: Claude Code, Cursor plugin, Codex, Gemini CLI, Amp, OpenCode, and any MCP-compatible agent.
 - Mention history-aware lesson distillation when the surface is describing vague thumbs feedback, linked follow-up notes, or rule proposals from conversation history.
 - Do not claim a standalone VS Code extension. Say VS Code works through the MCP-compatible agent running inside the editor.
+
+Canonical landing description: ThumbGate is a safety brake for your AI assistant: it blocks destructive actions before they run, shows how to fix mistakes, and remembers your corrections. Free local PreToolUse gates; Pro adds recall and every learned rule.

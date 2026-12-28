@@ -35,9 +35,11 @@ function getHybridPaths(options = {}) {
     feedbackDir: options.feedbackDir,
     home: options.home,
   });
+  const feedbackLog = options.feedbackLogPath || process.env.THUMBGATE_FEEDBACK_LOG || path.join(feedbackDir, 'feedback-log.jsonl');
   return {
     feedbackDir,
-    feedbackLog: path.join(feedbackDir, 'feedback-log.jsonl'),
+    graphFeedbackDir: options.feedbackDir || path.dirname(feedbackLog),
+    feedbackLog,
     inbox: path.join(feedbackDir, 'inbox.jsonl'),
     pendingSync: path.join(feedbackDir, 'pending_cortex_sync.jsonl'),
     attributedFeedback: path.join(feedbackDir, 'attributed-feedback.jsonl'),
@@ -260,6 +262,8 @@ const ENVELOPE_TOKENS = new Set([
   'sessionid', 'transcriptpath', 'hookeventname', 'permissionmode', 'promptid',
   'cwd', 'timestamp', 'metadata', 'payload', 'stdout', 'stderr',
   'users', 'workspace', 'thumbgate', 'igor',
+  'test', 'tests', 'spec', 'specs', 'page', 'pages', 'path', 'paths',
+  'code', 'line', 'lines', 'data', 'json', 'html', 'node', 'read', 'mock',
 ]);
 
 function keywords(text) {
@@ -321,10 +325,35 @@ function buildHybridState(opts) {
   const pendingSyncPath = o.pendingSyncPath || process.env.THUMBGATE_PENDING_SYNC || paths.pendingSync;
   const attributedFeedbackPath = o.attributedFeedbackPath || process.env.THUMBGATE_ATTRIBUTED_FEEDBACK || paths.attributedFeedback;
 
-  const feedbackEntries = readJsonl(feedbackLogPath, HYBRID_JSONL_READ_LIMIT);
-  const inboxEntries = readJsonl(inboxPath, HYBRID_JSONL_READ_LIMIT);
-  const pendingSyncEntries = readJsonl(pendingSyncPath, HYBRID_JSONL_READ_LIMIT);
-  const attributedEntries = readJsonl(attributedFeedbackPath, HYBRID_JSONL_READ_LIMIT);
+  const { selectRecordsForScope } = require('./memory-scope-readiness');
+  if (o.requireScope && !o.scope) throw new Error('Scoped hybrid state requires scope');
+  const readEntries = file => {
+    const rows = o.projectKey != null
+      ? require('./project-catalog').readProjectRows(path.dirname(file), path.basename(file), { projectKey: o.projectKey }).slice(-HYBRID_JSONL_READ_LIMIT)
+      : readJsonl(file, HYBRID_JSONL_READ_LIMIT);
+    return o.scope ? selectRecordsForScope(rows, o.scope, { includeShared: o.includeShared !== false }).allowed : rows;
+  };
+  const feedbackEntries = readEntries(feedbackLogPath);
+  const inboxEntries = readEntries(inboxPath);
+  const pendingSyncEntries = readEntries(pendingSyncPath);
+  const attributedEntries = readEntries(attributedFeedbackPath);
+  const graph = require('./lesson-graph');
+  const graphOptions = { feedbackDir: paths.graphFeedbackDir };
+  const graphDb = graph.openGraphDBIfExists(graphOptions);
+  const identities = new Map();
+  let provenance = null;
+  try {
+    if (graphDb) graphDb.transaction(() => {
+      for (const entry of [...feedbackEntries, ...inboxEntries, ...pendingSyncEntries, ...attributedEntries]) {
+        identities.set(entry, JSON.stringify([graph.scopeKey(entry), graph.feedbackIdentity(graphDb, entry) || hashText(JSON.stringify(entry))]));
+      }
+      provenance = graph.graphProvenance(graphOptions, graphDb);
+    })();
+  } finally {
+    if (graphDb) graphDb.close();
+  }
+  const enforcementSeen = new Set();
+  const attributedSeen = new Set();
 
   // Deduplicate by id across all sources
   const seen = new Set();
@@ -354,6 +383,9 @@ function buildHybridState(opts) {
       // History-sync fallback and gate logs still count as events, but they must
       // not become recurring "Avoid" constraints injected on every PreToolUse.
       if (isAutomatedFeedback(entry)) continue;
+      const identity = identities.get(entry);
+      if (identity && enforcementSeen.has(identity)) continue;
+      if (identity) enforcementSeen.add(identity);
 
       const toolName = inferToolName(entry.toolName || entry.tool_name || 'unknown', entry.context || '');
       toolNegatives[toolName] = (toolNegatives[toolName] || 0) + 1;
@@ -388,6 +420,9 @@ function buildHybridState(opts) {
         patternMap[patKey] = { count: 0, lastSeen: 0, sources: [], text: norm, words };
       }
       patternMap[patKey].count++;
+      patternMap[patKey].feedbackCount = (patternMap[patKey].feedbackCount || 0) + 1;
+      const rule = ruleFromEntry(entry);
+      if (rule && !patternMap[patKey].rule) patternMap[patKey].rule = rule;
       const ts = getTimestampMs(entry.timestamp);
       if (ts > patternMap[patKey].lastSeen) patternMap[patKey].lastSeen = ts;
       patternMap[patKey].sources.push('feedbackLog');
@@ -398,6 +433,11 @@ function buildHybridState(opts) {
   for (const entry of attributedEntries) {
     if (classify(entry) !== 'negative') continue; // skip pruned/positive
     if (isAutomatedFeedback(entry)) continue; // skip automated gate blocks
+    const identity = identities.get(entry);
+    if (identity && attributedSeen.has(identity)) continue;
+    if (identity) attributedSeen.add(identity);
+    const alreadyCounted = identity && enforcementSeen.has(identity);
+    if (identity) enforcementSeen.add(identity);
     const toolName = inferToolName(entry.toolName || entry.tool_name || entry.attributed_tool || 'unknown', entry.context || '');
     toolNegativesAttributed[toolName] = (toolNegativesAttributed[toolName] || 0) + 1;
 
@@ -433,7 +473,13 @@ function buildHybridState(opts) {
     if (!patternMap[patKey].sources.includes('attributedFeedback')) {
       patternMap[patKey].sources.push('attributedFeedback');
     }
-    patternMap[patKey].count++;
+    // An attributed row is a copy of a capture already in the feedback log (two per capture): it only counts
+    // when the log itself has no row for this pattern (2 Dec 2026: 3 captures read "seen 9x").
+    if (!alreadyCounted && !patternMap[patKey].feedbackCount) patternMap[patKey].count++;
+    if (!patternMap[patKey].rule) {
+      const rule = ruleFromEntry(entry);
+      if (rule) patternMap[patKey].rule = rule;
+    }
     const ts = getTimestampMs(entry.timestamp);
     if (ts > patternMap[patKey].lastSeen) patternMap[patKey].lastSeen = ts;
   }
@@ -450,6 +496,8 @@ function buildHybridState(opts) {
     .filter(Boolean);
 
   return {
+    graphScope: o.scope ? JSON.stringify([graph.scopeKey(o.scope), o.includeShared !== false]) : null,
+    graphProvenance: provenance,
     counts: { total, positive, negative },
     recurringNegativePatterns,
     preventionRules,
@@ -472,21 +520,93 @@ function buildHybridState(opts) {
 function deriveConstraints(state, max) {
   const limit = max !== undefined ? max : 5;
   const constraints = [];
+  const seen = new Set();
+  const add = (line) => {
+    const key = line.toLowerCase();
+    if (seen.has(key) || constraints.length >= limit) return;
+    seen.add(key);
+    constraints.push(line);
+  };
 
-  // Top recurring patterns become constraints
-  for (const pattern of (state.recurringNegativePatterns || []).slice(0, limit)) {
-    const truncated = pattern.text.length > 100 ? pattern.text.slice(0, 100) + '...' : pattern.text;
-    constraints.push(`Avoid: "${truncated}" (seen ${pattern.count}x)`);
+  // Each recurring pattern is shown as one rule ("When <trigger>, <action>"), built from the corrections that
+  // formed it. A pattern with no correction to act on is left out: a cut-off quote of an old reply is not
+  // something an agent can follow (Igor, 2 Dec 2026).
+  for (const pattern of state.recurringNegativePatterns || []) {
+    if (!pattern.rule) continue;
+    add(`${formatRuleLine(pattern.rule)} (seen ${pattern.count}x)`);
   }
 
-  // Prevention rules fill remaining slots
-  const remaining = limit - constraints.length;
-  for (const rule of (state.preventionRules || []).slice(0, remaining)) {
-    const truncated = rule.length > 100 ? rule.slice(0, 100) + '...' : rule;
-    constraints.push(`Rule: ${truncated}`);
+  // Prevention rules fill remaining slots, whole sentences only.
+  for (const rule of state.preventionRules || []) {
+    const action = ruleText(rule);
+    if (action) add(`Rule: ${sentence(action)}`);
   }
 
   return constraints.slice(0, limit);
+}
+
+const RULE_MAX_CHARS = 160;
+// Text that quotes the conversation back instead of saying what to do.
+const QUOTED_REPLY = /^\s*(?:["'\u201c\u2018`]|thumbs?[- ]?(?:down|up)\b|avoid:|it ignored a prior instruction|follow the earlier instruction|<)/i;
+
+function ruleText(value) {
+  const text = String(value || '').replace(/\s+/g, ' ').trim()
+    .replace(/^thumbs?[- ]?(?:down|up)\s*[:\-\u2013\u2014]\s*/i, '') // the label, not the lesson
+    .replace(/[.;:,\s]+$/, '');
+  if (text.length < 8 || QUOTED_REPLY.test(text) || looksLikeSerializedFragment(text)) return null;
+  if (text.length <= RULE_MAX_CHARS) return text;
+  // Cut at a word boundary and mark it, never mid-word.
+  const cut = text.slice(0, RULE_MAX_CHARS);
+  return `${cut.slice(0, Math.max(cut.lastIndexOf(' '), 40)).trim()}…`;
+}
+
+function lowerFirst(text) {
+  return /^(?!I\s)[A-Z](?:[a-z]|\s)/.test(text) ? text[0].toLowerCase() + text.slice(1) : text;
+}
+
+function sentence(text) {
+  const t = text.trim();
+  return /[.!?…]$/.test(t) ? t : `${t}.`;
+}
+
+/**
+ * The trigger and action a correction states, or null when it states no action.
+ * Trigger: the structured rule's condition, else the recorded command or tool target, else what went wrong.
+ */
+function ruleFromEntry(entry) {
+  if (!entry || typeof entry !== 'object') return null;
+  const sr = entry.structuredRule && typeof entry.structuredRule === 'object' ? entry.structuredRule : null;
+  const action = ruleText((sr && sr.action && sr.action.description) || entry.whatToChange || entry.what_to_change
+    || (String(entry.content || '').match(/How to avoid:\s*([^\n]+)/i) || [])[1]);
+  if (!action) {
+    // No correction was given: state the mistake itself as a plain sentence, never as a quote.
+    const wrong = ruleText(entry.whatWentWrong || entry.what_went_wrong);
+    return wrong ? { trigger: null, action: null, mistake: wrong, kind: 'mistake-only' } : null;
+  }
+  const la = entry.lastAction && typeof entry.lastAction === 'object' ? entry.lastAction : null;
+  let trigger = ruleText(sr && sr.trigger && sr.trigger.condition);
+  let kind = 'condition';
+  if (!trigger && la && typeof la.command === 'string' && la.command.trim()) {
+    const words = la.command.trim().split(/\s+/).slice(0, 4).join(' ');
+    trigger = `running \`${words.length > 60 ? `${words.slice(0, 60)}…` : words}\``;
+    kind = 'action';
+  } else if (!trigger && la && la.tool && la.tool !== 'unknown' && la.file) {
+    trigger = `using ${la.tool} on ${path.basename(String(la.file))}`;
+    kind = 'action';
+  }
+  if (!trigger) {
+    const wrong = ruleText(entry.whatWentWrong || entry.what_went_wrong);
+    if (wrong) { trigger = wrong; kind = 'mistake'; }
+  }
+  return { trigger: trigger ? lowerFirst(trigger) : null, action: lowerFirst(action), kind };
+}
+
+function formatRuleLine(rule) {
+  if (rule.kind === 'mistake-only') return `Do not repeat this mistake: ${sentence(rule.mistake)}`;
+  const action = sentence(rule.action);
+  if (!rule.trigger) return `Always: ${action}`;
+  if (rule.kind === 'mistake') return `To avoid ${rule.trigger.replace(/[.!?…]$/, '')}: ${action}`;
+  return `When ${rule.trigger.replace(/[.!?…]$/, '')}, ${action}`;
 }
 
 // ---------------------------------------------------------------------------
@@ -590,8 +710,14 @@ function buildMatchHaystack(input) {
 // Deliberately NOT keyed on length: ordinary English words ("deployment", "permission",
 // "everything") are long but common, and letting one of them carry a block on its own would
 // over-block. Those still require a second corroborating hit.
+//
+// 9 Dec 2026 field report: a harmless "sign-in" check was flagged because an old lesson said "sign-in". Hyphenated
+// English ("sign-in", "read-only", "set-up", "up-to-date") is prose, not an identifier, so it needs a second hit
+// too. Every other compound ("force-push", "generated-cache") still counts on its own.
+const COMMON_HYPHENATED = /^(?:sign-in|sign-up|log-in|log-out|read-only|write-only|set-up|check-in|check-out|follow-up|up-to-date|long-term|short-term|real-time|built-in|opt-in|opt-out|stand-alone|run-time|up-front|so-called|well-known|non-empty|pre-approve|pre-approved|auto-approve|thumbs-up|thumbs-down)$/i;
 function isSpecificKeyword(word) {
-  return /[-_]/.test(word);
+  if (!/[-_]/.test(word)) return false;
+  return !COMMON_HYPHENATED.test(word);
 }
 
 // Whole-word matching: a bare includes() let "app" hit "apps/", "application" and "happen".
@@ -706,6 +832,8 @@ function compileGuardArtifact(state, opts) {
   });
 
   return {
+    graphScope: state.graphScope || null,
+    graphProvenance: state.graphProvenance || null,
     compiledAt: new Date().toISOString(),
     guardCount: guards.length,
     blockThreshold,
@@ -884,7 +1012,11 @@ function evaluatePretool(toolName, toolInput, opts) {
   // Fast path: compiled artifact
   const artifactPath = o.guardArtifactPath || process.env.THUMBGATE_GUARDS_PATH || getHybridPaths(o).guardArtifact;
   const artifact = readGuardArtifact(artifactPath);
-  if (artifact) {
+  const graph = require('./lesson-graph');
+  if ((o.requireScope && !o.scope) || (o.scope && !graph.scopeKey(o.scope))) throw new Error('Scoped hybrid evaluation requires complete scope');
+  const graphScope = o.scope ? JSON.stringify([graph.scopeKey(o.scope), o.includeShared !== false]) : null;
+  const provenance = graph.graphProvenance({ feedbackDir: getHybridPaths(o).graphFeedbackDir });
+  if (o.projectKey == null && artifact && provenance !== 'unavailable' && (artifact.graphProvenance || null) === provenance && (artifact.graphScope || null) === graphScope) {
     const result = evaluateCompiledGuards(artifact, toolName, toolInput);
     if (result.mode !== 'allow') return result;
 
@@ -900,6 +1032,12 @@ function evaluatePretool(toolName, toolInput, opts) {
 
   // Slow path: build live state (also used when compiled guards are stale)
   const state = buildHybridState({
+    projectKey: o.projectKey,
+    scope: o.scope,
+    requireScope: o.requireScope,
+    includeShared: o.includeShared,
+    inboxPath: o.inboxPath,
+    pendingSyncPath: o.pendingSyncPath,
     feedbackDir: o.feedbackDir,
     feedbackLogPath: o.feedbackLogPath,
     attributedFeedbackPath: o.attributedFeedbackPath,
@@ -985,6 +1123,8 @@ module.exports = {
   evaluateCompiledGuards,
   evaluatePretoolFromState,
   deriveConstraints,
+  ruleFromEntry,
+  formatRuleLine,
   buildAdditionalContext,
   // Internal helpers (exposed for testing)
   normalize,

@@ -7,9 +7,9 @@
   <meta name="author" content="Igor Ganapolsky">
   <meta name="thumbgate-version" content="1.35.0">
   <title>ThumbGate Partner Template — Creator Co-Brand Landing | Partner Edition</title>
-  <meta name="description" content="Creator-distribution partner template for ThumbGate pre-action governance. <50ms local PreToolUse firewall gates, automated lesson promotion, and process exfiltration interdiction. Not a claimed personal endorsement.">
+  <meta name="description" content="Creator-distribution partner template for ThumbGate pre-action governance. Local PreToolUse firewall gates, automated lesson promotion, and process exfiltration interdiction. Not a claimed personal endorsement.">
   <meta property="og:title" content="ThumbGate Partner Template for Autonomous AI Creators">
-  <meta property="og:description" content="<50ms local PreToolUse firewall gates, automated feedback-to-enforcement promotion, and process exfiltration interdiction.">
+  <meta property="og:description" content="Local PreToolUse firewall gates, automated feedback-to-enforcement promotion, and process exfiltration interdiction.">
   <meta property="og:image" content="https://thumbgate.ai/og.png">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" type="image/png" href="/thumbgate-icon.png">
@@ -25,7 +25,7 @@
         "name": "How fast can I get started with ThumbGate?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Under 30 seconds. Run `npx thumbgate init` in your terminal. It hooks into Claude Code, Cursor, Codex, Gemini, or Amp locally with zero cloud API keys needed."
+          "text": "Under 30 seconds. Run `thumbgate init` in your terminal. It hooks into Claude Code, Cursor, Codex, Gemini, or Amp locally with zero cloud API keys needed."
         }
       },
       {
@@ -33,12 +33,12 @@
         "name": "How is ThumbGate different from cloud LLM guardrails?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Cloud guardrails add 500ms+ network latency and charge per token. ThumbGate runs locally at <50ms pattern-match latency, interception occurs before tool execution, and thumbs-down feedback auto-promotes into hard prevention rules."
+          "text": "Cloud guardrails add 500ms+ network latency and charge per token. ThumbGate runs locally with no model call, interception occurs before tool execution, and thumbs-down feedback auto-promotes into hard prevention rules."
         }
       },
       {
         "@type": "Question",
-        "name": "What does the $499 Enterprise Diagnostic include?",
+        "name": "What does the team pilot include?",
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "One hard, test-backed safety gate for a supported AI-agent workflow in two business days, including failure mapping, regression suite, and rollout proof."
@@ -226,19 +226,15 @@
       <span>ThumbGate</span>
       <span class="partner-tag">Partner Template</span>
     </div>
-    <a href="/checkout/pro" class="btn-primary" style="padding: 10px 20px; font-size: 14px;">Get Pro $19/mo</a>
+    <a href="/#install" class="btn-primary" style="padding: 10px 20px; font-size: 14px;">Install free CLI</a>
   </nav>
 
   <section class="hero">
     <div class="hero-badge">Partner Co-Branded Case Study</div>
     <h1>The Firewall Behind <span>Autonomous AI Craft</span></h1>
-    <p class="subtitle">Partner co-brand template for creator distribution. <50ms local PreToolUse firewall gates intercept bad tool calls before they run. Claims are product capabilities, not a third-party endorsement.</p>
+    <p class="subtitle">Partner co-brand template for creator distribution. Local PreToolUse firewall gates intercept bad tool calls before they run. Claims are product capabilities, not a third-party endorsement.</p>
 
-    <form class="pill-lead-form" action="/go/diagnostic-pay" method="POST">
-      <input type="email" name="customer_email" placeholder="Enter your work email..." required>
-      <input type="hidden" name="plan_id" value="sprint_diagnostic">
-      <button type="submit">Get Started</button>
-    </form>
+    <a href="/pilot" class="btn-primary">Request a team pilot</a>
   </section>
 
   <div class="quote-box">
@@ -262,7 +258,7 @@
       <tbody>
         <tr>
           <td><strong>Pre-Action Latency</strong></td>
-          <td class="highlight"><50ms (Local PreToolUse)</td>
+          <td class="highlight">About 0.2 s per shell command (<a href="/guides/latency-infrastructure">our Linux test</a>)</td>
           <td>500ms+ (Network Roundtrip)</td>
           <td>N/A (Postmortem)</td>
         </tr>
@@ -286,7 +282,7 @@
         </tr>
         <tr>
           <td><strong>Setup Time</strong></td>
-          <td class="highlight">&lt; 30 Seconds (`npx thumbgate init`)</td>
+          <td class="highlight">&lt; 30 Seconds (`thumbgate init`)</td>
           <td>Hours of SDK Setup</td>
           <td>Weeks of Governance Docs</td>
         </tr>
@@ -296,14 +292,9 @@
 
   <section class="cta-banner" id="buy">
     <h2>Ready to Protect Your Autonomous AI Workflows?</h2>
-    <p class="subtitle">Start self-serve Pro at $19/mo or get a $499 Diagnostic Gate installed in two business days.</p>
-    <a href="/checkout/pro" class="btn-primary">Start Pro — $19/mo</a>
-    <form class="pill-lead-form" action="/go/diagnostic-pay" method="POST" style="margin-top: 16px;">
-      <input type="email" name="customer_email" placeholder="Work email for $499 Diagnostic..." required autocomplete="email">
-      <input type="hidden" name="plan_id" value="sprint_diagnostic">
-      <input type="hidden" name="utm_content" value="peter_bottom_paid_diagnostic">
-      <button type="submit" class="btn-primary" style="background: var(--orange); color: #fff;">Get $499 Diagnostic Gate</button>
-    </form>
+    <p class="subtitle">Install the free CLI, or request a team pilot (no price listed, no checkout).</p>
+    <a href="/#install" class="btn-primary">Install free CLI</a>
+    <a href="/pilot" class="btn-primary">Request a team pilot</a>
   </section>
 
 </body>

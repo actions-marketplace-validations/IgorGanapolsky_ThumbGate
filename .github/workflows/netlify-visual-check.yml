@@ -1,0 +1,120 @@
+name: Netlify visual check
+
+# Screenshots the pages a PR changes (desktop and mobile), built the same way as the
+# Netlify deploy preview, against the same pages built from main, and posts one line
+# a single card per PR to Slack #netlify, only when the site visibly changes
+# (deploy/netlify/functions/visual-check.mjs). Later pushes to the same PR stay quiet.
+# Screenshots and highlighted diffs are uploaded as a run artifact. Free: GitHub-hosted
+# minutes on a public repo and a Netlify function; no secret is stored in GitHub, the
+# function checks this run's OIDC token instead.
+
+on:
+  pull_request:
+    paths:
+      - 'public/**'
+      - 'deploy/netlify/**'
+      - 'netlify.toml'
+      - 'scripts/netlify-visual-check.js'
+      - '.github/workflows/netlify-visual-check.yml'
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: netlify-visual-check-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  visual:
+    # OIDC tokens are not issued to fork PRs.
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+
+      - name: Build base and PR sites
+        run: |
+          # The checkout is the PR merged into current main, so its first parent is the right
+          # baseline. pull_request.base.sha can be older and would count main's own changes.
+          BASE_SHA=$(git rev-parse HEAD^1)
+          git worktree add "$RUNNER_TEMP/base" "$BASE_SHA"
+          (cd "$RUNNER_TEMP/base/deploy/netlify" && sh build.sh)
+          (cd deploy/netlify && sh build.sh)
+          git diff --name-only "$BASE_SHA" HEAD -- 'public/*.html' 'public/**/*.html' > "$RUNNER_TEMP/changed.txt"
+          cat "$RUNNER_TEMP/changed.txt"
+
+      - name: Install Playwright
+        run: |
+          npm install --no-save --no-audit --no-fund --prefix "$RUNNER_TEMP/pw" playwright-core@1.65.2
+          pw="$RUNNER_TEMP/pw/node_modules/.bin/playwright-core"
+          # Newer runner images can be ahead of Playwright's dependency list; the browser alone still runs there.
+          "$pw" install --with-deps chromium || "$pw" install chromium
+
+      - name: Screenshot and compare
+        env:
+          PLAYWRIGHT_MODULE: ${{ runner.temp }}/pw/node_modules/playwright-core
+        run: |
+          # shellcheck disable=SC2046
+          node scripts/netlify-visual-check.js --base "$RUNNER_TEMP/base/deploy/netlify/dist" \
+            --head deploy/netlify/dist --out "$RUNNER_TEMP/visual" $(cat "$RUNNER_TEMP/changed.txt") | tee "$RUNNER_TEMP/summary.txt"
+          { echo '### Netlify visual check'; sed 's/^/- /' "$RUNNER_TEMP/summary.txt"; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload screenshots
+        id: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: visual-check-pr-${{ github.event.pull_request.number }}
+          path: ${{ runner.temp }}/visual
+          retention-days: 14
+
+      - name: Skip Slack if this PR was already announced
+        id: seen
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/slack-seen
+          key: slack-card-pr-${{ github.event.pull_request.number }}
+          lookup-only: true
+
+      - name: Post to Slack #netlify
+        id: post
+        if: steps.seen.outputs.cache-hit != 'true'
+        env:
+          PR: ${{ github.event.pull_request.number }}
+          PR_TITLE: ${{ github.event.pull_request.title }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          ARTIFACT_URL: ${{ steps.upload.outputs.artifact-url }}
+        run: |
+          token=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=thumbgate-netlify" | node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>process.stdout.write(JSON.parse(s).value||""))')
+          body=$(node -e '
+            const { summarize } = require("./scripts/netlify-visual-check.js");
+            const results = require(process.env.RUNNER_TEMP + "/visual/results.json");
+            process.stdout.write(JSON.stringify({ pr: Number(process.env.PR), title: process.env.PR_TITLE, sha: process.env.SHA, artifactUrl: process.env.ARTIFACT_URL, pages: summarize(results) }));
+          ')
+          code=$(curl -sS -o "$RUNNER_TEMP/post.txt" -w '%{http_code}' -X POST https://thumbgate.netlify.app/hooks/visual-check \
+            -H "Authorization: Bearer $token" -H 'content-type: application/json' --data "$body")
+          echo "visual-check hook: $code $(cat "$RUNNER_TEMP/post.txt")"
+          # The function ships with the Netlify production deploy of main; until then 404 is expected.
+          # 424/502 = Slack side failed (channel, app or token); that is a notifier outage, not a visual regression, so warn instead of failing the PR.
+          case "$code" in
+            200|202|404) ;;
+            424|502) echo "::warning::Visual-check Slack post failed (HTTP $code); card not delivered." ;;
+            *) exit 1 ;;
+          esac
+          # 200 means a card was posted; remember it so later pushes to this PR do not post again.
+          if [ "$code" = 200 ]; then mkdir -p "$RUNNER_TEMP/slack-seen" && date -u > "$RUNNER_TEMP/slack-seen/posted" && echo posted=true >> "$GITHUB_OUTPUT"; fi
+
+      - name: Remember the card was posted
+        if: steps.post.outputs.posted == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/slack-seen
+          key: slack-card-pr-${{ github.event.pull_request.number }}

@@ -1,14 +1,10 @@
 name: SonarCloud
 
 on:
+  # Direct-push policy (Igor, 2026-11-18): no PRs, so test workflows run on a
+  # release tag or by hand only. Pre-push hook runs the fast unit tests.
   push:
-    branches: [main]
-  pull_request:
-    branches: [main]
-    types: [opened, synchronize, reopened]
-  merge_group:
-    branches: [main]
-    types: [checks_requested]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
@@ -86,7 +82,7 @@ jobs:
 
       - name: Setup Node
         if: steps.sonar-scope.outputs.scan == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]')
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '20'
           cache: 'npm'
@@ -320,7 +316,7 @@ jobs:
 
       - name: Run SonarCloud scan (pull request / merge queue)
         if: steps.sonar-scope.outputs.scan == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]') && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
-        uses: SonarSource/sonarqube-scan-action@59db25f34e16620e48ab4bb9e4a5dce155cb5432 # v8.0.0
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
         with:
@@ -354,14 +350,15 @@ jobs:
 
       - name: Run SonarCloud scan (default branch refresh)
         if: steps.sonar-scope.outputs.scan == 'true' && !(github.event_name == 'pull_request' && github.event.pull_request.user.login == 'dependabot[bot]') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
-        # PR and merge-queue scans are the blocking quality gate. The mainline
-        # refresh used to call the external scanner again on main, but that made
-        # already-verified merges depend on scanner downloads/service health a
-        # second time. Keep the main workflow green and rely on the required
-        # PR/merge-queue scan above for enforcement. This is an explicit
-        # tradeoff: SonarCloud default-branch baselines can lag until the next
-        # full scanner run, so this step is intentionally informational instead
-        # of a quality gate.
-        run: |
-          echo "::notice::Skipping default-branch Sonar scanner refresh; PR and merge-queue scans are the blocking quality gate. Default-branch baseline may lag until a full scanner run."
-          echo "mainline_version=${{ steps.sonar-mainline-version.outputs.value }}"
+        # PR and merge-queue scans are the blocking quality gate. This scan only
+        # refreshes the main baseline that PR scans compare against; without it
+        # the baseline froze on 2026-06-03 and every PR was blamed for old issues.
+        # It never waits on the quality gate; a failed scan shows here so a stale
+        # baseline is visible instead of silent.
+        timeout-minutes: 15
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: >
+            -Dsonar.projectVersion=${{ steps.sonar-mainline-version.outputs.value }}

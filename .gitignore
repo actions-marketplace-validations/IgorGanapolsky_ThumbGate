@@ -1,7 +1,6 @@
 node_modules/
 .env*
 !.env.example
-!.env.paperbanana.example
 .DS_Store
 .claude/settings.local.json
 .claude/debug/
@@ -77,6 +76,7 @@ scripts/render-demo-video/narration.mp3
 test-results/
 playwright-report/
 blob-report/
+journey-results/
 /all-blob-reports/
 
 # Generated IDE marketplace packages; rebuild with npm run build:vscode-extension
@@ -147,3 +147,11 @@ graphify-out/
 .hermes/*
 !.hermes/skills/
 !.hermes/skills/**
+docs/demo/gate-demo/.run/
+
+# plugin eval scratch output
+evals/plugin/results/
+docs/launch/.demo-sandbox/
+
+# Netlify preview build output
+deploy/netlify/dist/

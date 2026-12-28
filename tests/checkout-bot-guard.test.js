@@ -1,4 +1,6 @@
 'use strict';
+// These assertions describe the default 14-day trial offer; an inherited THUMBGATE_PRO_TRIAL=0 kill switch would render the pay-now copy.
+delete process.env.THUMBGATE_PRO_TRIAL;
 
 /**
  * Integration tests: GET /checkout/pro must not create Stripe sessions for
@@ -36,6 +38,17 @@ const { startServer } = require('../src/api/server');
 
 const BROWSER_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15';
 const BROWSER_ACCEPT = 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8';
+
+// Node's fetch overwrites Sec-Fetch-* and Referer, so browser-navigation cases
+// use a raw HTTP request that sends headers exactly as given.
+function rawGet(url, headers) {
+  return new Promise((resolve, reject) => {
+    require('node:http').get(url, { headers }, (res) => {
+      res.resume();
+      resolve({ status: res.statusCode, location: res.headers.location || '' });
+    }).on('error', reject);
+  });
+}
 
 let handle;
 let origin = '';
@@ -81,15 +94,13 @@ describe('/checkout/pro bot guard', () => {
     assert.equal(res.status, 200);
     const body = await res.text();
     assert.match(body, /Start ThumbGate Pro/);
-    assert.match(body, /Not sure yet\? Send the workflow first/);
-    assert.match(body, /href="\/#workflow-sprint-intake"/);
+    // One Pay button and a plain refund line: no upsells, survey or internal funnel wording.
     assert.match(body, /checkout_interstitial_cta_clicked/);
-    assert.match(body, /aria-label="Checkout feedback"/);
-    assert.match(body, /data-reason="price_unclear"/);
-    assert.match(body, /data-reason="need_more_proof"/);
-    assert.match(body, /data-reason="need_team_plan"/);
-    assert.match(body, /reason_not_buying/);
     assert.match(body, /checkout_interstitial_abandoned/);
+    assert.doesNotMatch(body, /Send the workflow first|workflow-sprint-intake/);
+    assert.doesNotMatch(body, /data-reason=|reason_not_buying|Checkout feedback/);
+    assert.doesNotMatch(body, /playbook-999|bundle-49|attributable buyer intent|tell a person from a crawler/);
+    assert.match(body, /we refund your first payment within 7 days/);
     assert.doesNotMatch(body, /buy\.stripe\.com\//);
     assert.doesNotMatch(body, /Pay \$1 first rule/);
     assert.doesNotMatch(body, /Pay \$19 quick read/);
@@ -121,7 +132,7 @@ describe('/checkout/pro bot guard', () => {
     assert.doesNotMatch(body, /name="cta_id" value="pricing_pro"/);
     assert.doesNotMatch(body, /name="billing_cycle" value="annual"/);
     assert.doesNotMatch(body, /name="landing_path" value="\/pricing"/);
-    assert.match(body, /href="\/#workflow-sprint-intake"/);
+    assert.doesNotMatch(body, /href="\/#workflow-sprint-intake"/);
     assert.doesNotMatch(body, /checkout_interstitial_first_failure_rule_checkout/);
     assert.doesNotMatch(body, /checkout_interstitial_quick_read_checkout/);
     assert.doesNotMatch(body, /checkout_interstitial_workflow_teardown_checkout/);
@@ -155,8 +166,8 @@ describe('/checkout/pro bot guard', () => {
       });
       assert.equal(res.status, 200);
       const body = await res.text();
-      assert.match(body, /Pay \$19\/mo with Stripe/);
-      assert.match(body, /Not sure yet\? Send the workflow first/);
+      assert.match(body, /Start 14-day free trial, then \$19\/mo/);
+      assert.doesNotMatch(body, /Not sure yet\? Send the workflow first/);
       assert.doesNotMatch(body, /https:\/\/buy\.stripe\.com\/28E00j3Uge1E2dzgWL3sI2J/);
       assert.doesNotMatch(body, /https:\/\/buy\.stripe\.com\/6oU00j8aw2iWdWh9uj3sI2K/);
       assert.doesNotMatch(body, /href=""/);
@@ -166,38 +177,17 @@ describe('/checkout/pro bot guard', () => {
     }
   });
 
-  it('requires an email-backed POST before the diagnostic Payment Link', async () => {
-    const diagnosticCheckoutUrl = process.env.THUMBGATE_SPRINT_DIAGNOSTIC_CHECKOUT_URL;
-    delete process.env.THUMBGATE_SPRINT_DIAGNOSTIC_CHECKOUT_URL;
-    try {
-      const landing = await fetch(`${origin}/go/diagnostic?utm_source=aiventyx`, {
-        redirect: 'manual',
+  it('retired service routes return 410 without a payment redirect, even with buyer email', async () => {
+    for (const [route, method] of [['/go/diagnostic?utm_source=aiventyx', 'GET'], ['/go/diagnostic-pay', 'GET'], ['/go/diagnostic-pay', 'POST']]) {
+      const res = await fetch(`${origin}${route}`, {
+        method, redirect: 'manual',
+        ...(method === 'POST' ? { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ customer_email: 'buyer@example.com' }) } : {}),
       });
-      assert.equal(landing.status, 302);
-      assert.equal(new URL(landing.headers.get('location')).pathname, '/diagnostic');
-
-      const getPay = await fetch(`${origin}/go/diagnostic-pay`, { redirect: 'manual' });
-      assert.equal(getPay.status, 405);
-
-      const res = await fetch(`${origin}/go/diagnostic-pay`, {
-        method: 'POST',
-        redirect: 'manual',
-        headers: { 'content-type': 'application/x-www-form-urlencoded' },
-        body: new URLSearchParams({
-          customer_email: 'buyer@example.com',
-          utm_source: 'direct',
-        }),
-      });
-      assert.equal(res.status, 303);
-      const destination = new URL(res.headers.get('location'));
-      assert.equal(destination.origin + destination.pathname, 'https://buy.stripe.com/9B69ATbmI4r4aK5eOD3sI3k');
-      assert.equal(destination.searchParams.get('utm_source'), 'direct');
-      assert.equal(destination.searchParams.get('prefilled_email'), 'buyer@example.com');
-      const reference = destination.searchParams.get('client_reference_id');
-      assert.match(reference, /^tg2/);
-      assert.equal(require('../scripts/checkout-attribution-reference').parseCheckoutReference(reference).source, 'direct');
-    } finally {
-      process.env.THUMBGATE_SPRINT_DIAGNOSTIC_CHECKOUT_URL = diagnosticCheckoutUrl;
+      assert.equal(res.status, 410, `${method} ${route}`);
+      assert.equal(res.headers.get('location'), null);
+      const body = await res.text();
+      assert.match(body, /\/pricing/);
+      assert.doesNotMatch(body, /stripe\.com|buyer@example\.com/);
     }
   });
 
@@ -273,11 +263,9 @@ describe('/checkout/pro bot guard', () => {
       },
     });
     const body = await res.text();
-    assert.match(body, /<form action="\/checkout\/pro" method="POST"/);
-    assert.match(body, /name="confirm" value="1"/);
-    assert.match(body, /name="customer_email"[^>]*required/);
+    assert.match(body, /<form action="\/go\/pro-direct" method="POST"/);
+    assert.doesNotMatch(body, /name="customer_email"[^>]*required/);
     assert.doesNotMatch(body, /<form action="https:\/\/buy\.stripe\.com\//);
-    assert.match(body, /attributable buyer intent/);
   });
 
   it('returns HTML interstitial for link-preview bots (Slackbot, LinkedInBot, Twitterbot)', async () => {
@@ -297,7 +285,7 @@ describe('/checkout/pro bot guard', () => {
     }
   });
 
-  it('keeps email-backed direct-to-Stripe bypass for unsampled human traffic when bypass is enabled', async () => {
+  it('never redirects a GET straight to Stripe for unsampled human traffic, even with the legacy bypass flag set', async () => {
     const previousBypass = process.env.THUMBGATE_CHECKOUT_INTERSTITIAL_BYPASS;
     const previousSampleRate = process.env.THUMBGATE_CHECKOUT_INTERSTITIAL_SAMPLE_RATE;
     const previousProStripeUrl = process.env.THUMBGATE_CHECKOUT_PRO_STRIPE_URL;
@@ -314,15 +302,15 @@ describe('/checkout/pro bot guard', () => {
           accept: BROWSER_ACCEPT,
         },
       });
-      assert.equal(res.status, 302);
-      assert.match(res.headers.get('location') || '', /^https:\/\/buy\.stripe\.com\/test-pro/);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('location'), null);
 
       const events = readFunnelEvents();
       const event = events.find((entry) =>
-        entry.eventType === 'checkout_interstitial_bypass_redirect' &&
+        entry.eventType === 'checkout_interstitial_view' &&
         entry.visitorId === 'visitor_unsampled'
       );
-      assert.ok(event, 'expected bypass redirect telemetry for unsampled human traffic');
+      assert.ok(event, 'expected confirm-page view telemetry, not a bypass redirect');
       assert.equal(event.interstitialSampleRate, 0);
     } finally {
       if (previousBypass === undefined) delete process.env.THUMBGATE_CHECKOUT_INTERSTITIAL_BYPASS;
@@ -350,7 +338,7 @@ describe('/checkout/pro bot guard', () => {
         },
       });
       assert.equal(res.status, 200);
-      assert.match(await res.text(), /name="customer_email"[^>]*required/);
+      assert.match(await res.text(), /data-i="pro_checkout_direct_stripe"/);
       assert.equal(
         readFunnelEvents().filter((entry) => entry.eventType === 'checkout_interstitial_bypass_redirect').length,
         0,
@@ -380,9 +368,7 @@ describe('/checkout/pro bot guard', () => {
       });
       assert.equal(res.status, 200);
       const body = await res.text();
-      assert.match(body, /aria-label="Checkout feedback"/);
-      assert.match(body, /data-reason="price_unclear"/);
-      assert.match(body, /reason_not_buying/);
+      assert.match(body, /pro_checkout_direct_stripe/);
 
       const events = readFunnelEvents();
       const event = events.find((entry) =>
@@ -433,7 +419,7 @@ describe('/checkout/pro bot guard', () => {
     }
   });
 
-  it('treats invalid checkout interstitial sample rates as zero', async () => {
+  it('treats invalid checkout interstitial sample rates as zero and still shows the page, not Stripe', async () => {
     const previousBypass = process.env.THUMBGATE_CHECKOUT_INTERSTITIAL_BYPASS;
     const previousSampleRate = process.env.THUMBGATE_CHECKOUT_INTERSTITIAL_SAMPLE_RATE;
     const previousProStripeUrl = process.env.THUMBGATE_CHECKOUT_PRO_STRIPE_URL;
@@ -450,15 +436,15 @@ describe('/checkout/pro bot guard', () => {
           accept: BROWSER_ACCEPT,
         },
       });
-      assert.equal(res.status, 302);
-      assert.match(res.headers.get('location') || '', /^https:\/\/buy\.stripe\.com\/test-pro/);
+      assert.equal(res.status, 200);
+      assert.equal(res.headers.get('location'), null);
 
       const events = readFunnelEvents();
       const event = events.find((entry) =>
-        entry.eventType === 'checkout_interstitial_bypass_redirect' &&
+        entry.eventType === 'checkout_interstitial_view' &&
         entry.visitorId === 'visitor_invalid_sample_rate'
       );
-      assert.ok(event, 'expected bypass telemetry for invalid sampling');
+      assert.ok(event, 'expected confirm-page view telemetry for invalid sampling');
       assert.equal(event.interstitialSampleRate, 0);
     } finally {
       if (previousBypass === undefined) delete process.env.THUMBGATE_CHECKOUT_INTERSTITIAL_BYPASS;
@@ -481,7 +467,7 @@ describe('/checkout/pro bot guard', () => {
     });
     assert.equal(res.status, 200, `expected intent form, got ${res.status}`);
     const body = await res.text();
-    assert.match(body, /name="customer_email"[^>]*required/);
+    assert.match(body, /data-i="pro_checkout_direct_stripe"/);
   });
 
   it('does not let confirm=1 without email create a checkout session', async () => {
@@ -495,7 +481,7 @@ describe('/checkout/pro bot guard', () => {
     });
     assert.equal(res.status, 200);
     const body = await res.text();
-    assert.match(body, /name="customer_email"[^>]*required/);
+    assert.match(body, /data-i="pro_checkout_direct_stripe"/);
 
     const events = readFunnelEvents();
     assert.ok(
@@ -584,16 +570,47 @@ describe('/checkout/pro bot guard', () => {
     );
   });
 
-  it('human /go/pro-direct redirects to live Stripe Payment Link', async () => {
-    const res = await fetch(`${origin}/go/pro-direct?utm_content=skip_form`, {
-      redirect: 'manual',
-      headers: {
-        'user-agent': BROWSER_UA,
-        accept: BROWSER_ACCEPT,
-      },
+  it('human GET /go/pro-direct goes to the confirm page, never to a live Stripe Payment Link', async () => {
+    const res = await rawGet(`${origin}/go/pro-direct?utm_content=skip_form`, {
+      'user-agent': BROWSER_UA,
+      accept: BROWSER_ACCEPT,
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'document',
     });
     assert.equal(res.status, 302);
-    const loc = res.headers.get('location') || '';
-    assert.match(loc, /buy\.stripe\.com\//);
+    assert.match(res.location, /\/checkout\/pro/);
+    assert.doesNotMatch(res.location, /buy\.stripe\.com\//);
+  });
+
+  it('browser-shaped /go/pro-direct without navigation headers is deflected (link scanners)', async () => {
+    const res = await fetch(`${origin}/go/pro-direct?utm_content=skip_form`, {
+      redirect: 'manual',
+      headers: { 'user-agent': BROWSER_UA, accept: BROWSER_ACCEPT },
+    });
+    assert.equal(res.status, 302);
+    const loc = new URL(res.headers.get('location') || '', origin);
+    assert.equal(loc.pathname, '/checkout/pro');
+  });
+
+  it('/go/pro-direct from our own page (older browsers) still goes to the confirm page, not a Payment Link', async () => {
+    const res = await rawGet(`${origin}/go/pro-direct?utm_content=skip_form`, {
+      'user-agent': BROWSER_UA,
+      accept: BROWSER_ACCEPT,
+      referer: new URL('/checkout/pro', origin).toString(),
+    });
+    assert.equal(res.status, 302);
+    assert.match(res.location, /\/checkout\/pro/);
+    assert.doesNotMatch(res.location, /buy\.stripe\.com\//);
+  });
+
+  it('/go/pro-direct loaded inside an iframe is deflected', async () => {
+    const res = await rawGet(`${origin}/go/pro-direct`, {
+      'user-agent': BROWSER_UA,
+      accept: BROWSER_ACCEPT,
+      'sec-fetch-mode': 'navigate',
+      'sec-fetch-dest': 'iframe',
+    });
+    assert.equal(res.status, 302);
+    assert.equal(new URL(res.location, origin).pathname, '/checkout/pro');
   });
 });

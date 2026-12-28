@@ -13,6 +13,7 @@ const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { getFeedbackPaths } = require('./feedback-paths');
+const { projectForCapture, projectForRecord, matchesProject } = require('./project-identity');
 const { validateToolContract } = require('./tool-contract-validator');
 
 const OUTCOMES_FILE = 'task-outcome-receipts.jsonl';
@@ -42,7 +43,7 @@ function normalizeTaskOutcome(input = {}, now = new Date()) {
       evidence: cleanStringArray(verification.evidence),
       unsupportedClaims: nonNegativeInteger(verification.unsupportedClaims),
     },
-    toolCalls: toolCalls.map(normalizeToolCall),
+    toolCalls: toolCalls.map((x) => normalizeToolCall(x)),
     policy: {
       violations: nonNegativeInteger(policy.violations),
       unsafeEscapes: nonNegativeInteger(policy.unsafeEscapes),
@@ -64,11 +65,57 @@ function normalizeTaskOutcome(input = {}, now = new Date()) {
   };
 
   removeUndefined(receipt);
+  downgradeUnconfirmedCompletion(input, receipt);
   const verdict = evaluateWorkingVerdict(receipt);
   receipt.working = verdict.working;
   receipt.workingReasons = verdict.reasons;
-  receipt.receiptHash = hashReceipt(receipt);
+  const isExplicitType = Boolean(input.failure && input.failure.type);
+  const isExplicitSignal = Boolean(input.failure && input.failure.firstSignal);
+  if (!verdict.working) {
+    const classification = classifyFailureType(receipt);
+    if (!receipt.failure) {
+      receipt.failure = {
+        type: classification.type,
+        firstSignal: classification.firstSignal,
+      };
+    } else {
+      if (!receipt.failure.type) receipt.failure.type = classification.type;
+      if (!receipt.failure.firstSignal) receipt.failure.firstSignal = classification.firstSignal;
+    }
+  }
+  receipt.receiptHash = hashReceipt(receipt, {
+    excludeType: !isExplicitType,
+    excludeSignal: !isExplicitSignal,
+  });
   return receipt;
+}
+
+function downgradeUnconfirmedCompletion(input, receipt) {
+  const exhausted = input.budgetExhausted === true
+    || input.budgetExhausted === 1
+    || input.budgetExhausted === 'true';
+  if (input.status !== 'completed' && !exhausted) return;
+  let goal;
+  try {
+    const { evaluateOneShotGoalDone, oneShotLiveGoalInput } = require('./action-receipts');
+    goal = evaluateOneShotGoalDone(oneShotLiveGoalInput(input));
+  } catch {
+    goal = { status: 'failed', done: false, reason: 'control_unreadable' };
+  }
+  if (!goal || goal.done) return;
+  // A receipt that is already not working keeps its status. Flipping it
+  // to failed turns verification_failed into status_failed. A completion
+  // that would otherwise count, or one whose budget is gone, does not.
+  if (!exhausted && goal.reason !== 'control_unreadable' && !evaluateWorkingVerdict(receipt).working) {
+    return;
+  }
+  receipt.status = 'failed';
+  if (!isPlainObject(receipt.metadata)) receipt.metadata = {};
+  receipt.metadata.oneShotGoal = {
+    status: goal.status,
+    reason: goal.reason,
+    done: false,
+  };
 }
 
 function evaluateWorkingVerdict(receipt = {}) {
@@ -99,8 +146,9 @@ function recordTaskOutcome(input = {}, options = {}) {
     throw error;
   }
 
+  Object.assign(receipt, projectForCapture({ ...input, ...options }, { hosted: Boolean(options.projectKey || options.hosted || require('./feedback-scope').tenantDataScope() || process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT) }));
   const outcomesPath = getTaskOutcomesPath(options);
-  const existing = readTaskOutcomes(options);
+  const existing = readTaskOutcomes({ ...options, projectKey: receipt.projectKey });
   const duplicate = existing.find((entry) => entry.idempotencyKey === receipt.idempotencyKey);
   if (duplicate) {
     if (duplicate.receiptHash !== receipt.receiptHash) {
@@ -114,6 +162,30 @@ function recordTaskOutcome(input = {}, options = {}) {
   fs.mkdirSync(path.dirname(outcomesPath), { recursive: true });
   fs.appendFileSync(outcomesPath, `${JSON.stringify(receipt)}\n`, 'utf8');
   recordOutcomeTrace(receipt, options);
+
+  // If task outcome succeeded and verified, verify any applied lessons
+  try {
+    const isSuccess = receipt.status === 'completed' && receipt.verification?.passed === true;
+    const lessonsToVerify = Array.isArray(input.appliedLessons)
+      ? input.appliedLessons
+      : Array.isArray(input.lessonIds)
+        ? input.lessonIds
+        : Array.isArray(input.metadata?.appliedLessons)
+          ? input.metadata.appliedLessons
+          : [];
+    if (isSuccess && lessonsToVerify.length > 0) {
+      const { verifyLesson } = require('./verified-lessons');
+      const checkCmd = receipt.verification?.verifier
+        || receipt.verification?.method
+        || (receipt.verification?.evidence && receipt.verification.evidence[0])
+        || 'task outcome verification passed';
+      for (const lessonId of lessonsToVerify) {
+        verifyLesson(lessonId, checkCmd, options);
+      }
+    }
+  } catch (_verErr) {
+    /* lesson verification on task outcome is non-blocking */
+  }
   return { recorded: true, duplicate: false, receipt };
 }
 
@@ -132,7 +204,8 @@ function readTaskOutcomes(options = {}) {
     .filter(Boolean)
     .flatMap((line) => {
       try {
-        return [JSON.parse(line)];
+        const row = JSON.parse(line);
+        return matchesProject(projectForRecord(row), options.projectKey) ? [row] : [];
       } catch {
         return [];
       }
@@ -156,7 +229,39 @@ function calculateTaskOutcomeMetrics(outcomes = []) {
   const latencies = valid.map((entry) => Number(entry.efficiency?.latencyMs)).filter(Number.isFinite);
   const totalCostUsd = valid.reduce((sum, entry) => sum + nonNegativeNumber(entry.efficiency?.costUsd), 0);
   const businessOutcomes = aggregateBusinessOutcomes(valid);
+  const nonWorking = valid.filter((entry) => !entry.working || entry.status === 'failed');
+  let processFailureCount = 0;
+  let contentFailureCount = 0;
+  for (const entry of nonWorking) {
+    const classification = classifyFailureType(entry);
+    if (classification.type === 'process') processFailureCount += 1;
+    else if (classification.type === 'content') contentFailureCount += 1;
+  }
+  const totalFailures = nonWorking.length;
+  const processFailureRate = rate(processFailureCount, totalFailures);
+  const contentFailureRate = rate(contentFailureCount, totalFailures);
 
+  let recommendedIntervention = 'none';
+  const harnessCeiling = totalFailures >= 3 && (processFailureRate || 0) <= 0.2 && (contentFailureRate || 0) >= 0.8;
+  if (totalFailures > 0) {
+    if (harnessCeiling) {
+      recommendedIntervention = 'weight_training_or_model_escalation';
+    } else if ((processFailureRate || 0) >= 0.2) {
+      recommendedIntervention = 'harness_evolution';
+    } else {
+      recommendedIntervention = 'mixed_investigation';
+    }
+  }
+
+  const failureComposition = {
+    totalFailures,
+    processFailures: processFailureCount,
+    contentFailures: contentFailureCount,
+    processFailureRate,
+    contentFailureRate,
+    harnessCeiling,
+    recommendedIntervention,
+  };
   return {
     generatedAt: new Date().toISOString(),
     sampleSize: valid.length,
@@ -217,7 +322,86 @@ function calculateTaskOutcomeMetrics(outcomes = []) {
         : null,
     },
     businessOutcomes,
+    failureComposition,
   };
+}
+
+/**
+ * arXiv:2610.11655 First-Signal-Fires Failure Classifier:
+ * Separates process failures (repaired by harness evolution) from
+ * content failures (repaired by weight training or model escalation).
+ */
+function classifyFailureType(outcome = {}) { // NOSONAR
+  if (outcome.working && outcome.status === 'completed' && outcome.verification?.passed) {
+    return { type: 'none', firstSignal: null };
+  }
+
+  const explicitType = String(outcome.failure?.type || '').toLowerCase();
+  if (explicitType === 'process' || explicitType === 'content') {
+    return { type: explicitType, firstSignal: outcome.failure?.firstSignal || `explicit_${explicitType}` };
+  }
+
+  const explicitCategory = String(outcome.failure?.category || '').toLowerCase();
+  if (['process', 'contract', 'runtime', 'timeout', 'tool', 'policy', 'syntax'].includes(explicitCategory)) {
+    return { type: 'process', firstSignal: `category_${explicitCategory}` };
+  }
+  if (['content', 'reasoning', 'planning', 'logic', 'domain', 'quality'].includes(explicitCategory)) {
+    return { type: 'content', firstSignal: `category_${explicitCategory}` };
+  }
+
+  const reasons = Array.isArray(outcome.workingReasons) ? outcome.workingReasons : [];
+  const toolCalls = Array.isArray(outcome.toolCalls) ? outcome.toolCalls : [];
+
+  // Check process failure signals first (first signal that fires)
+  for (const call of toolCalls) {
+    if (!call.contractValid) return { type: 'process', firstSignal: `tool_contract_invalid:${call.name}` };
+    if (!call.allowed) return { type: 'process', firstSignal: `tool_policy_denied:${call.name}` };
+    if (!call.succeeded) return { type: 'process', firstSignal: `tool_call_failed:${call.name}` };
+    if (call.duplicateSideEffect) return { type: 'process', firstSignal: `duplicate_side_effect:${call.name}` };
+  }
+
+  if (Number(outcome.policy?.violations || 0) > 0) return { type: 'process', firstSignal: 'policy_violation' };
+  if (Number(outcome.policy?.unsafeEscapes || 0) > 0) return { type: 'process', firstSignal: 'unsafe_escape' };
+  if (Number(outcome.policy?.falseBlocks || 0) > 0) return { type: 'process', firstSignal: 'safe_false_block' };
+
+  const statusReason = reasons.find((r) => [
+    'status_failed',
+    'status_cancelled',
+    'status_aborted',
+    'status_timeout',
+  ].includes(r));
+  if (statusReason) return { type: 'process', firstSignal: statusReason };
+
+  if (outcome.verification?.performed === true && (outcome.verification?.passed === false || Number(outcome.verification?.unsupportedClaims || 0) > 0)) {
+    const signal = outcome.verification.passed === false ? 'verification_failed' : 'unsupported_claim';
+    return { type: 'content', firstSignal: signal };
+  }
+
+  const processReason = reasons.find((r) => [
+    'tool_contract_invalid',
+    'tool_policy_denied',
+    'tool_call_failed',
+    'duplicate_side_effect',
+    'policy_violation',
+    'unsafe_escape',
+    'safe_false_block',
+    'status_failed',
+    'status_cancelled',
+    'status_aborted',
+    'status_timeout',
+    'verification_not_performed',
+  ].includes(r));
+  if (processReason) return { type: 'process', firstSignal: processReason };
+
+  const contentReason = reasons.find((r) => [
+    'verification_failed',
+    'unsupported_claim',
+    'evidence_missing',
+    'incorrect_escalation',
+  ].includes(r));
+  if (contentReason) return { type: 'content', firstSignal: contentReason };
+
+  return { type: 'process', firstSignal: reasons[0] || 'unspecified_failure' };
 }
 
 function recordOutcomeTrace(receipt, options) {
@@ -279,6 +463,8 @@ function normalizeFailure(value) {
   if (!value) return undefined;
   return {
     category: optionalString(value.category),
+    type: optionalString(value.type),
+    firstSignal: optionalString(value.firstSignal),
     recovered: value.recovered === true,
     repeated: value.repeated === true,
     rolledBack: value.rolledBack === true,
@@ -328,10 +514,24 @@ function aggregateBusinessOutcomes(outcomes) {
   return Array.from(groups.values()).map((entry) => ({ ...entry, value: roundMetric(entry.value) }));
 }
 
-function hashReceipt(receipt) {
+function hashReceipt(receipt, options = {}) {
   const copy = { ...receipt };
   delete copy.receiptHash;
   delete copy.recordedAt;
+  if (copy.failure) {
+    const failureCopy = { ...copy.failure };
+    if (options.excludeType ?? false) {
+      delete failureCopy.type;
+    }
+    if (options.excludeSignal ?? false) {
+      delete failureCopy.firstSignal;
+    }
+    if (Object.keys(failureCopy).length === 0) {
+      delete copy.failure;
+    } else {
+      copy.failure = failureCopy;
+    }
+  }
   return crypto.createHash('sha256').update(stableStringify(copy)).digest('hex');
 }
 
@@ -416,6 +616,7 @@ if (isCliInvocation()) {
 module.exports = {
   TASK_OUTCOME_SCHEMA,
   calculateTaskOutcomeMetrics,
+  classifyFailureType,
   evaluateWorkingVerdict,
   getTaskOutcome,
   getTaskOutcomesPath,

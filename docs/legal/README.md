@@ -50,7 +50,7 @@ the markdown package and the HTML routes in the same PR.
 | Surface | Offer | Contract module |
 | --- | --- | --- |
 | Local engine + Pro | MIT CLI; Pro $19/mo or $149/yr self-serve | Module A |
-| Enterprise Workflow Gate | $499 one-time, one supported workflow | Module B |
+| Setup Sprint | $499 one-time, one supported workflow | Module B |
 | Hosted / ThumbGate.app | Pairing, mobile, cloud runners, leases | Module C |
 
 ## Hard product truths (do not dilute)
@@ -71,7 +71,7 @@ the markdown package and the HTML routes in the same PR.
 
 Give counsel this folder plus:
 
-- Live pricing / diagnostic copy (`public/pricing.html`, `public/diagnostic.html`)
+- Live pricing / diagnostic copy (`public/pricing.html`; the diagnostic page is gone and `/diagnostic` answers 410)
 - `docs/COMMERCIAL_TRUTH.md`
 - `docs/legal/CLAIMS_SUBSTANTIATION.md`
 - `THIRD_PARTY_NOTICES.md` and `LICENSE`
@@ -80,7 +80,7 @@ Give counsel this folder plus:
 
 ## Employment IP hygiene
 
-See `EMPLOYMENT_IP_HYGIENE.md` for generic (employer-agnostic) rules: no confidential employer inputs, and invention-assignment risk is not cured by nights-and-weekends alone.
+See [EMPLOYMENT_IP_HYGIENE.md](https://github.com/IgorGanapolsky/ThumbGate/blob/archive/docs-pre-cleanup-2026-12-15/docs/legal/EMPLOYMENT_IP_HYGIENE.md) (archived) for generic (employer-agnostic) rules: no confidential employer inputs, and invention-assignment risk is not cured by nights-and-weekends alone.
 
 
 ## Commercial site legal hygiene (apart from employment IP)

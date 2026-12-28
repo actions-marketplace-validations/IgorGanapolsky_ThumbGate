@@ -11,6 +11,8 @@
 <meta property="og:description" content="Why multi-agent swarms need shared gates, not duplicated rules — and how a single MCP layer makes Opus, GPT, and Gemini fail the same way only once.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://thumbgate.ai/learn/agent-swarms-shared-gates">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <link rel="canonical" href="https://thumbgate.ai/learn/agent-swarms-shared-gates">
 
 <script type="application/ld+json">
@@ -140,19 +142,19 @@
   <p>If your swarm runs locally, point every agent at the same project directory:</p>
 
   <pre><code>cd /path/to/your-project
-npx thumbgate init</code></pre>
+thumbgate init</code></pre>
 
   <p>If your agents run as separate processes or containers, share the feedback dir via env var:</p>
 
   <pre><code>export THUMBGATE_FEEDBACK_DIR=/shared/thumbgate
 # every agent in the swarm reads from and writes to this directory</code></pre>
 
-  <p>That is the entire integration. The gate layer is now in front of every tool call in the swarm, learning from feedback captured anywhere in the swarm.</p>
+  <p>That is the entire integration. The gate layer is now in front of the swarm's tool calls, learning from feedback captured anywhere in the swarm.</p>
 
   <div class="cta-box">
     <h2 style="color:var(--text);font-size:1.3rem;margin:0 0 8px;">One gate layer. Every model in your swarm.</h2>
     <p>Works with Claude Code, Cursor, Codex, Gemini, Amp, OpenCode, and any MCP-compatible agent.</p>
-    <div class="cta-install">$ npx thumbgate init</div>
+    <div class="cta-install">$ thumbgate init</div>
   </div>
 
   <div class="related">
@@ -166,7 +168,7 @@ npx thumbgate init</code></pre>
 
   <div class="sticky-cta">
     <span style="color:var(--muted)">Try it now:</span>
-    <code>npx thumbgate init</code>
+    <code>thumbgate init</code>
     <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub &rarr;</a>
   </div>
 </body>

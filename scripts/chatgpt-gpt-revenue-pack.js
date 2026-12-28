@@ -30,7 +30,7 @@ const GPT_OPEN_REDIRECT_URL = 'https://thumbgate-production.up.railway.app/go/gp
 const GPT_ACTIONS_INSTALL_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/adapters/chatgpt/INSTALL.md';
 const GPT_SUBMISSION_PACKET_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/gpt-store-submission.md';
 const GPT_INSTRUCTIONS_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/chatgpt-gpt-instructions.md';
-const GPT_AUDIT_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/chatgpt-live-audit-2026-04-24.md';
+const GPT_AUDIT_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/audit/chatgpt-live-audit-2026-04-24.md';
 const GPT_TRUST_GUIDE_URL = 'https://thumbgate-production.up.railway.app/guides/chatgpt-ads-trust';
 const GPT_TRUST_GUIDE_SOURCE_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/public/guides/chatgpt-ads-trust.html';
 const GPT_LANDING_SECTION_URL = 'https://github.com/IgorGanapolsky/ThumbGate/blob/main/public/index.html';
@@ -109,7 +109,7 @@ function buildEvidenceSurfaces(links = buildRevenueLinks(), about = readGitHubAb
       name: 'Live GPT drift audit',
       url: GPT_AUDIT_URL,
       supportUrl: GPT_SUBMISSION_PACKET_URL,
-      evidenceSource: 'docs/chatgpt-live-audit-2026-04-24.md',
+      evidenceSource: 'docs/audit/chatgpt-live-audit-2026-04-24.md',
       operatorUse: 'Proof surface for why the ChatGPT lane needs repair before more traffic is sent into it.',
       buyerSignal: 'The public GPT can attract interest, but stale auth or copy will kill conversion before the local install handoff.',
     },
@@ -167,8 +167,8 @@ function buildFollowOnOffers(links = buildRevenueLinks()) {
     },
     {
       key: 'sprint',
-      label: 'Workflow Hardening Sprint',
-      pricing: 'Intake-led sprint, then Team at $49/seat/mo with 3-seat minimum after qualification',
+      label: 'Setup Sprint',
+      pricing: 'Intake-led sprint, then Team at $24/seat/mo with a 2-seat minimum after qualification',
       buyer: 'Teams that already use ChatGPT for discovery or checkpointing and need a real execution boundary before risky workflows run.',
       cta: buildTrackedChatgptLink(links.sprintLink, {
         utmCampaign: 'chatgpt_gpt_team_follow_on',
@@ -226,7 +226,7 @@ function buildOperatorQueue(links = buildRevenueLinks()) {
         ctaPlacement: 'operator_queue',
         surface: 'chatgpt_workflow_queue',
       }),
-      recommendedMotion: 'Trust guide -> workflow intake -> Workflow Hardening Sprint.',
+      recommendedMotion: 'Trust guide -> workflow intake -> Setup Sprint.',
     },
   ];
 }
@@ -281,7 +281,7 @@ function buildOutreachDrafts(links = buildRevenueLinks()) {
       key: 'trust_boundary_team',
       channel: 'Founder note',
       audience: 'Platform, ops, or AI product lead',
-      draft: `I am not pitching ChatGPT as the execution surface. I am pitching a cleaner boundary between ChatGPT discovery and the risky workflow that follows. If your team already has one owner and one approval-boundary failure tied to AI-assisted work, the next useful step is the Workflow Hardening Sprint intake: ${sprintLink} .`,
+      draft: `I am not pitching ChatGPT as the execution surface. I am pitching a cleaner boundary between ChatGPT discovery and the risky workflow that follows. If your team already has one owner and one approval-boundary failure tied to AI-assisted work, the next useful step is the Setup Sprint intake: ${sprintLink} .`,
     },
   ];
 }

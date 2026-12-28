@@ -4,6 +4,21 @@
 
 > Revenue note: dated log entries below record what the admin billing endpoint returned on specific dates, including a historical `$20.00 / 2 paid orders` figure. Those charges are internal/test Stripe charges and do **not** represent external customer revenue. As of this audit there are **0 external paying customers and 0 external paid orders**. See [`COMMERCIAL_TRUTH.md`](./COMMERCIAL_TRUTH.md) for the authoritative commercial state.
 
+## December 9, 2026 — Claude Code coverage on npm 1.93.0
+
+The npm `latest` tag was `1.93.0` when these probes ran. The installed package received Claude Code hook payloads in fresh projects with isolated home folders. The probes exercised the hook decisions without executing the proposed commands.
+
+| Coverage | Observed on npm 1.93.0 |
+| --- | --- |
+| Built-in catastrophic, secret egress, self-disable and protected-branch checks | The published examples were denied under default and strict enforcement. |
+| Other flagged commands | `npm publish` and `git commit --no-verify` warned by default and were denied in strict mode. |
+| One typed thumbs-down | The exact migration command warned on retry by default and was denied in strict mode. |
+| Backtested learned check | A fixture with 50 shell calls and zero false blocks passed replay. The enabled check denied a match under default and strict enforcement. |
+| Reworded actions | The [repeat-mistake benchmark](../scripts/repeat-mistake-benchmark.js) flagged 14 of 20 rewordings through learned checks in each mode. Default enforcement denied none of those 14. Strict enforcement denied two. |
+| Unproved deploy claim | The Stop hook returned a request for proof and yielded on the retry in both modes. |
+
+The [host matrix](https://thumbgate.ai/host-matrix) documents the separately tested Cursor shell path and the untested Codex and Gemini CLI hooks.
+
 ## What's verified
 
 | Category | Evidence |
@@ -45,6 +60,23 @@ curl -H "Authorization: Bearer YOUR_KEY" \
 ---
 
 # Verification log
+
+## December 9, 2026 — Install cohort funnel
+
+Run `node scripts/cohort-funnel.js --dir tests/fixtures/cohort-funnel` to reproduce the fixture output below. Add `--json` for stage counts and per-transition drop rates as fractions. For an operator's local logs, `--dir` points to the directory containing `telemetry-pings.jsonl` and `revenue-events.jsonl` and defaults to the active feedback directory.
+
+Each install belongs to the UTC day of its first observed `cli_init`. A stage counts once per install and requires an identity match and every preceding stage in timestamp order. The install and first-block counts depend on opt-in CLI telemetry. Checkout and payment records can exist independently but need a shared key and the earlier events to appear in a cohort. Drop rates use the preceding stage as the denominator and describe what the supplied ledgers show so far.
+
+| Install date (UTC) | Install | First verified block | Checkout start | Paid | Install → First verified block drop | First verified block → Checkout start drop | Checkout start → Paid drop |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 2026-12-08 | 4 | 3 | 2 | 1 | 1 (25.0%) | 1 (33.3%) | 1 (50.0%) |
+| 2026-12-09 | 1 | 0 | 0 | 0 | 1 (100.0%) | — | — |
+
+## December 8, 2026 — Report-only crypto inventory
+
+Run `npx thumbgate crypto-inventory --enable` in a Git working tree. Use `--root <dir>` to select another repository or `--session <id>` to scan only file paths recorded for that session in the project's audit log. The scan reads supported source files from the working tree, including non-ignored new files. It skips documentation, license directories, lockfiles, dependency folders, symbolic links, and files over 1 MiB. Findings are heuristic migration candidates.
+
+`npm run test:crypto-inventory` covers the opt-in, session scoping, all finding categories, documentation and lockfile exclusions, and the shared audit log. A scan of ThumbGate at `b2ffb9b` found the RSA signature pair in `tests/netlify-visual-check.test.js:62` and `deploy/netlify/functions/visual-check.mjs:30`, plus the OAuth verifier in `src/api/server.js:6657`. The scan yielded zero documentation findings. `audit-verify` verified the hash chain of the test log, which contained `allow`, `deny`, and `crypto-inventory` findings with verdict `log`.
 
 ## July 27, 2026: production agent architecture hardening
 
@@ -395,7 +427,7 @@ This entry proves local candidate behavior and repository release readiness. It 
 Scope:
 
 - Bound `paid_team`, productized recurring, and Enterprise revenue claims to a fixed catalog offer, exact signed-scope fields, buyer identity, currency, amount, workflow count, and a provider-reconciled paid sales record.
-- Preserved the documented `$499` diagnostic credit toward a `$1,500` Workflow Hardening Sprint while requiring the same buyer and a separate provider-paid diagnostic record before accepting the `$1,001` balance.
+- Preserved the documented `$499` diagnostic credit toward a `$1,500` Setup Sprint while requiring the same buyer and a separate provider-paid diagnostic record before accepting the `$1,001` balance.
 - Prevented one paid sales record or diagnostic credit from supporting multiple workflow contracts, including a multiprocess race protected by a per-pipeline commercial-proof lock.
 - Kept generic Pro MRR separate from productized recurring and Enterprise contract milestones.
 - Preserved provider-returned PayPal invoice IDs across reporting, recent capture/order reconciliation, individual-payment proof, and paid sales evidence; conflicting provider views fail closed.
@@ -600,8 +632,8 @@ Requirements verified:
 
 Scope:
 
-- Added explicit machine-readable buyer actions to the public landing page and the generated docs landing page so AI parsers and buyers can distinguish the install path, Pro checkout path, and Workflow Hardening Sprint intake path.
-- Added a dedicated `Service` JSON-LD entity for the Workflow Hardening Sprint offer.
+- Added explicit machine-readable buyer actions to the public landing page and the generated docs landing page so AI parsers and buyers can distinguish the install path, Pro checkout path, and Setup Sprint intake path.
+- Added a dedicated `Service` JSON-LD entity for the Setup Sprint offer.
 - Tightened regression coverage around landing-page structured data and customer-discovery artifact documentation.
 - Kept operator-only runtime state out of tracked outputs.
 
@@ -638,7 +670,7 @@ Observed result:
 Requirements verified:
 
 - Public and generated landing surfaces now advertise the three buyer paths in machine-readable form.
-- The Workflow Hardening Sprint offer is represented as a distinct service entity for search/indexing and buyer parsing.
+- The Setup Sprint offer is represented as a distinct service entity for search/indexing and buyer parsing.
 - Regression coverage now protects both the schema additions and the operator handoff artifact documentation that supports outreach execution.
 
 ## April 9, 2026: technical debt audit follow-through for stale-claim cleanup, docs hygiene regression coverage, and protected-system revalidation
@@ -1528,7 +1560,7 @@ Requirements verified:
 
 Scope:
 
-- Replaced the public Workflow Hardening Sprint `mailto:` dependency with a hosted sprint-intake form on the landing page, including structured CTA tracking and success/failure handling.
+- Replaced the public Setup Sprint `mailto:` dependency with a hosted sprint-intake form on the landing page, including structured CTA tracking and success/failure handling.
 - Added `scripts/workflow-sprint-intake.js` as the single owner for sprint-intake lead capture, writing contactable workflow leads to the active local feedback runtime as `workflow-sprint-leads.jsonl`.
 - Added `POST /v1/intake/workflow-sprint` to the hosted API and wired the landing form to it.
 - Strengthened public machine-readable positioning with `Organization`, `SoftwareApplication`, `BuyAction`, and `CommunicateAction` schema on the public landing page.
@@ -1571,7 +1603,7 @@ Requirements verified:
 
 - The public sprint offer now has a direct hosted intake path for qualified workflow demand instead of forcing an email handoff.
 - Sprint-intake leads are captured as structured local runtime records and exposed in the admin billing/CFO summary without being misrepresented as revenue.
-- Public positioning, outreach assets, billing truth surfaces, and operator scripts now agree on the same commercial story: Workflow Hardening Sprint for pipeline, Pro for self-serve $19/mo access.
+- Public positioning, outreach assets, billing truth surfaces, and operator scripts now agree on the same commercial story: Setup Sprint for pipeline, Pro for self-serve $19/mo access.
 - Clean-worktree verification is stable again after hardening the delegation test teardown.
 
 ## March 16, 2026: Databricks post-merge safety follow-up
@@ -3481,11 +3513,11 @@ Behavioral proof points:
 - The billing summary can surface booked revenue truth immediately from reconciled legacy Marketplace rows before a write-back is applied.
 - The explicit repair command materializes that truth into the local `.thumbgate` or legacy feedback ledger without fabricating prices.
 
-## 2026-03-17 Workflow Hardening Sprint Revenue-Motion Verification
+## 2026-03-17 Setup Sprint Revenue-Motion Verification
 
 Scope:
 
-- Tightened the landing page around the Workflow Hardening Sprint as the front-line commercial motion.
+- Tightened the landing page around the Setup Sprint as the front-line commercial motion.
 - Added a current sprint brief for one workflow, one owner, and one proof review.
 - Aligned README, pitch, Anthropic partner strategy, outreach targets, cold outreach, LinkedIn, Reddit, and X assets to the same workflow-hardening story.
 - Added regression coverage so the public and sales surfaces do not drift back to generic AI-employee or infrastructure-first language.
@@ -3517,9 +3549,9 @@ Observed results:
 
 Behavioral proof points:
 
-- `public/index.html` now sells the Workflow Hardening Sprint first, keeps Pro truthful and secondary, exposes a proof CTA, and adds Sprint FAQ/schema support without fake partner claims.
+- `public/index.html` now sells the Setup Sprint first, keeps Pro truthful and secondary, exposes a proof CTA, and adds Sprint FAQ/schema support without fake partner claims.
 - `docs/WORKFLOW_HARDENING_SPRINT.md` now defines the actual service offer, qualification rules, deliverables, contact path, and proof-pack requirement.
-- `docs/PITCH.md`, `docs/ANTHROPIC_MARKETPLACE_STRATEGY.md`, `docs/OUTREACH_TARGETS.md`, and `docs/marketing/cold-outreach-sequence.md` now align on the same 30-day revenue motion: founder-led outbound, one workflow, one owner, one proof review.
+- `docs/business/PITCH.md`, `docs/business/ANTHROPIC_MARKETPLACE_STRATEGY.md`, `docs/business/OUTREACH_TARGETS.md`, and `docs/marketing/cold-outreach-sequence.md` now align on the same 30-day revenue motion: founder-led outbound, one workflow, one owner, one proof review.
 - `docs/marketing/social-posts.md`, `docs/marketing/linkedin-ai-reliability-post.md`, `docs/marketing/reddit-posts.md`, and `docs/marketing/x-launch-thread.md` now frame the product as workflow hardening instead of generic AI-employee hype.
 - `tests/public-landing.test.js`, `tests/api-server.test.js`, `tests/social-marketing-assets.test.js`, `tests/version-metadata.test.js`, `tests/anthropic-partner-strategy.test.js`, and `tests/workflow-hardening-sprint.test.js` now guard the new commercial story against future drift.
 
@@ -3527,9 +3559,9 @@ Artifacts updated:
 
 - `README.md`
 - `docs/WORKFLOW_HARDENING_SPRINT.md`
-- `docs/PITCH.md`
-- `docs/ANTHROPIC_MARKETPLACE_STRATEGY.md`
-- `docs/OUTREACH_TARGETS.md`
+- `docs/business/PITCH.md`
+- `docs/business/ANTHROPIC_MARKETPLACE_STRATEGY.md`
+- `docs/business/OUTREACH_TARGETS.md`
 - `docs/marketing/cold-outreach-sequence.md`
 - `docs/marketing/social-posts.md`
 - `docs/marketing/linkedin-ai-reliability-post.md`
@@ -3622,7 +3654,7 @@ Scope:
 
 - Repositioned the public landing page around Claude workflow hardening, code modernization, and consultancy/platform-team use cases while keeping the no-orchestration-tax core message intact.
 - Added a proof-forward hero CTA and explicit proof-pack link to `VERIFICATION_EVIDENCE.md`.
-- Rewrote `docs/ANTHROPIC_MARKETPLACE_STRATEGY.md` as the current Anthropic partner strategy for Claude workflow hardening with packaged offers, buyer story, proof-pack rules, and claim hygiene.
+- Rewrote `docs/business/ANTHROPIC_MARKETPLACE_STRATEGY.md` as the current Anthropic partner strategy for Claude workflow hardening with packaged offers, buyer story, proof-pack rules, and claim hygiene.
 - Updated `docs/marketing/x-launch-thread.md` to a role-based workflow-hardening thread aligned with the public landing message.
 - Added regression coverage for the new partner strategy, landing copy, API root rendering, social-marketing messaging, and version-metadata expectations.
 
@@ -3654,7 +3686,7 @@ Behavioral proof points:
 
 - `public/index.html` now sells the product as Claude workflow hardening with seven concrete buyer/use-case cards, three packaged offers, and a proof-pack CTA instead of generic continuity-only framing.
 - `public/index.html` preserves `SoftwareApplication` and `FAQPage` JSON-LD while adding consultancy/code-modernization FAQ coverage and keeping the no-orchestration-tax contract intact.
-- `docs/ANTHROPIC_MARKETPLACE_STRATEGY.md` is now a current-state partner strategy doc, not a stale historical note, and explicitly forbids false partner-membership claims while linking commercial truth and proof.
+- `docs/business/ANTHROPIC_MARKETPLACE_STRATEGY.md` is now a current-state partner strategy doc, not a stale historical note, and explicitly forbids false partner-membership claims while linking commercial truth and proof.
 - `docs/marketing/x-launch-thread.md` now aligns the social message with workflow hardening and code modernization instead of generic "AI employee" hype.
 - `tests/public-landing.test.js`, `tests/api-server.test.js`, `tests/anthropic-partner-strategy.test.js`, `tests/social-marketing-assets.test.js`, and `tests/version-metadata.test.js` enforce the new GTM messaging and claim-hygiene contracts.
 ## 2026-03-17 AI Reliability Social Asset Verification
@@ -4094,3 +4126,14 @@ Artifacts updated:
 - `proof/compatibility/report.md`
 - `proof/automation/report.json`
 - `proof/automation/report.md`
+
+## December 22, 2026 — missing gate evidence result
+
+Synthetic temporary fixtures verify that CLI and MCP satisfaction return `satisfied: false` for a missing required evidence file, name the caller-folder resolution directory, suggest an absolute path, and leave satisfaction state unchanged. Relative evidence paths still resolve from the caller folder, and conditions without a file-evidence requirement continue accepting free text. A malformed gates config does not stop an ordinary satisfy.
+
+| Command | Result |
+| --- | --- |
+| `node --test tests/satisfy-evidence-validation.test.js` before the fix | Expected failure: the CLI returned exit code 0 for missing evidence. |
+| `node --test tests/satisfy-evidence-validation.test.js tests/gate-satisfy.test.js tests/mcp-tools-gates.test.js tests/satisfy-agent-path.test.js` | 35 passed, 0 failed. |
+
+No live gate actions, production data, secrets, or deployments were used.

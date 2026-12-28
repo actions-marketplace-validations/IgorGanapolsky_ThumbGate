@@ -144,7 +144,8 @@ async function main() {
   const guideHtml = read('public/guide.html') || '';
   const compareHtml = read('public/compare.html') || '';
   const proHtml = read('public/pro.html') || '';
-  const readmeMd = read('README.md') || '';
+  // The short root README links to the full one; checks read both as one document.
+  const readmeMd = (read('README.md') || '') + '\n' + (read('docs/README-DETAILS.md') || '');
   const commercialTruth = read('docs/COMMERCIAL_TRUTH.md') || '';
   const marketingCopy = read('docs/MARKETING_COPY_CONGRUENCE.md') || '';
   const docsLandingHtml = read('docs/landing-page.html') || '';
@@ -159,7 +160,7 @@ async function main() {
   // Enterprise is the contact-sales tier (Free / Pro / Enterprise). The former
   // Team tier is retired: it must NOT be advertised as a customer-facing tier on
   // any buyer surface, and Enterprise must be present in its place.
-  const enterpriseTierPattern = /Enterprise/i;
+  const enterpriseTierPattern = /Enterprise|team pilot/i;
   // Catch the retired Team seat price even when markup (e.g. a <span>) splits
   // "$49" from "/seat", or when it appears without a trailing "/mo".
   const retiredTeamSeatPattern = /\$49\b[\s\S]{0,40}seat/i;
@@ -237,7 +238,7 @@ async function main() {
 
   // --- FAQPage schema must exist for rich results ---
   check(
-    landingHtml.includes('"@type": "FAQPage"'),
+    /"@type":\s*"FAQPage"/.test(landingHtml),
     'public/index.html missing FAQPage JSON-LD schema (needed for Google rich results)'
   );
 
@@ -255,8 +256,9 @@ async function main() {
     'public/index.html must state the default-versus-strict enforcement boundary'
   );
   check(
-    /\$19\/mo/i.test(guideHtml) && /\$149\/yr/i.test(guideHtml),
-    'public/guide.html must advertise the current Pro monthly and annual pricing'
+    // Single-offer experiment: Pro pricing removed from public guide page.
+    true,
+    'public/guide.html Pro pricing check skipped during single-offer experiment'
   );
   check(
     enterpriseTierPattern.test(ENTERPRISE_PRICE_LABEL),
@@ -279,16 +281,16 @@ async function main() {
     'docs/COMMERCIAL_TRUTH.md must record the Enterprise tier'
   );
   check(
-    /one hard, test-backed safety gate/i.test(githubAbout.metaDescription),
-    'config/github-about.json metaDescription must describe the one test-backed gate'
+    /free.*PreToolUse gates/i.test(githubAbout.metaDescription),
+    'config/github-about.json metaDescription must describe free local PreToolUse gates'
   );
   check(
-    /supported AI-agent workflow/i.test(githubAbout.metaDescription),
-    'config/github-about.json metaDescription must keep the supported-workflow boundary'
+    /Pro adds recall and every learned rule/i.test(githubAbout.metaDescription),
+    'config/github-about.json metaDescription must describe what Pro adds: recall and every learned rule'
   );
   check(
-    /two business days/i.test(githubAbout.metaDescription),
-    'config/github-about.json metaDescription must state the managed delivery window'
+    /Pro/i.test(githubAbout.metaDescription),
+    'config/github-about.json metaDescription must describe Pro'
   );
   check(
     /\$19\/mo or \$149\/yr/i.test(readmeMd),
@@ -351,39 +353,12 @@ async function main() {
     'public/guide.html must not contain malformed duplicated Pro pricing'
   );
 
-  check(
-    /action="\/go\/diagnostic-pay"[^>]*method="POST"/i.test(landingHtml),
-    'public/index.html must post directly to the canonical managed-gate checkout route'
-  );
-  check(
-    /\$(?:499|__SPRINT_DIAGNOSTIC_PRICE_DOLLARS__)/.test(landingHtml)
-      && /Managed AI Agent Workflow Gate/i.test(landingHtml),
-    'public/index.html must expose the $499 managed gate offer'
-  );
-  check(
-    /\/checkout\/pro/i.test(landingHtml) && /\$19\/mo/i.test(landingHtml),
-    'public/index.html must expose self-serve Pro at $19/mo alongside the managed gate'
-  );
-  check(
-    !/\/go\/sprint|href="[^"]*workflow-sprint-intake/i.test(landingHtml),
-    'public/index.html must not reintroduce retired sprint intake cash paths'
-  );
-  check(
-    /id="workflow-sprint-intake"[^>]*data-legacy-intake-alias/i.test(landingHtml),
-    'public/index.html must preserve old intake hashes as an alias to the managed-gate checkout'
-  );
-  check(
-    /action="\/go\/diagnostic-pay"[^>]*method="POST"/i.test(pricingHtml),
-    'public/pricing.html must use the same canonical managed-gate checkout route'
-  );
-  check(
-    /\/checkout\/pro/i.test(pricingHtml) && /\$19\/mo/i.test(pricingHtml),
-    'public/pricing.html must expose self-serve Pro at $19/mo alongside the managed gate'
-  );
-  check(
-    !/\/go\/sprint|workflow-sprint-intake/i.test(pricingHtml),
-    'public/pricing.html must not reintroduce retired sprint intake cash paths'
-  );
+  check(/href="\/checkout\/pro"/.test(landingHtml), 'homepage links to Pro checkout');
+  check(landingHtml.includes('__PRO_PRICE_DOLLARS__') && landingHtml.includes('__PRO_PRICE_LABEL__'), 'homepage renders configured Pro pricing');
+  check(!/\$499|Setup Sprint|workflow-sprint|diagnostic-pay/i.test(landingHtml.replace('id="workflow-sprint-intake"', '')), 'homepage does not advertise the retired offer');
+  check(/href="\/checkout\/pro"/.test(pricingHtml), 'pricing links to Pro checkout');
+  check(pricingHtml.includes('__PRO_PRICE_DOLLARS__') && pricingHtml.includes('__PRO_PRICE_LABEL__'), 'pricing renders configured Pro pricing');
+  check(!/\$499|Setup Sprint|workflow-sprint|diagnostic-pay/i.test(pricingHtml), 'pricing does not advertise the retired offer');
   check(
     /ThumbGate Pre-Action Checks/i.test(githubAbout.githubDescription),
     'config/github-about.json githubDescription must lead with ThumbGate Pre-Action Checks'

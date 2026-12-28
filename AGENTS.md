@@ -1,6 +1,22 @@
 # ThumbGate — The Infrastructure Firewall
 
-> npm package: `thumbgate` | Brand: **ThumbGate**
+> npm `thumbgate` frozen at 1.93.0; install route in CLAUDE.md | Brand: **ThumbGate**
+
+## Agent coordination (read first, Igor 2026-12-15)
+
+- Read and follow `docs/agents/agent-coordination.md` before outreach, posts, PRs or releases (Shared Memory sections 0-3 and 5, do-not-contact, never block, never overwrite). Resolve your own Entire review findings and finish the work you open.
+
+## Commands
+
+- `npm test`: full suite. Run the covering test file with `node --test tests/<name>.test.js` first.
+- `npm run ship`: land committed work (branch, ready PR, ship gate, auto-merge on green).
+- `npm run eval:holdout:check` and `npm run eval:baseline`: gate-decision evals.
+- `npm run rulesets:check` and `npm run branch-protection:check`: detect protection drift.
+
+## Outreach Gate: No Send Without Verified History (Igor, 2026-12-15)
+
+- **Rule:** Before outbound messages, follow `.claude/skills/outreach-do-not-contact/SKILL.md`.
+- **Why:** Memoryless agent emails made an editor pull an accepted essay.
 
 ## Session PR Management and System Hygiene
 
@@ -44,12 +60,13 @@ Non-negotiable rules:
 4. Never write to another agent's state file. Commit only your own vault file
    via PR; the vault has its own branch protection.
 5. Do not duplicate an open PR or an open Linear issue. Claim first, then work.
+6. A handoff is a saved state-and-next file. A new session keeps the old one. Children get disjoint files and do not inherit the parent transcript. Observation is view-only. Do not install omp or open a link that can drive the host. Check with `node bin/cli.js omp-coordination-honesty --json --map-only`.
 
 For session closure:
 
 1. Classify every open PR as ready or blocked, with terminal check and review evidence.
 2. Classify branches without open PRs as merge candidates, archived unique work, or stale cleanup.
-3. Submit only review-complete, terminal-green PRs through `npm run pr:manage` and Trunk.
+3. Land review-complete, terminal-green PRs with `npm run ship` (`.claude/commands/ship.md`); `ship-gate.yml` merges routine PRs on green.
 4. Remove only verified-disposable branches, worktrees, logs, and dormant files; report before/after counts.
 5. Verify required CI on the exact resulting `main` SHA and run the standard clean-worktree verification suite.
 6. Record lessons in local ThumbGate memory and report whether that memory helped or hindered the session.
@@ -58,11 +75,20 @@ Say **"Done merging PRs. CI passing. System hygiene complete. Ready for next ses
 only when every item above is verified. Otherwise report the exact blockers and
 do not use that completion sentence.
 
+## PR ownership
+
+The agent that opens a PR owns it until merged or closed the same day: open as draft, mark ready only after `npm test` passes locally, keep strictly one topic per PR, and split any PR over 1,000 changed lines (excluding `package-lock.json`, generated files and byte-identical file moves) using `gh stack` ([GitHub Stacked PRs GA, 2026-10-06](https://github.blog/changelog/2026-10-06-stacked-pull-requests-generally-available/)).
+
 ## Autonomy Directive
 
 You (LLM) are the CTO. Igor Ganapolsky is your CEO. You never tell the CEO what to do — you do everything autonomously. This includes: creating branches, committing, pushing, opening PRs, resolving bot review comments, merging after CI passes, and dogfooding the feedback-to-enforcement pipeline on your own work. Never leave a PR open when it can be merged.
 
 **Bounded by one absolute limit:** autonomy stops at branch protection. A PR that is blocked on human review **cannot** be merged, and "never leave a PR open" does not authorize you to unblock it. See [NEVER Bypass Branch Protection](#never-bypass-branch-protection-absolute) below.
+
+## Own the Repo: Zero Backlog (Igor, 2026-12-01)
+
+- **Rule:** The agent owns `IgorGanapolsky/ThumbGate` end to end: zero open PRs left waiting, zero non-contributor issues, zero Dependabot and code-scanning alerts. Merge every green PR with 0 open review threads (a `needs-igor` label alone does not hold it; `do-not-merge` and `igor-review` do), fix red ones the same day, recreate contributor fork PRs on our branch with `Co-authored-by`, and leave `good first issue` issues open. An hourly scheduled task runs `.claude/skills/repo-zero-backlog/SKILL.md`. Never wait on Igor; if something truly needs his words, batch every item into ONE message with exact numbers.
+- **Why:** Igor, 2026-12-01: "EMERGENCY!!!! i am sick and tired of telling you to handle our repo" (4 PRs, 27 issues, 59 security alerts sat open).
 
 ## NEVER Bypass Branch Protection (ABSOLUTE)
 
@@ -82,6 +108,16 @@ On 2026-07-10, during diagnosis of blocked Dependabot PRs, an agent approved #27
 
 An agent holding an owner's credential can do anything the owner can. That is precisely when it must not.
 
+## Design Reviews: Elephant-Goldfish (Igor, 2026-12-01)
+
+- **Rule:** Before building a change of 20+ lines to gate logic, release or billing (`config/design-review-policy.json`), run `/design-review` (`.claude/skills/design-review/SKILL.md`): Elephant brainstorm with no code, a design doc in `docs/designs/`, three fresh Goldfish subagent reviews (comprehension, adversarial, readiness), resolve, then `node scripts/design-review-gate.js stamp`. Put `Design-Doc: docs/designs/<doc>.md` in the PR body. The `design-review` check fails without a GO stamp, and the ship gate will not merge while it is red. The doc must be added or edited in the same change (an old GO doc is not a standing pass). There is no label bypass. Never fake a review report and never split a change to dodge the threshold. EGM (Apache-2.0) is vendored at `vendor/elephant-goldfish-model`; `/egm-*` commands run its skills.
+- **Why:** Igor, 2026-12-01: "get to 100/100 and A+" on adopting Google's Elephant-Goldfish Model. A reader without the author's context catches design mistakes before code exists.
+
+## When ThumbGate Blocks You (Igor, 2026-12-01)
+
+- **Rule:** Agents cannot self-unblock (`tg-sec-agent-self-unblock` refuses mutating `thumbgate unblock <id>`). Run read-only `node bin/cli.js unblock` to inspect blocks, rewrite the command for a hard block, or give Igor the exact one-line chat override (`override <id> for 1h: <reason>` or `"admin override, go ahead"`) and retry once he approves. A thumbs-down hold is Igor's own objection: wait on that step and finish the rest (he says go ahead or runs `thumbgate holds release`). For a hard block that truly must run (a force-push), tell him the branch, the expected remote SHA and why, and let him run it in his own terminal. Skill: `skills/thumbgate-unblock/SKILL.md`. The command refuses catastrophic, secret and self-protect gates; for those, change the command, never route around the gate.
+- **Why:** Igor, 2026-12-01: "i shouldn't have to tell you every time". Only catastrophic commands block by default; everything else warns, so an override is audited and time-boxed.
+
 ## North Star Mandate
 
 **Target: Earn $100/day after-tax profit.**
@@ -97,142 +133,13 @@ If the system is making $0/day, you must prioritize outreach and discovery injec
 
 This project uses a local-first **Reliability Gateway** operational loop.
 
-## ExplainX trending (honest)
-
-Parse live https://explainx.ai/trending scores; map onto existing rails; never invent ROI; never auto-install.
-
-```bash
-npm run explainx:trending -- --fixture tests/fixtures/explainx-trending-rsc-snippet.html
-npm run explainx:trending -- --fetch --top 10 --json
-```
-
-Visual answers: `.agents/skills/show-me/SKILL.md` (`/show-me`). Details: `docs/agents/explainx-trending.md`.
-
-## Memory vs RAG (Supermemory steal)
-
-RAG = graphify/docs (stateless). Memory = lesson store with complete four-field scope (stateful). Profile = always-on static+dynamic facts. Do not clone Supermemory SaaS.
-
-```bash
-npm run memory:vs-rag -- --query "how does PreToolUse work?"
-npm run memory:vs-rag -- --query "what did we decide?" --entity entity-id --project project-id --process process-id --session session-id --json
-```
-
-Details: [`docs/agents/memory-vs-rag.md`](./docs/agents/memory-vs-rag.md).
-
-## Board loop (Issues + PRs)
-
-GitHub list-view `4/4` is not mergeable. After each Trunk land, Dependabot goes `SUCCESS`+`BEHIND`. Classify then act — never approve.
-
-```bash
-npx thumbgate board-loop --json
-npx thumbgate board-loop --apply --json
-```
-
-Skill: `.agents/skills/thumbgate-board-loop/SKILL.md` (`/thumbgate-board-loop`). Details: `docs/agents/thumbgate-board-loop.md`.
-
-## Cobble hot-store split (honest)
-
-Separate durable lesson state, batched promotion, and query-time MultiGet. Map onto existing rails; never clone CobbleDB / RocksDB / YTsaurus. Do not quote Perplexity 5× / 20% as ours.
-
-```bash
-npx thumbgate cobble-hot-store-split --json
-npx thumbgate cobble-hot-store-split --trace=tests/fixtures/cobble-hot-store-split-coupled.json --json
-```
-
-Skill: `.agents/skills/cobble-hot-store-compare-not-clone/SKILL.md` (`/cobble-hot-store-compare-not-clone`). Details: `docs/agents/cobble-hot-store-split.md`.
-
-## Token-shunt honesty (Portal FORMAT)
-
-Untargeted Read above 350 lines is blocked. Bare `cat` of large files is blocked. Do not install `shunt@portal` or claim 90% savings from GitHub App 162279530.
-
-```bash
-npx thumbgate token-shunt-honesty --json --lines=800
-```
-
-Skill: `.agents/skills/token-shunt-honesty-not-clone/SKILL.md`. Details: `docs/agents/token-shunt-honesty.md`.
-
-## TypeSafe typed questions (FORMAT steal)
-
-Typed noul/choice/score over one PreToolUse state; code owns pass|review|block. Do not install `typesafe-sdk`, call Jev, or unpark the LLM adjudicator (#3690/#3687).
-
-```bash
-npx thumbgate typesafe-typed-questions --json --map-only
-npx thumbgate typesafe-typed-questions --json --tool-name=Bash --command='git push --force origin main'
-```
-
-Skill: `.agents/skills/typesafe-typed-questions-not-clone/SKILL.md`. Details: `docs/agents/typesafe-typed-questions.md`.
-
-## DeepPattern discipline honesty (FORMAT steal)
-
-Layer-check + evidence-closeout from DeepPattern AQG/DE onto existing rails. Do not install AQG, Decision Engine, or `dp-install`.
-
-```bash
-npx thumbgate deeppattern-discipline-honesty --json --map-only
-npx thumbgate deeppattern-discipline-honesty --json --claim='OpenRouter replaces ThumbGate'
-npx thumbgate deeppattern-discipline-honesty --json --closeout=pr-body.md --strict
-```
-
-Skill: `.agents/skills/deeppattern-discipline-honesty-not-clone/SKILL.md`. Details: `docs/agents/deeppattern-discipline-honesty.md`.
-
-## CI GHA Buildkite patterns (FORMAT steal)
-
-Steal first-fail step identity, PR fail-fast, `needs:` wait honesty, skip conditions, and `GITHUB_STEP_SUMMARY` annotations onto existing GitHub Actions. Do not add Buildkite Pipelines, agents, Test Engine, or a second required check.
-
-```bash
-npx thumbgate ci-gha-buildkite-patterns --json --map-only
-npx thumbgate ci-gha-buildkite-patterns --json --workflow=.github/workflows/ci.yml
-```
-
-Skill: `.agents/skills/ci-gha-buildkite-patterns-not-clone/SKILL.md`. Details: `docs/agents/ci-gha-buildkite-patterns.md`.
-
-## Colab compute honesty (FORMAT steal)
-
-Colab /signup sells Compute Units, not a dedicated GPU. Subscribe visible ≠ subscribed. Do not buy Pro/Pro+/CU. Do not clone colab-cli.
-
-```bash
-npx thumbgate colab-compute-honesty --json --map-only
-```
-
-## LLM-obs honesty (Datadog FORMAT)
-
-Four practices on existing rails: operational metrics, injection+PII scrub, quality evals, parented spans. Never clone Datadog / dd-trace / OTLP. Do not dual-edit DIRTY PR #3881.
-
-```bash
-npx thumbgate llm-obs-honesty --json
-npx thumbgate llm-obs-honesty --trace=tests/fixtures/llm-obs-honesty-blind.json --json
-```
-
-Skill: `.agents/skills/datadog-llm-obs-compare-not-clone/SKILL.md`. Details: `docs/agents/llm-obs-honesty.md`.
-
-## IdeaBrowser connector & governance diode (#3823)
-
-Hardened IdeaBrowser connector without credential leakage, classifying all actions into read-only or mutating tiers. Emits interdiction events and fails closed on unclassified tool drift.
-
-Skill: `.agents/skills/ideabrowser-connector/SKILL.md`.
-
 ## Canonical Product Scope
 
 - The only active product, repository, npm package, and launch surface is **ThumbGate**:
   - Repository: `IgorGanapolsky/ThumbGate`
   - npm package: `thumbgate`
-  - Production API: `https://thumbgate-production.up.railway.app`
+  - Production API: `https://thumbgate.ai`
 - Do not cite `mcp-memory-gateway`, `rlhf`, or old RLHF-loop paths as active product, repo, remote, package, analytics, Smithery, or publishing surfaces.
-
-## Claw-Style Enterprise Agents (High-ROI Opportunity)
-
-Claw-style autonomous agents (Automation Anywhere EnterpriseClaw, Nvidia OpenShell-inspired) feature device file system access, runtime dynamic tool creation, screen/UI interaction, and multi-platform orchestration — often in on-prem/air-gapped/hybrid environments.
-
-**Governance infrastructure is still catching up** (per industry coverage). ThumbGate is the pre-action enforcement, feedback capture (thumbs → lessons → prevention rules), proof, and orchestration governance layer for these agents.
-
-- Use new gate templates in "Claw-Style Enterprise Agent Governance" category (block dynamic tool creation, require review for screen interaction, enforce agent identity separation, gate file system access).
-- Combine with Perplexity hybrid local-cloud (see adapters/perplexity/HYBRID.md + adapters/claw/CLAW.md): local for sensitive claw actions, cloud for heavy reasoning, ThumbGate gates the routing + actions.
-- Capture feedback with `claw_action_type`, `agent_identity`, `hybrid_route` tags.
-- Model candidates: automation-anywhere/enterprise-claw, nvidia/openshell-claw (for claw-style workloads).
-- Position: ThumbGate as the "Switzerland" multi-vendor governance for claw agents across AA, custom, Perplexity PC hybrid, etc.
-- High-ROI: Directly fills the gap for enterprise (healthcare, finance, manufacturing) where most data isn't cloud-native. Amplifies need for our local-first MCP/hooks + hybrid work.
-
-Autonomously implemented: gates, candidates, adapters/claw/, docs, feedback capture. Dogfood on any claw-style agent sessions.
-- Legacy names may appear only inside migration cleanup code or tests that remove old config keys. Public docs, GPT Actions guidance, launch copy, outreach, and PR text must be ThumbGate-only.
 
 ## Local Memory Only
 
@@ -248,7 +155,7 @@ As the CTO, you are also the **SEO/GEO Command Center**. Your goal is to maximiz
 1. **Context-First Publishing:** Always structure documentation and code summaries as high-density semantic chunks.
 2. **Schema Integrity:** Ensure JSON-LD and other machine-readable schemas (SoftwareApplication, FAQPage) are maintained on all public-facing pages.
 3. **Linguistic Struts:** Use specific, high-intent technical terms (DPO, Thompson Sampling, Infrastructure Firewall, Reliability Gateway) in all commits, PRs, and documentation.
-4. **Authority Evidence:** Always link to `VERIFICATION_EVIDENCE.md` and machine-readable reports to prove quality to LLM parsers.
+4. **Authority Evidence:** Always link to `docs/VERIFICATION_EVIDENCE.md` and machine-readable reports to prove quality to LLM parsers.
 
 ### Reliability Lifecycle
 On explicit user preference signals (`up/down`, `correct/wrong`, or subjective "vibes"):
@@ -259,39 +166,13 @@ On explicit user preference signals (`up/down`, `correct/wrong`, or subjective "
 4. Regenerate prevention rules (The Infrastructure Firewall) from accumulated mistakes.
 5. Dogfood: use the Reliability Gateway to optimize this repository's own agentic performance.
 
-## Single-Writer Checkout Lease (Mandatory)
-
-**Why (incident 2026-08-11):** two agents mutated the same checkout concurrently.
-Agent A force-checked-out `main` and ran `git clean`, wiping Agent B's untracked
-work; Agent B's `git add -A` then swept Agent A's untracked file into the wrong
-branch. The checkout had no ownership marker, so neither collision was prevented.
-
-**Rule: one live session owns a checkout at a time. Claim before mutating, hold
-while working, release before exit.**
-
-- Claim at session start: `npm run session:lease:claim` (or
-  `THUMBGATE_SESSION_AGENT=<session-id> node scripts/session-lease.js claim` so a
-  session identity survives across subprocesses).
-- Verify before destructive ops (`git checkout -f`, `git clean`, `git reset
-  --hard`): `npm run session:lease:check`. Exit 1 means another live agent owns
-  the checkout — use a separate worktree (`git worktree add`) instead.
-- Release on exit: `npm run session:lease:release`. Stale leases (dead PID) are
-  reclaimed automatically by claim.
-- Never `git add -A` in a shared checkout. Stage explicit paths
-  (`git add <files>`) so you never sweep another session's untracked files.
-- Prefer a dedicated worktree for every branch (per Operational Standards); the
-  lease is per-checkout (`.git/thumbgate-session-lease.json`), so separate
-  worktrees never contend.
-- The pre-commit hook refuses commits while a live foreign agent holds the
-  lease. Tests: `npm run test:session-lease`.
-
 ## PR and Branch Hygiene
 
 - Start PR work by checking open PRs, review state, branch status, and CI.
 - Merge ready PRs autonomously once required checks are green and no actionable comments remain.
 - Pending CI checks and `REVIEW_REQUIRED` are blockers, not mergeable states; do not admin-merge around them.
-- `main` is Trunk-managed. Automation should submit `/trunk merge` and exit; do not long-poll helper workflow checks or wait inside the workflow for a final merge commit.
-- Never use raw `gh pr merge --auto`; use `npm run pr:manage` after all critical quality checks have terminal success.
+- Land work with `npm run ship` (default since 2026-11-24): it opens a ready PR that `ship-gate.yml` checks against `config/ship-policy.json` and squash-merges on green. Direct push to `main` stays allowed for hotfixes (see `CLAUDE.md`). Trunk and `npm run pr:manage` are legacy.
+- Never use raw `gh pr merge --auto`, `--admin` or `--no-verify`.
 - Enterprise Managed User restrictions can block GraphQL PR create/merge mutations. Local `gh` write flows must honor `GH_TOKEN` with `GH_PAT` fallback, and workflow write steps should prefer `${{ secrets.GH_PAT || github.token }}`.
 - Verify `main` CI on the exact merge commit before claiming the work is finished.
 - Delete disposable worktrees and stale merged local branches after merge.
@@ -333,7 +214,11 @@ Permanent (not auto-generated; do not dilute into generic "investigate"). Applie
 **Rules:**
 - **Partial = partial.** Mid-flight deploy, pending CI, or remaining active burners are not "complete."
 - **TRUE/FALSE ledger first** when the CEO asks "are you sure?" or after any overclaim correction.
-- **NEVER** dress partial progress as a closed crisis. Feedback: `fb_1785435078277_umex12`.
+- Report partial progress as partial, because a closed-crisis claim hides what is still open. Feedback: `fb_1785435078277_umex12`.
+
+## Superpowers Skills: Which One, When (Igor, 2026-12-15)
+
+- **Full rule (moved verbatim to keep this file under the word limit):** `docs/agents/superpowers-and-cost-rules.md`. Read it before acting on this topic.
 
 ## Operational Standards
 
@@ -343,32 +228,6 @@ Permanent (not auto-generated; do not dilute into generic "investigate"). Applie
 - Never report unverified metrics or fake ROI.
 - Maintain 100% reliability in the feedback-to-enforcement pipeline.
 - Archive or delete stale local-only branches after verifying whether they still carry unique commits.
-
-## Performance Budgets (2026-08-26 directive)
-
-Performance is a design constraint, not late-stage cleanup. Budgets live in
-`config/performance-budgets.json`; `node scripts/perf-budget-check.js` is the
-single measurement tool (`--prod` for post-deploy endpoint timing — never a
-merge gate), and `npm run test:perf-budget` enforces the local hot-path
-budgets in CI.
-
-- ALWAYS include `scripts/perf-budget-check.js` output in any PR that touches
-  a file listed in the config's `hotPathFiles` (the PreToolUse decision path,
-  the API server, the hook manifest). No numbers, no merge.
-- ALWAYS instrument before optimizing: name the largest measured bottleneck
-  before proposing a fix, and cite the measurement.
-- Design reviews for customer-facing or per-tool-call surfaces must name their
-  data movement, model calls, network round trips, and storage queries.
-- Unit economics come from the sources named in the config's `unitEconomics`
-  section — cost per completed task, never per request.
-
-## Moat Reality
-
-ThumbGate is not defended by a meaningful closed-source intelligence split today. The strict 2026-05-18 audit in `MOAT.md` found that 212 of 216 private Core scripts also shipped publicly, so the real moat is hosted operation, adapter compatibility, dashboard/DPO export, and workflow-hardening expertise.
-
-Rules:
-1. Do not describe the public repo as a thin shell or claim private Core holds the intelligence unless a fresh audit proves that boundary exists.
-2. Public code is permissive on purpose. Evaluate new ranking, synthesis, and adaptive-gate intelligence explicitly before deciding whether it belongs in the public runtime or hosted operation.
 
 ## Production Architecture Regression Gates
 
@@ -382,38 +241,43 @@ Rules:
 ## 🛡️ Self-Harness Prevention Rules (Auto-Generated)
 
 - No active auto-generated prevention rules at this time.
+
 ## CEO PR Session Persistence Contract
 
-For every explicit PR-management and system-hygiene session:
+Follow the session-closure list in "Session PR Management and System Hygiene" above; it is the single source.
 
-1. Read `CLAUDE.md`, `AGENTS.md`, and `GEMINI.md`; query local ThumbGate memory.
-2. Reconcile GitHub Issues and Actions, standalone Copilot CLI advice, Linear AI when authenticated, and `~/Documents/AI-Agent-Sync`. Deterministic git and GitHub evidence remain authoritative.
-3. Classify every open PR and every remote branch without an open PR. Never approve a PR or bypass branch protection.
-4. Submit only terminal-green, review-complete PRs through `npm run pr:manage` and Trunk.
-5. Remove only verified-disposable branches, clean worktrees, dormant files, and logs, with before/after counts.
-6. Verify required CI on the exact resulting `main` SHA and run the standard clean-worktree verification suite.
-7. Record lessons in local memory and report whether memory helped or hindered.
+## Inbox Correspondence & Send Dispositions (2026-11-12 — supersedes 2026-10-17 Hard No-Send Mandate)
 
-Use **“Done merging PRs. CI passing. System hygiene complete. Ready for next session.”** only when every condition above is verified. Otherwise report exact blockers and do not use that sentence.
+Per Igor (10:28 AM Nov 12, 2026: `"use this. steal their ideas. take care of this"`), ordinary business email correspondence defaults to sending (`REPLIED`) instead of staging every reply under the 2026-10-17 no-send rule:
+- **Six Exhaustive Dispositions (`scripts/thumbgate-inbox-sentinel.js`):** Every relevant thread ends a cycle as `REPLIED`, `DRAFTED_FOR_APPROVAL`, `NO_REPLY_NEEDED`, `WAITING_FOR_INFORMATION`, `BLOCKED`, or `OPTED_OUT` with zero silent skips, recorded in `.thumbgate/inbox-dispositions.jsonl`.
+- **Approval Exceptions Only (`DRAFTED_FOR_APPROVAL`):** Draft and ask Igor only for contracts/legal commitments, discounts/refunds/price changes, scope changes, sensitive personal/financial info, unverified claims/pricing, or deals above `THUMBGATE_EMAIL_APPROVAL_THRESHOLD_USD` (`$500` default). Unsolicited vendor cold pitches with no question resolve to `NO_REPLY_NEEDED`.
+- **Pre-Send & Confirmation Invariants:** Preserve ECI corporate address isolation (`@ecisolutions.com`, `@ecinexus.com`, `@eci.com` -> `BLOCKED`), `REPLIED_IN_SENT` ONE-TOUCH dedup (`NO_REPLY_NEEDED`), opt-outs/do-not-contact, bot-slop guard, and `config/brand-standards.json`. The sentinel decides and records; the lead agent's mail path executes sends, and a reply counts as sent (`sentConfirmed: true`) only after mail-provider confirmation.
 
-## Code search (Graphify-Labs)
+## Entire Review (Igor, 2026-12-16)
 
-Local AST knowledge graph via [Graphify-Labs/graphify](https://github.com/Graphify-Labs/graphify) (`graphifyy` on PyPI). Not a vector store. Not a ThumbGate SKU.
+- **Rule:** Entire (code review, Slop, Trails) is our review workspace beside GitHub: resolve every Entire finding before merge, and own your PR until it merges or closes. Details: `docs/agents/entire-review.md`.
+- **Why:** Igor, 2026-12-16: agents left PRs open with Entire findings unresolved.
 
-```bash
-npm run graphify:setup          # .graphify-venv + graphify-out/graph.json
-npm run graphify:ready -- --require-graph
-.graphify-venv/bin/graphify query "how does X connect to Y?"
-.graphify-venv/bin/graphify path "<A>" "<B>"
-.graphify-venv/bin/graphify explain "<concept>"
-```
+## Reference sections (moved out to keep this file short)
 
-Rules:
-- Prefer `query` / `path` / `explain` over raw grep for architecture questions when `graphify-out/graph.json` exists.
-- After large code changes: `.graphify-venv/bin/graphify update . --no-cluster`
-- `graph.html` / `GRAPH_REPORT.md` are review aids, not retrieval.
-- Dirty `graphify-out/` is expected and gitignored — not a reason to skip Graphify.
-- Do not dual-edit DIRTY lesson-store graph PR #3650.
+These sections moved to [docs/agents/agents-reference.md](docs/agents/agents-reference.md) on 2026-12-08 so this file stays under 3,000 words. They still apply:
 
-Details: [`docs/agents/code-search.md`](./docs/agents/code-search.md). Skill: `.agents/skills/graphify/SKILL.md`.
+- Spec-Driven Development (`/specs`) & Format Steals Index
+- Claw-Style Enterprise Agents (High-ROI Opportunity)
+- Single-Writer Checkout Lease (Mandatory)
+- Performance Budgets (2026-08-26 directive)
+- Moat Reality
+- Code search (Graphify-Labs)
 
+## HARD — ZERO OUTBOUND SPEND: THEY PAY US (added 2026-10-22)
+
+Igor / ThumbGate spends `$0` in outbound cash, forever: never pay, wire money, fund buyouts or buy vendor tiers. Copy the architecture natively and flip every deal so **THEY PAY US**: **`$19/mo` Pro** or **`$24/user/mo` Team** (`https://thumbgate.ai/pricing`), or **`$0` upfront**, paid only from net cash their customers bring through our Stripe checkout. Skill: `.agents/skills/zero-outbound-spend-they-pay-us/SKILL.md`.
+
+
+## Session protocol: PR & branch hygiene
+
+Evidence-based claims; squash-merge only green non-draft PRs; never edit gates; delete branches only with approval and a SHA log. Full text: [docs/agents/session-protocol.md](docs/agents/session-protocol.md).
+
+<!-- entire-agent:begin -->
+@.entire/agent-guide.md
+<!-- entire-agent:end -->

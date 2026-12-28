@@ -17,6 +17,35 @@ const DEFAULT_WORKFLOW_SPRINT_PRICE_DOLLARS = 1500;
 const DEFAULT_SPRINT_DIAGNOSTIC_CHECKOUT_URL = 'https://buy.stripe.com/9B69ATbmI4r4aK5eOD3sI3k';
 const DEFAULT_WORKFLOW_SPRINT_CHECKOUT_URL = 'https://www.paypal.com/ncp/payment/LTQFR7P9AR3QG';
 const GA_MEASUREMENT_ID_PATTERN = /^G-[A-Z0-9]+$/i;
+// The one GA4 web stream for thumbgate.ai: property "ThumbGate" (properties/565856706), the only property with
+// thumbgate.ai traffic. THUMBGATE_GA_MEASUREMENT_ID replaces it; "off" removes the tag.
+const DEFAULT_GA_MEASUREMENT_ID = 'G-QKENZBW1V8';
+// Ids that belong to other sites and must never tag thumbgate.ai. G-SZR5039QN4 is the ApplyOps stream
+// (igorganapolsky.github.io, skills/applyops-deploy); a stale Railway variable still carries it.
+const FOREIGN_GA_MEASUREMENT_IDS = new Set(['G-SZR5039QN4']);
+// No second property by default. THUMBGATE_GA_EXTRA_MEASUREMENT_ID adds one; kept for compatibility.
+const DEFAULT_GA_EXTRA_MEASUREMENT_ID = '';
+const isOff = (raw) => typeof raw === 'string' && raw.trim().toLowerCase() === 'off';
+
+function resolveGaMeasurementId(raw) {
+  if (isOff(raw)) return '';
+  const id = normalizeTrackingId(raw, GA_MEASUREMENT_ID_PATTERN).toUpperCase();
+  return id && !FOREIGN_GA_MEASUREMENT_IDS.has(id) ? id : DEFAULT_GA_MEASUREMENT_ID;
+}
+
+function resolveGaExtraMeasurementId(raw, primaryId = '') {
+  if (isOff(raw)) return '';
+  const id = normalizeTrackingId(raw, GA_MEASUREMENT_ID_PATTERN).toUpperCase();
+  if (!id || FOREIGN_GA_MEASUREMENT_IDS.has(id) || id === primaryId) return DEFAULT_GA_EXTRA_MEASUREMENT_ID;
+  return id;
+}
+
+// Every GA id the public pages configure, primary first, without duplicates.
+function resolveGaMeasurementIds(env = process.env) {
+  const primary = resolveGaMeasurementId(env.THUMBGATE_GA_MEASUREMENT_ID);
+  const extra = resolveGaExtraMeasurementId(env.THUMBGATE_GA_EXTRA_MEASUREMENT_ID, primary);
+  return [primary, extra].filter(Boolean);
+}
 
 function normalizeOrigin(value) {
   if (!value || typeof value !== 'string') {
@@ -121,14 +150,20 @@ function buildHostedCancelUrl(appOrigin, traceId) {
   return `${joinPublicUrl(appOrigin, '/cancel')}${traceQuery}`;
 }
 
+function resolvePosthogKey(env = process.env) {
+  if (env.THUMBGATE_POSTHOG_ENABLED !== '1') return '';
+  const value = String(env.POSTHOG_API_KEY || '').trim();
+  return /^phc_[a-zA-Z0-9_-]{16,}$/.test(value) ? value : '';
+}
+
 function resolveHostedBillingConfig({ requestOrigin } = {}, env = process.env) {
   const inferredOrigin = normalizeOrigin(requestOrigin) || DEFAULT_PUBLIC_APP_ORIGIN;
   const appOrigin = resolveNormalizedOrigin(env.THUMBGATE_PUBLIC_APP_ORIGIN, inferredOrigin) || inferredOrigin;
   const billingApiBaseUrl = resolveNormalizedOrigin(env.THUMBGATE_BILLING_API_BASE_URL, appOrigin) || appOrigin;
   const proPriceDollars = normalizePriceDollars(env.THUMBGATE_PRO_PRICE_DOLLARS) || DEFAULT_PRO_PRICE_DOLLARS;
   const proPriceLabel = env.THUMBGATE_PRO_PRICE_LABEL || DEFAULT_PRO_PRICE_LABEL;
-  const gaMeasurementId = normalizeTrackingId(env.THUMBGATE_GA_MEASUREMENT_ID, GA_MEASUREMENT_ID_PATTERN);
-  const posthogApiKey = env.POSTHOG_API_KEY || '';
+  const [gaMeasurementId = '', gaExtraMeasurementId = ''] = resolveGaMeasurementIds(env);
+  const posthogApiKey = resolvePosthogKey(env);
   const googleSiteVerification = normalizeTrackingId(env.THUMBGATE_GOOGLE_SITE_VERIFICATION);
   const sprintDiagnosticCheckoutUrl = normalizeAbsoluteUrl(env.THUMBGATE_SPRINT_DIAGNOSTIC_CHECKOUT_URL)
     || DEFAULT_SPRINT_DIAGNOSTIC_CHECKOUT_URL;
@@ -152,12 +187,19 @@ function resolveHostedBillingConfig({ requestOrigin } = {}, env = process.env) {
     workflowSprintPriceDollars: normalizePriceDollars(env.THUMBGATE_WORKFLOW_SPRINT_PRICE_DOLLARS)
       || DEFAULT_WORKFLOW_SPRINT_PRICE_DOLLARS,
     gaMeasurementId,
+    gaExtraMeasurementId,
     googleSiteVerification,
     posthogApiKey,
   };
 }
 
 module.exports = {
+  DEFAULT_GA_MEASUREMENT_ID,
+  DEFAULT_GA_EXTRA_MEASUREMENT_ID,
+  FOREIGN_GA_MEASUREMENT_IDS,
+  resolveGaMeasurementId,
+  resolveGaExtraMeasurementId,
+  resolveGaMeasurementIds,
   DEFAULT_PUBLIC_APP_ORIGIN,
   DEFAULT_CHECKOUT_FALLBACK_URL,
   DEFAULT_PRO_PRICE_DOLLARS,
@@ -175,5 +217,6 @@ module.exports = {
   createTraceId,
   buildHostedSuccessUrl,
   buildHostedCancelUrl,
+  resolvePosthogKey,
   resolveHostedBillingConfig,
 };

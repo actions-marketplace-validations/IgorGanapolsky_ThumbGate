@@ -120,13 +120,13 @@ test('sendTrialWelcomeEmail POSTs to Resend with correct headers, reply_to, and 
   // Subject is personalized with the first name when available.
   assert.equal(body.subject, 'Igor, your ThumbGate Pro key is inside');
   // reply_to defaults to a deliverable operator inbox until thumbgate.app is registered.
-  assert.equal(body.reply_to, 'support@thumbgate.ai');
+  assert.equal(body.reply_to, 'igor@igorganapolsky.com');
 
   // License key + activation command present in both bodies.
   assert.ok(body.html && body.html.includes('tg_09239a0a433649ba442467567af1825b'));
   assert.ok(body.text && body.text.includes('tg_09239a0a433649ba442467567af1825b'));
-  assert.ok(body.html.includes('npx thumbgate pro --activate --key=tg_09239a0a433649ba442467567af1825b'));
-  assert.ok(body.text.includes('npx thumbgate pro --activate --key=tg_09239a0a433649ba442467567af1825b'));
+  assert.ok(body.html.includes('thumbgate pro --activate --key=tg_09239a0a433649ba442467567af1825b'));
+  assert.ok(body.text.includes('thumbgate pro --activate --key=tg_09239a0a433649ba442467567af1825b'));
 
   // Greeting uses the first name, not "Hi there".
   assert.ok(body.html.includes('Hi Igor,'), 'html greeting must use first name');
@@ -143,7 +143,7 @@ test('sendTrialWelcomeEmail POSTs to Resend with correct headers, reply_to, and 
   // CAN-SPAM compliance: business name + physical address + unsubscribe.
   assert.ok(body.html.includes('Max Smith KDP LLC'), 'html footer must carry business name');
   assert.ok(body.html.includes('2261 Market Street #4242, San Francisco, CA 94114'), 'html footer must carry business address');
-  assert.ok(body.html.includes('support@thumbgate.ai'), 'html footer must expose a deliverable unsubscribe mailto');
+  assert.ok(body.html.includes('igor@igorganapolsky.com'), 'html footer must expose a deliverable unsubscribe mailto');
   assert.ok(body.text.includes('Max Smith KDP LLC'), 'text footer must carry business name');
   assert.ok(body.text.includes('Unsubscribe:'), 'text footer must carry unsubscribe instruction');
 
@@ -158,12 +158,12 @@ test('sendTrialWelcomeEmail POSTs to Resend with correct headers, reply_to, and 
   const hrefMatch = body.html.match(/href="([^"]+\/dashboard[^"]*)"/);
   assert.ok(hrefMatch, 'dashboard href missing in html body');
   const htmlDashUrl = new URL(hrefMatch[1]);
-  assert.equal(htmlDashUrl.host, 'thumbgate-production.up.railway.app');
+  assert.equal(htmlDashUrl.host, 'thumbgate.ai');
   assert.equal(htmlDashUrl.pathname, '/dashboard');
   const textUrlMatch = body.text.match(/(https?:\/\/\S+\/dashboard\S*)/);
   assert.ok(textUrlMatch, 'dashboard URL missing in text body');
   const textDashUrl = new URL(textUrlMatch[1]);
-  assert.equal(textDashUrl.host, 'thumbgate-production.up.railway.app');
+  assert.equal(textDashUrl.host, 'thumbgate.ai');
   assert.equal(textDashUrl.pathname, '/dashboard');
   restore();
 });
@@ -194,7 +194,7 @@ test('sendTrialWelcomeEmail falls back to "Hi there" greeting and generic subjec
   restore();
 });
 
-test('sendTrialWelcomeEmail defaults RESEND_FROM_EMAIL to onboarding@resend.dev', async () => {
+test('sendTrialWelcomeEmail defaults RESEND_FROM_EMAIL to ThumbGate <igor@igorganapolsky.com>', async () => {
   const restore = savingEnv(['RESEND_API_KEY', 'RESEND_FROM_EMAIL']);
   process.env.RESEND_API_KEY = 're_test_123';
   delete process.env.RESEND_FROM_EMAIL;
@@ -213,11 +213,11 @@ test('sendTrialWelcomeEmail defaults RESEND_FROM_EMAIL to onboarding@resend.dev'
   });
 
   const body = JSON.parse(captured.init.body);
-  assert.equal(body.from, 'onboarding@resend.dev');
+  assert.equal(body.from, 'ThumbGate <igor@igorganapolsky.com>');
   restore();
 });
 
-test('sendTrialWelcomeEmail falls back to resend.dev when configured sender lacks Resend DNS', async () => {
+test('sendTrialWelcomeEmail falls back to default sender when configured sender lacks Resend DNS', async () => {
   const restore = savingEnv([
     'RESEND_API_KEY',
     'RESEND_FROM_EMAIL',
@@ -255,7 +255,7 @@ test('sendTrialWelcomeEmail falls back to resend.dev when configured sender lack
   assert.equal(res.senderFallback.reason, 'resend_dns_not_ready');
   assert.equal(res.senderFallback.domain, 'thumbgate.app');
   const body = JSON.parse(captured.init.body);
-  assert.equal(body.from, 'onboarding@resend.dev');
+  assert.equal(body.from, 'ThumbGate <igor@igorganapolsky.com>');
   restore();
 });
 
@@ -379,16 +379,16 @@ test('renderTrialWelcomeBodies embeds license key, activation command, dashboard
     customerName: 'Ada Lovelace',
     trialEndAt: new Date(Date.UTC(2026, 3, 24)),
   });
-  assert.equal(activationCommand, 'npx thumbgate pro --activate --key=tg_abc');
+  assert.equal(activationCommand, 'thumbgate pro --activate --key=tg_abc');
   assert.equal(trialEndLabel, 'Apr 24, 2026');
   assert.equal(greeting, 'Hi Ada,');
-  assert.equal(unsubscribeEmail, 'support@thumbgate.ai');
+  assert.equal(unsubscribeEmail, 'igor@igorganapolsky.com');
   assert.equal(businessName, 'Max Smith KDP LLC');
   assert.ok(businessAddress.length > 0);
   for (const fragment of [
     'tg_abc',
-    'npx thumbgate pro --activate --key=tg_abc',
-    'https://thumbgate-production.up.railway.app/dashboard',
+    'thumbgate pro --activate --key=tg_abc',
+    'https://thumbgate.ai/dashboard',
     'ThumbGate Pro',
     'Apr 24, 2026',
     'Hi Ada,',
@@ -397,8 +397,8 @@ test('renderTrialWelcomeBodies embeds license key, activation command, dashboard
     assert.ok(html.includes(fragment), `html missing: ${fragment}`);
     assert.ok(text.includes(fragment), `text missing: ${fragment}`);
   }
-  assert.ok(html.includes('support@thumbgate.ai'));
-  assert.ok(text.includes('support@thumbgate.ai'));
+  assert.ok(html.includes('igor@igorganapolsky.com'));
+  assert.ok(text.includes('igor@igorganapolsky.com'));
   // Customer ID shows in the html footer only — not in the customer-visible body prose.
   assert.ok(html.includes('cus_42'));
   // Customer ID must NOT appear in the text body — we want to stop leaking debug IDs in
@@ -407,4 +407,53 @@ test('renderTrialWelcomeBodies embeds license key, activation command, dashboard
   const cusIdxHtml = html.indexOf('cus_42');
   const footerIdxHtml = html.indexOf('Customer ID (for support)');
   assert.ok(cusIdxHtml > 0 && cusIdxHtml >= footerIdxHtml, 'cus_id should live inside the support footer');
+});
+
+test('welcome emails close with a concrete hands-on offer instead of a generic questions line', () => {
+  const { HANDS_ON_OFFER, renderTrialWelcomeBodies, renderNewsletterWelcomeBodies, renderSignupWelcomeBodies } = freshMailer();
+  assert.match(HANDS_ON_OFFER, /tell me the one mistake your AI keeps repeating/);
+  const bodies = [
+    renderTrialWelcomeBodies({ licenseKey: 'tg_abc', customerId: 'cus_42', customerName: 'Ada', trialEndAt: new Date(Date.UTC(2026, 3, 24)) }),
+    renderNewsletterWelcomeBodies(),
+    renderSignupWelcomeBodies({ customerName: 'Ada' }),
+  ];
+  for (const { html, text } of bodies) {
+    assert.ok(text.includes(HANDS_ON_OFFER), 'text missing hands-on offer');
+    assert.ok(html.includes('set ThumbGate up to catch it'), 'html missing hands-on offer');
+    assert.ok(!/Questions\? (?:Just )?[Rr]eply/.test(text), 'generic questions line should be gone');
+  }
+});
+
+
+test('Team trial welcome email says no card and how to set up the team; Pro keeps 7 days', () => {
+  const { renderTrialWelcomeBodies } = require('../scripts/mailer/resend-mailer');
+  const team = renderTrialWelcomeBodies({ licenseKey: 'k', trialEndAt: Date.now() + 14 * 86400000, planId: 'team' });
+  assert.match(team.text, /Your ThumbGate Team trial is live/);
+  assert.match(team.text, /14 days of Team access/);
+  assert.match(team.text, /no card on file/);
+  assert.match(team.text, /add a card by .* at https:\/\/thumbgate\.ai\/portal/);
+  assert.doesNotMatch(team.text, /card is charged|npx |up\.railway\.app|ThumbGate Pro/);
+  assert.doesNotMatch(team.html, /card is charged|npx |up\.railway\.app|ThumbGate Pro/);
+  for (const step of ['install.sh && sh thumbgate-install.sh && thumbgate init --agent', 'thumbgate team login', 'thumbgate team create "My team"', 'thumbgate team invite', 'thumbgate team join', 'thumbgate team push --all']) {
+    assert.ok(team.text.includes(step), `text missing: ${step}`);
+  }
+  assert.ok(team.html.includes('thumbgate team join &lt;invite code&gt;'));
+  assert.match(team.text, /paste your key there once[\s\S]*thumbgate team login/);
+  assert.doesNotMatch(team.text, /Sign in with the email address/);
+  const paidTeam = renderTrialWelcomeBodies({ licenseKey: 'k', planId: 'team', trialing: false });
+  assert.match(paidTeam.text, /Team plan is live/);
+  assert.doesNotMatch(paidTeam.text, /14 days/);
+  const pro = renderTrialWelcomeBodies({ licenseKey: 'k', trialEndAt: Date.now() + 7 * 86400000, planId: 'pro', trialing: false });
+  assert.match(pro.text, /7 days of Pro access/);
+});
+
+test('renderTrialWelcomeBodies states the cardless 14-day Pro trial and portal link, and keeps pay-now at 7 days', () => {
+  const { renderTrialWelcomeBodies } = freshMailer();
+  const trial = renderTrialWelcomeBodies({ licenseKey: 'tg_abc', planId: 'pro', trialing: true, trialEndAt: new Date(Date.UTC(2026, 11, 21)) });
+  assert.match(trial.text, /14 days of Pro access with no card on file/);
+  assert.match(trial.text, /add a card by .* at https:\/\/thumbgate\.ai\/portal/);
+  assert.match(trial.html, /14 days of Pro access with no card on file/);
+  const payNow = renderTrialWelcomeBodies({ licenseKey: 'tg_abc', planId: 'pro', trialing: false, trialEndAt: new Date(Date.UTC(2026, 11, 21)) });
+  assert.match(payNow.text, /7 days of Pro access/);
+  assert.doesNotMatch(payNow.text, /no card on file/);
 });

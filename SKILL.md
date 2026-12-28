@@ -18,17 +18,10 @@ Pre-action gates that stop AI coding agents from repeating known mistakes.
 ## Quick Start
 
 ```bash
-npx thumbgate init
+curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh && thumbgate init
 ```
 
-This installs the MCP server and wires it into your agent's tool configuration. No API keys required for the free tier.
-
-Or install globally:
-
-```bash
-npm install -g thumbgate
-thumbgate init
-```
+This installs the newest GitHub release after checking its SHA-256, then wires the MCP server into your agent's tool configuration. No API keys required for the free tier. The npm registry copy of `thumbgate` is behind the current release while the npm publisher is suspended, so do not use `npx thumbgate` or `npm install -g thumbgate` for a fresh install. If npm's global prefix is not writable, run `THUMBGATE_PREFIX="$HOME/.thumbgate-npm" sh thumbgate-install.sh` and add `$HOME/.thumbgate-npm/bin` to your PATH.
 
 ### MCP Configuration
 
@@ -38,8 +31,8 @@ Add to your agent's MCP config (e.g., `claude_desktop_config.json` or `.cursor/m
 {
   "mcpServers": {
     "thumbgate": {
-      "command": "npx",
-      "args": ["-y", "thumbgate"]
+      "command": "thumbgate",
+      "args": ["serve"]
     }
   }
 }
@@ -51,7 +44,7 @@ Add to your agent's MCP config (e.g., `claude_desktop_config.json` or `.cursor/m
 
 When an agent action succeeds or fails, capture structured feedback:
 
-- **Thumbs up**: Records what worked, tags it, and stores it as a reusable pattern.
+- **Thumbs up**: Records what worked and stores it as a success lesson (it needs one sentence of context). It does not create, loosen or lift a prevention rule.
 - **Thumbs down**: Records the failure context, what went wrong, and what to change. Repeated failures auto-promote into prevention rules.
 
 ### Prevention Rules
@@ -91,10 +84,10 @@ Bounded retrieval of relevant feedback history for the current task. The agent g
 | Active gates | 5 | Unlimited | Unlimited |
 | Dashboard | - | Yes | Yes |
 | DPO export | - | Yes | Yes |
-| Seats | 1 | 1 | Per-seat |
-| Price | $0 | $19/mo or $149/yr | $49/seat/mo |
+| Seats | 1 | 1 | Team |
+| Price | $0 | $19/mo or $149/yr | 14-day pilot, by request |
 
-Start a 7-day free trial of Pro: <https://thumbgate-production.up.railway.app/pro?utm_source=skill&utm_medium=agent_context&utm_campaign=pro_page>
+Start a 7-day free trial of Pro: <https://thumbgate.ai/pro?utm_source=skill&utm_medium=agent_context&utm_campaign=pro_page>
 
 ## Compatibility
 
@@ -109,6 +102,5 @@ ThumbGate works with any MCP-compatible agent:
 
 ## Links
 
-- NPM: [thumbgate](https://www.npmjs.com/package/thumbgate)
 - Repository: [IgorGanapolsky/ThumbGate](https://github.com/IgorGanapolsky/ThumbGate)
-- Dashboard: <https://thumbgate-production.up.railway.app/dashboard>
+- Dashboard: <https://thumbgate.ai/dashboard>

@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 'use strict';
 
+const { tenantDataScope, assertScopedDataPath } = require('./feedback-scope');
+
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -94,6 +96,8 @@ function ancestorProjectFeedbackDirs(projectDir, options = {}) {
 }
 
 function listFeedbackStoreDirs(options = {}) {
+  const scope = tenantDataScope();
+  if (scope) return [assertScopedDataPath(scope.feedbackDir)];
   const env = options.env || process.env;
   const projectDir = resolveProjectDir({ cwd: options.cwd, env, projectDir: options.projectDir });
   const home = getHomeDir({ env });
@@ -111,7 +115,7 @@ function listFeedbackStoreDirs(options = {}) {
     normalizedExplicitFeedbackDir.startsWith(normalizePath(os.tmpdir()) + path.sep) &&
     explicitRoots.length === 0
   ) {
-    return uniquePaths([explicitFeedbackDir])
+    return uniquePaths([explicitFeedbackDir]).filter((dir) => !isExcludedDir(dir, env))
       .filter((dir) => safeExists(path.join(dir, FEEDBACK_LOG)) || safeExists(path.join(dir, MEMORY_LOG)) || safeExists(path.join(dir, STATUSLINE_CACHE)));
   }
 
@@ -126,7 +130,16 @@ function listFeedbackStoreDirs(options = {}) {
     ...immediateChildDirs(projectsDir),
     ...ancestorProjectFeedbackDirs(projectDir, { env }),
     ...explicitRoots,
-  ]).filter((dir) => safeExists(path.join(dir, FEEDBACK_LOG)) || safeExists(path.join(dir, MEMORY_LOG)) || safeExists(path.join(dir, STATUSLINE_CACHE)));
+  ]).filter((dir) => !isExcludedDir(dir, env))
+    .filter((dir) => safeExists(path.join(dir, FEEDBACK_LOG)) || safeExists(path.join(dir, MEMORY_LOG)) || safeExists(path.join(dir, STATUSLINE_CACHE)));
+}
+
+// Folders the owner excluded (~/.thumbgate/excluded-stores.txt) are never read here either (1 Dec 2026).
+function isExcludedDir(dir, env) {
+  try { return require('./feedback-store-registry').isExcludedStore(dir, env); } catch { return false; }
+}
+function excludedKeys(env) {
+  try { return require('./feedback-store-registry').projectKeyFilter(env); } catch { return () => false; }
 }
 
 function normalizeSignal(signal) {
@@ -157,8 +170,25 @@ function sortByTimestamp(entries) {
 
 function collectAggregateLogEntries(fileName, options = {}) {
   const stores = listFeedbackStoreDirs(options);
+  const skipKey = excludedKeys(options.env || process.env);
   const seen = new Set();
   const entries = [];
+
+  // Row ids listed in any store's not-counted-feedback.jsonl are not a person's thumb (scripts/not-a-thumb.js). They are
+  // gathered across every store first, so a row copied into a second store is left out of both copies, the same as
+  // collectHumanRows does. Only a missing ledger means "nothing marked"; any other read error surfaces.
+  const notCounted = new Set();
+  for (const dir of stores) {
+    let text = '';
+    try { text = fs.readFileSync(path.join(dir, 'not-counted-feedback.jsonl'), 'utf8'); } catch (error) {
+      if (error && error.code === 'ENOENT') continue;
+      throw error;
+    }
+    for (const line of text.split('\n')) {
+      if (!line.trim()) continue;
+      try { const mark = JSON.parse(line); if (mark && mark.id) notCounted.add(String(mark.id)); } catch { /* skip a bad line */ }
+    }
+  }
 
   for (const dir of stores) {
     const logPath = path.join(dir, fileName);
@@ -180,6 +210,8 @@ function collectAggregateLogEntries(fileName, options = {}) {
     }) || [];
     for (let index = 0; index < rows.length; index += 1) {
       const rawEntry = rows[index];
+      if (rawEntry && rawEntry.id && notCounted.has(String(rawEntry.id))) continue;
+      if (rawEntry && rawEntry.projectKey && skipKey(String(rawEntry.projectKey))) continue;
       const entry = { ...rawEntry };
       if (entry.signal || entry.feedback) entry.signal = normalizeSignal(entry.signal || entry.feedback);
       const key = stableEntryKey(entry, { logPath, index });
@@ -257,7 +289,9 @@ function trendFromRateWindows(windows) {
 function computeAggregateFeedbackStats(options = {}) {
   const { entries, stores } = collectAggregateLogEntries(FEEDBACK_LOG, options);
   const memory = collectAggregateLogEntries(MEMORY_LOG, options);
-  const humanReviewedEntries = entries.filter((entry) => entry.reviewOrigin === 'human');
+  // Typed thumbs only: rows guessed from prompt history are not the person's (scripts/human-feedback.js).
+  const { isCountedHumanFeedback, isCountedPersonFeedback } = require('./human-feedback');
+  const humanReviewedEntries = entries.filter((entry) => (entry.reviewOrigin === 'human' && isCountedHumanFeedback(entry)) || entry.reviewOrigin === 'agent_relayed' || isCountedPersonFeedback(entry));
   const { totalPositive, totalNegative, rubricSamples } = summarizeFeedbackEntries(humanReviewedEntries);
   const total = totalPositive + totalNegative;
   const approvalRate = total > 0 ? Math.round((totalPositive / total) * 1000) / 1000 : 0;

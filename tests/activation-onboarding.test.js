@@ -62,6 +62,7 @@ test('quickstart in a non-TTY run never prompts, exits 0, and writes no rule sta
     // It prints the hint and points at the non-interactive setup command.
     assert.match(out, /interactive walkthrough/i);
     assert.match(out, /npx thumbgate init/);
+    assert.match(out, /Demo: ThumbGate (blocked|flagged)/);
 
     // It must NOT have prompted for "the mistake to block".
     assert.doesNotMatch(out, /The mistake to block/i);
@@ -147,8 +148,12 @@ test('guided activation flow promotes a first rule and the demo block fires', as
 
     // The user sees the aha + the Pro value tied to it.
     const text = lines.join('\n');
-    assert.match(text, /just blocked it/i, 'output should show the block aha');
-    assert.match(text, /pricing/i, 'output should tie value to Pro');
+    assert.match(text, /In this demo run ThumbGate denied it/, 'output should show the block aha as a demo');
+    assert.match(text, /Saved mode: deny \(what the rule asks for\)\./, "output shows the rule's actual saved mode");
+    assert.doesNotMatch(text, /cannot repeat this mistake/i, 'no promise the agent cannot repeat it');
+    assert.doesNotMatch(text, /synced across|whole team|every machine/i, 'team sync is not shipped');
+    assert.match(text, /Free keeps 3 learned rules active/, 'Pro line is about the rule cap');
+    assert.match(text, /pricing/i, 'output should link pricing');
   } finally {
     for (const [k, v] of Object.entries(saved)) {
       if (v === undefined) delete process.env[k];
@@ -240,6 +245,27 @@ test('runActivationFlow returns inert result for a non-TTY caller', async () => 
   assert.equal(asked, false, 'non-TTY must never prompt');
   assert.equal(result.interactive, false);
   assert.equal(result.promoted, false);
-  assert.equal(result.blocked, false);
+  assert.equal(result.demo, true, 'non-TTY shows a throwaway demo, not a real activation');
   assert.match(lines.join('\n'), /interactive walkthrough/i);
+  assert.match(lines.join('\n'), /Demo: ThumbGate (blocked|flagged)/);
+});
+
+test('non-TTY demo leaves no activation, stats or upsell state behind', () => {
+  const tmp = makeTmpDir();
+  try {
+    const env = isolatedEnv(tmp);
+    execFileSync(process.execPath, [CLI_PATH, 'quickstart'], { cwd: tmp, env, input: '', timeout: 15000, encoding: 'utf8' });
+    const found = [];
+    const walk = (dir) => {
+      for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) walk(full);
+        else if (/activation-recorded|gate-stats|first-block-upsell/.test(entry.name)) found.push(full);
+      }
+    };
+    walk(tmp);
+    assert.deepEqual(found, [], 'demo must not write real activation/stats/upsell state');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
 });

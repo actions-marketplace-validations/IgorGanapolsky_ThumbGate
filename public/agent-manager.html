@@ -46,7 +46,7 @@
       "name": "How does ThumbGate help the Agent Manager?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ThumbGate is the pre-action enforcement layer under the role. It runs PreToolUse hooks, distills repeated thumbs-down feedback into CLAUDE.md rules, and shows the rule plus evidence on each block. Pro keeps personal recall, exports, personal dashboard proof, and adapters maintained. Enterprise service work is qualified after intake; an org-wide hosted rule library and hosted dashboard are not generally available."
+        "text": "ThumbGate is the pre-action enforcement layer under the role. It runs PreToolUse hooks, distills repeated thumbs-down feedback into CLAUDE.md rules, and shows the rule plus evidence on each block. Pro keeps every learned rule active and adds recall, lesson search, and exports. Enterprise service work is qualified after intake; an org-wide hosted rule library and hosted dashboard are not generally available."
       }
     },
     {
@@ -54,7 +54,7 @@
       "name": "Is ThumbGate free for the Agent Manager to start?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. npx thumbgate init in one repo is free and MIT licensed, and gates work locally without a hosted account. Pro adds personal recall, personal dashboard proof, DPO/HuggingFace export, and managed adapters. Enterprise service work can add scoped rollout support after intake; a hosted org dashboard and org-wide hosted rule library are not generally available."
+        "text": "Yes. thumbgate init in one repo is free and MIT licensed, and gates work locally without a hosted account. Pro keeps every learned rule active and adds recall, lesson search, and DPO/HuggingFace export. Enterprise service work can add scoped rollout support after intake; a hosted org dashboard and org-wide hosted rule library are not generally available."
       }
     },
     {
@@ -98,7 +98,7 @@
   <a href="/" class="brand">ThumbGate</a>
   <a href="/guide">Guide</a>
   <a href="/dashboard">Dashboard demo</a>
-  <a href="/diagnostic">Managed workflow gate</a>
+  <a href="/pilot">Team pilot</a>
   <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub</a>
 </nav>
 <div class="container">
@@ -116,7 +116,7 @@
       </tr>
       <tr>
         <td><strong>Plugin marketplace</strong><br>Deciding which Claude Code / Cursor / Codex plugins are blessed and which are not.</td>
-        <td>ThumbGate ships as a Claude Code plugin, a Cursor extension (Marketplace listing pending Cursor's review since 2026-05-19; runtime install works today via <code>npx thumbgate init --agent cursor</code>), a Codex plugin, and a Gemini CLI hook. One install, every supported agent. Adapter compatibility matrix kept current as runtimes change.</td>
+        <td>ThumbGate ships as a Claude Code plugin, a Cursor extension (Marketplace listing pending Cursor's review since 2026-05-19; runtime install works today via <code>thumbgate init --agent cursor</code>), a Codex plugin, and a Gemini CLI hook. One install, every supported agent. Adapter compatibility matrix kept current as runtimes change.</td>
       </tr>
       <tr>
         <td><strong>Permissions policy</strong><br>What an agent is allowed to execute, against which surfaces, with which evidence required.</td>
@@ -141,11 +141,11 @@
   <div class="grid">
     <div class="card">
       <h3>Phase 1 — Quiet investment</h3>
-      <p>Individual engineers install agents. CLAUDE.md is whatever they wrote. The Agent Manager role is unfilled or shared. ThumbGate enters as the free <code>npx thumbgate init</code> wedge — one repo, one repeated failure, one Pre-Action Check.</p>
+      <p>Individual engineers install agents. CLAUDE.md is whatever they wrote. The Agent Manager role is unfilled or shared. ThumbGate enters as the free <code>thumbgate init</code> wedge — one repo, one repeated failure, one Pre-Action Check.</p>
     </div>
     <div class="card">
       <h3>Phase 2 — Rollout lands</h3>
-      <p>This is where the Agent Manager becomes a named role. The $499 Enterprise Workflow Gate scopes one repeated failure into one configured local gate, its regression test, and rollout and rollback proof. A hosted dashboard and org-wide hosted rule library are not generally available.</p>
+      <p>This is where the Agent Manager becomes a named role. The team pilot (request-only, no price listed) scopes one repeated failure into one configured local gate and its regression test. A hosted dashboard and org-wide hosted rule library are not generally available.</p>
     </div>
     <div class="card">
       <h3>Phase 3 — Adoption spreads</h3>
@@ -155,15 +155,15 @@
 
   <h2>How to start</h2>
   <ol>
-    <li><strong>Install free.</strong> <code>npx thumbgate init</code> in one repo. Captures thumbs-up/down feedback locally; auto-promotes repeated failures into prevention rules.</li>
+    <li><strong>Install free.</strong> <code>thumbgate init</code> in one repo. Captures thumbs-up/down feedback locally; auto-promotes repeated failures into prevention rules.</li>
     <li><strong>Wire one Pre-Action Check.</strong> Pick the most-repeated agent mistake your org has felt this month. Promote that one to a rule. Watch the next attempt get flagged and logged at the tool-call boundary (and hard-blocked under strict enforcement), with the rule that fired in the agent's reasoning trace.</li>
-    <li><strong>Buy the $499 Enterprise Workflow Gate.</strong> Bring one repeated failure. Leave with one configured local gate, its regression test, and written rollout and rollback proof within two business days after access and the agreed workflow materials are available.</li>
+    <li><strong>Request a team pilot.</strong> Bring one repeated failure. Leave with one configured local gate, its regression test, and written rollout and rollback proof within two business days after access and the agreed workflow materials are available.</li>
   </ol>
 
   <div class="card">
-    <p><strong>Anthropic named the role. ThumbGate is the runtime that role needs.</strong> The free CLI is real, MIT-licensed, and works locally. The $499 Enterprise Workflow Gate is the single managed entry offer for one supported workflow.</p>
+    <p><strong>Anthropic named the role. ThumbGate is the runtime that role needs.</strong> The free CLI is real, MIT-licensed, and works locally. The team pilot is the single managed entry offer for one supported workflow; it is request-only.</p>
     <p>
-      <a href="/diagnostic" class="cta">Get the managed workflow gate</a>
+      <a href="/pilot" class="cta">Request a team pilot</a>
     </p>
   </div>
 

@@ -1,0 +1,103 @@
+name: Stale PR Steward
+
+on:
+  schedule:
+    # Every hour: ThumbGate is public, so these minutes are free. Hourly keeps
+    # every open PR (needs-igor ones too) within an hour of main.
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Preview steward actions (rebase, label) without mutating GitHub state'
+        required: false
+        default: 'false'
+        type: string
+
+# Never closes a PR. Rebases branches that fell behind main and labels
+# red/idle/conflicting PRs (needs-fix, stale, needs-rebase) for the steward
+# agent session. See docs/ops/ship-pipeline.md.
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  actions: write
+
+concurrency:
+  group: pr-stale-sweeper
+  cancel-in-progress: false
+
+jobs:
+  sweep-stale-prs:
+    name: Sweep Stale PRs
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+
+      - name: Setup Node
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '20'
+
+      - name: Run stale PR sweeper
+        env:
+          # A PAT push re-triggers ship-gate on the rebased branch; GITHUB_TOKEN pushes do not.
+          GH_TOKEN: ${{ secrets.GH_PAT || secrets.GITHUB_TOKEN }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: |
+          case "$DRY_RUN" in
+            true)  node scripts/pr-manager.js --sweep-stale --dry-run --json ;;
+            false) node scripts/pr-manager.js --sweep-stale --json ;;
+            *)     echo "::error::dry_run must be 'true' or 'false' (got '$DRY_RUN'); refusing to run a live sweep." ; exit 1 ;;
+          esac
+
+      - name: Re-run the ship gate on open routine PRs
+        # Resolving a review thread fires no Actions event, so an eligible routine PR
+        # the gate left waiting on an open thread is re-checked here every hour.
+        # Guarded by Actions queue depth and per-hour cap so sweeps never starve runners.
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          queued="$(gh api 'repos/${{ github.repository }}/actions/runs?status=queued&per_page=1' --jq '.total_count' 2>/dev/null || echo '999')"
+          if [ "$queued" -ge 20 ]; then
+            echo "::notice::Skipping hourly ship-gate re-dispatch because $queued Actions runs are already queued (limit 20)."
+            exit 0
+          fi
+          # Filter on live draft/conflict state and manual do-not-merge holds (never sticky
+          # diagnostic labels like stale/needs-rebase/needs-fix) so recovered or review-unblocked
+          # routine PRs stay eligible. Rotate by UTC hour under the 5-run cap.
+          hour="$(date -u +%H)"
+          prs="$(gh pr list --state open --label routine --limit 1000 --json number,isDraft,mergeable,mergeStateStatus,createdAt,labels | jq -r --argjson h "$((10#$hour))" '
+            [.[] | select(
+              (.isDraft | not)
+              and ((.mergeable // "") != "CONFLICTING")
+              and ((.mergeStateStatus // "") != "DIRTY")
+              and (((.labels // []) | map(.name) | any(. == "do-not-merge")) | not)
+            )]
+            | sort_by(.createdAt)
+            | length as $n
+            | if $n == 0 then empty
+              else (($h * 5) % $n) as $off
+              | (.[$off:] + .[:$off])[:5]
+              | .[].number
+              end
+          ')"
+          for n in $prs; do
+            gh workflow run ship-gate.yml -f pr_number="$n" || echo "::warning::could not dispatch ship-gate for #$n"
+          done
+
+      - name: Re-run the ship gate on trusted contributors' fork PRs
+        # The hourly steward dispatches a write-token gate run for eligible
+        # fork PRs from authors listed in config/ship-policy.json.
+        if: github.event.inputs.dry_run != 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          authors="$(jq -c '.autoMerge.trustedForkAuthors.authors // []' config/ship-policy.json)"
+          prs="$(gh pr list --state open --limit 1000 --json number,isDraft,isCrossRepository,author --jq ".[] | select(.isCrossRepository and (.isDraft | not) and (.author.login as \$a | $authors | index(\$a))) | .number")"
+          for n in $prs; do
+            gh workflow run ship-gate.yml -f pr_number="$n" || echo "::warning::could not dispatch ship-gate for fork #$n"
+          done

@@ -5,23 +5,45 @@ const path = require('path');
 const { resolveFeedbackDir: resolveSharedFeedbackDir } = require('./feedback-paths');
 const { readJsonlTail } = require('./fs-utils');
 const { redactSecretsDeep } = require('./secret-redaction');
+const { LOUD_WORDS, ABOUT_A_THUMB } = require('./feedback-quality');
 
 const DEFAULT_HISTORY_LIMIT = 10;
 
+// A correction pushes back on something done. An ordinary request ("use X", "it should be centred") is not one.
 const CORRECTION_PATTERNS = [
-  /\bdon['’]?t\b/i,
-  /\bdo not\b/i,
-  /\bnever\b/i,
-  /\bavoid\b/i,
-  /\bstop\b/i,
-  /\bmust\b/i,
-  /\bshould\b/i,
-  /\bneed to\b/i,
-  /\buse\b/i,
-  /\brun tests?\b/i,
-  /\binclude\b/i,
-  /\bprove\b/i,
+  /^(?:(?:no|again|please|hey)[,.!\s]+)*(?:don['’]?t|do not|never|stop|avoid|quit)\b/i,
+  /\byou\s+(?:ignored|didn['’]?t|did not|keep|kept|forgot|skipped|broke|should(?:n['’]?t)? have|were (?:told|supposed))\b/i,
+  /\bi\s+(?:already\s+)?(?:told|asked|said)\b/i,
+  /\b(?:not what i|should(?:n['’]?t)? have)\b/i,
 ];
+// Longer than this is a brief or a report, whatever words it contains.
+const MAX_CORRECTION_CHARS = 400;
+// Text another agent or the harness put into the conversation.
+const AGENT_REPORT = /<(?:agent-message|teammate-message|task-notification|system-reminder|channel)\b|another claude session sent a message|\bsubagent (?:report|hand-?back)\b|\[subagent hand-?back\]/i;
+const NOT_RECORDED = 'Not recorded: no thumbs-down or correction from the person.';
+
+function isFromPerson(entry) {
+  return !/^(?:assistant|tool|system|agent)$/i.test(String(entry.author || '')) && !AGENT_REPORT.test(String(entry.text || ''));
+}
+
+function isCorrection(text) {
+  return text.length <= MAX_CORRECTION_CHARS && matchesAny(text, CORRECTION_PATTERNS);
+}
+
+// What the prompt hook may record by itself: a typed thumbs-down, or a short message that says the work was wrong.
+// The words appearing somewhere inside a request or a report do not count.
+function isTypedThumbsDown(prompt) {
+  const text = String(prompt || '').trim();
+  if (AGENT_REPORT.test(text)) return false;
+  const unwrapped = LOUD_WORDS.test(text) ? text.replace(LOUD_WORDS, '').trim() : text;
+  // "double thumbs down button is broken" talks about a thumb; it does not give one.
+  if (/^(?:👎|thumbs?[ -]?down\b)/iu.test(unwrapped) && !ABOUT_A_THUMB.test(unwrapped)) return true;
+  if (text.length > MAX_CORRECTION_CHARS) return false;
+  return /👎|\bthumbs?[ -]?down[.!]*$/iu.test(text)
+    || /^(?:(?:no|and|but)[,.\s]+)?that (?:failed|was wrong)\b/i.test(text)
+    || /^fix this\W*$/i.test(text)
+    || isCorrection(text);
+}
 
 const FAILURE_PATTERNS = [
   /\bfailed\b/i,
@@ -113,6 +135,7 @@ function recordConversationEntry(entry, options = {}) {
     return { recorded: false, reason: 'empty_text', conversationLogPath };
   }
   const record = {
+    ...require('./project-identity').projectForCapture(entry || {}, options),
     ...normalized,
     timestamp: normalized.timestamp || new Date().toISOString(),
   };
@@ -123,7 +146,7 @@ function recordConversationEntry(entry, options = {}) {
 function readRecentConversationWindow(options = {}) {
   const limit = Number(options.limit || DEFAULT_HISTORY_LIMIT);
   const { conversationLogPath } = getConversationPaths(options.feedbackDir);
-  return readJsonlTail(conversationLogPath, limit)
+  return (options.projectKey != null ? require('./project-catalog').readProjectRows(path.dirname(conversationLogPath), 'conversation-window.jsonl', options).slice(-limit) : readJsonlTail(conversationLogPath, limit))
     .map((entry) => normalizeChatHistory([entry])[0])
     .filter(Boolean);
 }
@@ -131,7 +154,7 @@ function readRecentConversationWindow(options = {}) {
 function findFeedbackEventById(feedbackId, options = {}) {
   if (!feedbackId) return null;
   const { feedbackLogPath } = getConversationPaths(options.feedbackDir);
-  const matches = readJsonlTail(feedbackLogPath, Number(options.searchLimit || 200));
+  const matches = options.projectKey != null ? require('./project-catalog').readProjectRows(path.dirname(feedbackLogPath), 'feedback-log.jsonl', options).slice(-Number(options.searchLimit || 200)) : readJsonlTail(feedbackLogPath, Number(options.searchLimit || 200));
   for (let index = matches.length - 1; index >= 0; index -= 1) {
     if (matches[index] && matches[index].id === feedbackId) {
       return matches[index];
@@ -216,16 +239,50 @@ function buildRuleSuggestion(correctionMessage, signal) {
   return `Repeat the successful pattern: ${text}`;
 }
 
+function isCaptureFragment(text) {
+  const raw = String(text || '').trim();
+  if (!raw) return false;
+  const { isTranscriptShaped } = require('./project-scope');
+  return isTranscriptShaped(raw);
+}
+
+const BARE_LAST_ACTION_RE = /^Last action:\s*[A-Za-z0-9_.-]+\s*$/i;
+
 function inferNegativeDistillation(messages, params) {
+  const explicitWrong = normalizeText(params && params.whatWentWrong);
+  const explicitChange = normalizeText(params && params.whatToChange);
+  if (explicitWrong || explicitChange) {
+    const summary = explicitWrong || explicitChange;
+    const proposedRule = explicitChange || explicitWrong;
+    return {
+      usedHistory: false,
+      source: 'explicit',
+      inferredFields: {
+        ...(explicitWrong ? { whatWentWrong: explicitWrong } : {}),
+        ...(explicitChange ? { whatToChange: explicitChange } : {}),
+      },
+      lessonProposal: {
+        summary: truncate(summary, 200),
+        proposedRule: truncate(proposedRule, 200),
+        confidence: 0.95,
+      },
+      evidence: [explicitWrong, explicitChange].filter(Boolean).map((t) => truncate(t)),
+    };
+  }
+
   const correctionMessage = chooseMessage(messages, (entry) => {
     const text = normalizeText(entry.text);
-    return Boolean(text) && matchesAny(text, CORRECTION_PATTERNS);
+    return Boolean(text) && !isCaptureFragment(text) && isFromPerson(entry) && isCorrection(text);
   });
 
   const failureMessage = chooseMessage(messages, (entry) => {
     const text = normalizeText(entry.text);
-    return Boolean(text) && matchesAny(text, FAILURE_PATTERNS);
-  }) || buildLastActionMessage(params.lastAction);
+    return Boolean(text) && !isCaptureFragment(text) && !AGENT_REPORT.test(text) && matchesAny(text, FAILURE_PATTERNS);
+  }) || (() => {
+    const fallback = buildLastActionMessage(params.lastAction);
+    if (!fallback || isCaptureFragment(fallback.text) || BARE_LAST_ACTION_RE.test(fallback.text)) return null;
+    return fallback;
+  })();
 
   if (!correctionMessage && !failureMessage) {
     return {
@@ -238,11 +295,13 @@ function inferNegativeDistillation(messages, params) {
   }
 
   const evidence = [correctionMessage, failureMessage].filter(Boolean).map((entry) => truncate(entry.text));
+  const { stripLessonMarkup } = require('./lesson-hook-relevance');
+  const quoted = (message) => truncate(stripLessonMarkup(message.text), 140);
   const whatWentWrong = correctionMessage
-    ? `It ignored a prior instruction: ${truncate(correctionMessage.text, 140)}`
+    ? `It ignored a prior instruction: ${quoted(correctionMessage)}`
     : `The failure centered on: ${truncate(failureMessage.text, 140)}`;
   const whatToChange = correctionMessage
-    ? `Follow the earlier instruction instead of repeating the same pattern: ${truncate(correctionMessage.text, 140)}`
+    ? `Follow the earlier instruction instead of repeating the same pattern: ${quoted(correctionMessage)}`
     : failureMessage
       ? `Inspect and correct the failing step before repeating it: ${truncate(failureMessage.text, 140)}`
       : null;
@@ -305,10 +364,11 @@ function distillFeedbackHistory(params = {}) {
   const historyLimit = Number(params.historyLimit || DEFAULT_HISTORY_LIMIT);
   const explicitHistory = normalizeChatHistory(params.chatHistory || params.messages || []);
   const fallbackHistory = params.allowLocalConversationFallback
-    ? readRecentConversationWindow({ feedbackDir: params.feedbackDir, limit: historyLimit })
+    ? readRecentConversationWindow({ feedbackDir: params.feedbackDir, projectKey: params.projectKey, limit: historyLimit })
     : [];
   const relatedEvent = findFeedbackEventById(params.relatedFeedbackId, {
     feedbackDir: params.feedbackDir,
+    projectKey: params.projectKey,
     searchLimit: params.searchLimit,
   });
 
@@ -379,6 +439,8 @@ module.exports = {
   distillFeedbackHistory,
   findFeedbackEventById,
   getConversationPaths,
+  isTypedThumbsDown,
+  NOT_RECORDED,
   normalizeChatHistory,
   readRecentConversationWindow,
   recordConversationEntry,

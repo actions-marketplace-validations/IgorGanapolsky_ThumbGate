@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const { test, expect } = require('@playwright/test');
 const { mockDashboardApis, loadFixture } = require('./helpers/mock-api');
 
+test.use({ headless: true });
+
 // Comprehensive clickability coverage for the NON-stat-card surfaces on
 // /dashboard. The four stat tiles are already covered by
 // dashboard-stat-cards.spec.js (PR #2242) — this spec covers everything else
@@ -63,18 +65,24 @@ test.describe('/dashboard clickability — non-stat-card surfaces', () => {
     await expect(page.locator('#statGates')).toHaveText('14');
   });
 
-  test('clicking Connect with no API key is a no-op (button stays enabled, dashboard stays hidden)', async ({ page }) => {
+  test('clicking Unlock with no API key after opening key box is a no-op (button stays enabled, dashboard stays hidden)', async ({ page }) => {
     await disableDashboardBootstrap(page);
     await page.goto('/dashboard?noauto');
+    await expect(page.locator('#apiKey')).toBeHidden();
+    await expect(page.locator('#connectBtn')).toBeHidden();
+    await page.locator('#dashboardKeyToggle').click();
+    await expect(page.locator('#apiKey')).toBeVisible();
     await page.locator('#connectBtn').click();
     // connect() bails when input is empty — content stays hidden
     await expect(page.locator('#dashboardContent')).toBeHidden();
     await expect(page.locator('#connectBtn')).toBeEnabled();
   });
 
-  test('clicking Connect with a typed key shows the dashboard content + ok status', async ({ page }) => {
+  test('clicking Have a Pro license key? and Unlock with a typed key shows the dashboard content + ok status', async ({ page }) => {
     await disableDashboardBootstrap(page);
     await page.goto('/dashboard?noauto');
+    await expect(page.locator('#apiKey')).toBeHidden();
+    await page.locator('#dashboardKeyToggle').click();
     await page.locator('#apiKey').fill('test-key-123');
     await page.locator('#connectBtn').click();
     await expect(page.locator('#dashboardContent')).toBeVisible();
@@ -88,15 +96,21 @@ test.describe('/dashboard clickability — non-stat-card surfaces', () => {
       if (new URL(request.url()).pathname === '/v1/dashboard') dashboardRequests.push(request.url());
     });
     await page.goto('/dashboard?noauto');
+    await page.locator('#dashboardKeyToggle').click();
     await page.locator('#apiKey').fill('test-key-123');
     await page.locator('#connectBtn').click();
     await expect(page.locator('#dashboardContent')).toBeVisible();
     expect(await page.evaluate(() => dashboardHydrationTimer !== null)).toBe(true);
 
+    // Log Out ends by posting /logout, which leaves for the landing page. Keep this page so the test can check
+    // that the deferred hydration was cancelled and that reconnecting still works.
+    await page.evaluate(() => { HTMLFormElement.prototype.submit = function noNavigation() {}; });
     await page.locator('#disconnectBtn').click();
+    await expect(page.locator('#authStatus')).toHaveText('Disconnected');
+    await expect(page.locator('#apiKey')).toBeHidden();
     expect(await page.evaluate(() => dashboardHydrationTimer === null && dashboardDataPromise === null)).toBe(true);
     expect(dashboardRequests).toHaveLength(0);
-
+    await page.locator('#dashboardKeyToggle').click();
     await page.locator('#apiKey').fill('test-key-456');
     await page.locator('#connectBtn').click();
     await page.locator('.tab', { hasText: 'Active Gates' }).click();
@@ -205,15 +219,22 @@ test.describe('/dashboard clickability — non-stat-card surfaces', () => {
 
   // --- DPO export button (lives inside the Export tab) ---
 
-  test('clicking "Download DPO Pairs" shows export status text', async ({ page }) => {
+  test('clicking "Download training data" explains when nothing is recorded', async ({ page }) => {
+    await page.unroute(/\/v1\/dpo\/export/);
+    await page.route(/\/v1\/dpo\/export/, (route) => route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ pairs: 0, records: [], ktoRecords: [], droppedByReason: { no_rejected_action_recorded: 1 } }),
+    }));
     await page.goto('/dashboard#export');
-    const exportBtn = page.locator('.export-btn', { hasText: /Download DPO Pairs/ });
+    const exportBtn = page.locator('.export-btn', { hasText: /Download training data/ });
     await exportBtn.click();
     const status = page.locator('#exportStatus');
-    await expect(status).toHaveText(/Exported \d+ preference pairs|Exporting\.\.\./);
+    await expect(status).toContainText('Nothing to download yet');
+    await expect(status).toContainText('1 no agent command or reply recorded');
   });
 
-  test('exportDpo POSTs for records and downloads the real pair array', async ({ page }) => {
+  test('exportDpo POSTs for records and downloads the DPO pairs and KTO rows', async ({ page }) => {
     let exportRequest = null;
     await page.unroute(/\/v1\/dpo\/export/);
     await page.route(/\/v1\/dpo\/export/, (route) => {
@@ -227,20 +248,21 @@ test.describe('/dashboard clickability — non-stat-card surfaces', () => {
         body: JSON.stringify({
           pairCount: 2,
           records: [{ chosen: 'a', rejected: 'b' }, { chosen: 'c', rejected: 'd' }],
+          ktoRecords: [{ prompt: 'p', completion: 'b', label: false }],
         }),
       });
     });
     await page.goto('/dashboard#export');
     const downloadPromise = page.waitForEvent('download');
-    await page.locator('.export-btn', { hasText: /Download DPO Pairs/ }).click();
+    await page.locator('.export-btn', { hasText: /Download training data/ }).click();
     const download = await downloadPromise;
-    await expect(page.locator('#exportStatus')).toHaveText('✓ Exported 2 preference pairs');
+    await expect(page.locator('#exportStatus')).toHaveText('✓ Downloaded 2 DPO pairs and 1 labeled 👍/👎 example (KTO).');
     expect(exportRequest).toEqual({ method: 'POST', body: { includePairs: true } });
     const savedPath = await download.path();
-    expect(JSON.parse(fs.readFileSync(savedPath, 'utf8'))).toEqual([
-      { chosen: 'a', rejected: 'b' },
-      { chosen: 'c', rejected: 'd' },
-    ]);
+    const saved = JSON.parse(fs.readFileSync(savedPath, 'utf8'));
+    expect(saved.format).toBe('thumbgate-training-data/v1');
+    expect(saved.dpo).toEqual([{ chosen: 'a', rejected: 'b' }, { chosen: 'c', rejected: 'd' }]);
+    expect(saved.kto).toEqual([{ prompt: 'p', completion: 'b', label: false }]);
   });
 
   // --- nav anchors ---
@@ -251,10 +273,13 @@ test.describe('/dashboard clickability — non-stat-card surfaces', () => {
     await page.waitForURL(/\/lessons$/);
   });
 
-  test('nav: clicking Landing Page navigates to /', async ({ page }) => {
-    await page.goto('/dashboard');
-    await page.locator('nav a', { hasText: /^Landing Page$/ }).click();
-    await page.waitForURL(/\/$/);
+  test('nav: omits Landing Page link and clicking ThumbGate logo navigates cleanly to /', async ({ page }) => {
+    // Project keys are hashed ids now (KEY_RE in scripts/project-identity.js); a raw path is rejected with 400.
+    await page.goto(`/dashboard?project=local_${'a'.repeat(64)}`);
+    await expect(page.locator('nav a', { hasText: /Landing Page/i })).toHaveCount(0);
+    await expect(page.locator('nav .nav-logo')).toHaveAttribute('href', '/');
+    await page.locator('nav .nav-logo').click();
+    await page.waitForURL((url) => url.pathname === '/' && !url.searchParams.has('project'));
   });
 
   // --- Gemini API Key (save button) ---

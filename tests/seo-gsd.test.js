@@ -77,7 +77,7 @@ test('renderPlanMarkdown names all five GSD stages and page briefs', () => {
   assert.match(markdown, /Best Tools to Stop AI Agents From Breaking Production \| ThumbGate Listicle/);
   assert.match(markdown, /Relational Knowledge in AI Recommendations \| Why Brands Get Picked/);
   assert.match(markdown, /Agentic Web Governance \| Pre-Action Checks When Bots Outnumber Humans/);
-  assert.match(markdown, /How to Stop AI Coding Agents From Repeating Mistakes \| ThumbGate/);
+  assert.match(markdown, /How to Stop an AI Coding Agent From Repeating a Mistake \| ThumbGate/);
   assert.match(markdown, /Cursor Agent Guardrails \| Stop Repeated Mistakes with ThumbGate/);
   assert.match(markdown, /Roo Code Alternative: Migrating to Cline with Portable Lesson Memory/);
   assert.match(markdown, /Autoresearch Agent Safety \| Gates for Self-Improving Coding Agents/);
@@ -91,8 +91,8 @@ test('renderSeoPageHtml includes structured data, thumbs messaging, proof links,
   assert.match(html, /"@type": "TechArticle"/);
   assert.match(html, /"@type": "FAQPage"/);
   assert.match(html, /https:\/\/app\.example\.com\/compare\/speclock/);
-  assert.match(html, /👍 Thumbs up reinforces good behavior/);
-  assert.match(html, /👎 Thumbs down blocks repeated mistakes/);
+  assert.match(html, /👍 Thumbs up saves what worked as a lesson/);
+  assert.match(html, /👎 Thumbs down catches repeated mistakes/);
   assert.match(html, /Verification evidence/);
   assert.match(html, /Go Pro — \$19\/mo/);
   assert.match(html, /\/checkout\/pro\?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=compare_speclock&amp;cta_placement=seo_brief&amp;plan_id=pro/);
@@ -355,7 +355,8 @@ test('AI agent governance sprint page routes bottom-funnel buyers into Team inta
     priority: '0.8',
   });
   assert.match(html, /AI Agent Governance Sprint/);
-  assert.match(html, /48-hour Workflow Hardening Sprint/);
+  assert.match(html, /request-only 14-day team pilot/);
+  assert.doesNotMatch(html, /\$499|Setup Sprint/);
   assert.match(html, /npx thumbgate background-governance --check --json/);
   assert.match(html, /workflow-sprint-intake/);
 });
@@ -380,7 +381,8 @@ test('AI deployment readiness page turns deployment demand into sprint intake', 
   assert.match(html, /governance and proof layer/i);
   assert.match(html, /npx thumbgate background-governance --check --json/);
   assert.match(html, /workflow-sprint-intake/);
-  assert.match(html, /Workflow Hardening Diagnostic/);
+  assert.match(html, /14-day team pilot/);
+  assert.doesNotMatch(html, /\$499|\$1,?500|Setup Sprint|Workflow Hardening Diagnostic|48-hour/i);
 });
 
 test('GPT-5.5 model evaluation page is discoverable and commercially classified', () => {
@@ -505,7 +507,8 @@ test('AI agent production listicle is discoverable and commercially classified',
   assert.match(html, /Claude Code, Cursor, Codex, Gemini/);
   assert.match(html, /Environment inspection requirements/);
   assert.match(html, /Parallel branch budgets/);
-  assert.match(html, /AEO fuel/);
+  assert.match(html, /a note in memory can only ask the model not to run a command/);
+  assert.doesNotMatch(html, /AEO fuel/);
   assert.deepEqual(sitemapEntry, {
     path: '/guides/best-tools-stop-ai-agents-breaking-production',
     changefreq: 'monthly',
@@ -613,4 +616,49 @@ test('writePlanOutputs persists machine-readable GSD artifacts', () => {
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+// Site review 2026-12-01: the three landing pages state 1.64.0 facts and show readers no internal SEO notes.
+test('landing pages for PreToolUse, repeated mistakes and local guardrails are honest', () => {
+  const { findSeoPageByPath: find, renderSeoPageHtml: render } = require('../scripts/seo-gsd');
+  for (const pagePath of [
+    '/guides/claude-code-pretooluse-hook',
+    '/guides/stop-repeated-ai-agent-mistakes',
+    '/guides/local-ai-agent-guardrails',
+  ]) {
+    const page = find(pagePath);
+    assert.ok(page, `${pagePath} is a page`);
+    const html = render(page, { appOrigin: 'https://thumbgate.ai' });
+    // The page's own text (not the shared sidebar) must tie the default-denied commands to Denied.
+    const body = html.slice(html.indexOf('<h2>In short</h2>'), html.indexOf('<aside'));
+    if (pagePath === '/guides/stop-repeated-ai-agent-mistakes') {
+      assert.match(body, /hook denies it and shows your reason/, pagePath);
+    } else {
+      assert.match(body, /<h2>What (?:ThumbGate|it) denies by default \(npm 1\.64\.0\)<\/h2>\s*<ul><li>git push --force/, pagePath);
+    }
+    assert.match(html, /\$19\/month or \$149\/year/, pagePath);
+    assert.match(html, /href="\/#try"/, `${pagePath} leads with the tester`);
+    assert.match(html, /matches the command, not its purpose/, `${pagePath} names the known limit`);
+    for (const banned of [/GSD execution brief/, /Opportunity score/, /Why this page exists/, /This page (is|should)/, /The page should/, /team-wide/i, /never reaches the tool call twice/]) {
+      assert.doesNotMatch(html, banned, `${pagePath}: ${banned}`);
+    }
+  }
+});
+
+test('Claude Code feedback docs distinguish a default warning from opt-in denial', () => {
+  const pages = [
+    'public/how-it-works.html',
+    'public/guides/claude-code-prevent-repeated-mistakes.html',
+    'public/guides/claude-code-feedback.html',
+  ];
+  for (const file of pages) {
+    const source = fs.readFileSync(path.resolve(__dirname, '..', file), 'utf8');
+    assert.match(source, /warns by default/i, file);
+    assert.match(source, /THUMBGATE_THUMBS_DOWN_BLOCKS=1/, file);
+    assert.doesNotMatch(source, /Thumbs down becomes a prevention rule|works across all MCP agents|makes a learned rule that denies/i, file);
+  }
+  const page = findSeoPageByPath('/guides/claude-code-feedback');
+  const blueprint = JSON.stringify(page);
+  assert.match(blueprint, /warns by default/i);
+  assert.match(blueprint, /THUMBGATE_THUMBS_DOWN_BLOCKS=1/);
 });

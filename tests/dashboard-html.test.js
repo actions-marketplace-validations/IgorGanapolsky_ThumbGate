@@ -99,7 +99,7 @@ test('dashboard includes incremental review checkpoint controls', () => {
   assert.match(dashboard, /id="reviewDeltaLatest"/);
   assert.match(dashboard, /function renderReviewDelta\(reviewDelta\)/);
   assert.match(dashboard, /function markReviewed\(\)/);
-  assert.match(dashboard, /fetch\('\/v1\/dashboard\/review-state'/);
+  assert.match(dashboard, /projectFetch\('\/v1\/dashboard\/review-state'/);
   assert.match(dashboard, /Mark Current Dashboard Reviewed/);
 });
 
@@ -133,7 +133,7 @@ test('dashboard paints Active Gates from feedback/stats so the hero card is neve
   assert.match(dashboard, /document\.getElementById\('statGates'\)\.textContent = gateCount/);
   // On /v1/dashboard failure, never leave the placeholder dash if still blank.
   assert.match(dashboard, /gatesEl\.textContent === '—'/);
-  assert.match(dashboard, /gatesEl\.textContent = '0'/);
+  assert.match(dashboard, /gatesEl\.textContent = 'Unavailable'/);
   // Dashboard payload path uses resolveActiveGateCount (not `length || totalGates`
   // which mis-handles zeros).
   assert.match(dashboard, /function renderDashboardData\(data\)/);
@@ -167,4 +167,98 @@ test('dashboard demo keeps paid and revenue placeholders evidence-safe', () => {
   assert.doesNotMatch(dashboard, /1 paid order/);
   assert.doesNotMatch(dashboard, /opportunity \$49\.00/);
   assert.doesNotMatch(dashboard, /Live demo data below\./);
+});
+
+test('dashboard hides sign-in button and sign-in copy when signed in and renders a single Finish setup bar keyed on first block', () => {
+  const dashboard = readDashboard();
+  const installHtml = fs.readFileSync(path.join(__dirname, '..', 'public', 'install.html'), 'utf8');
+
+  assert.match(dashboard, /function syncAuthBarVisibility\(state, options\)/);
+  assert.equal((dashboard.match(/id="upNextCard"/g) || []).length, 1, 'must have exactly one Finish setup bar');
+  assert.equal((dashboard.match(/data-finish-setup-bar="true"/g) || []).length, 1, 'no second setup banner');
+  assert.match(dashboard, /id="upNextActionBtn" href="\/install"/);
+  assert.equal((dashboard.match(/<ol>[\s\S]*?<\/ol>/g) || []).filter((l) => /Install ThumbGate for your agent\./.test(l)).length, 1, 'setup card lists the steps once');
+  assert.match(dashboard, /Takes under 5 minutes/);
+  assert.match(dashboard, /thumbgate quickstart/);
+  assert.match(installHtml, /id="quickstart"/);
+  assert.match(installHtml, /thumbgate quickstart/);
+  assert.match(dashboard, /id="gateStatusChips"/);
+  assert.match(dashboard, /data-chip-count="blocked-today"/);
+  assert.match(dashboard, /data-chip-count="warned-today"/);
+  assert.match(dashboard, /data-chip-count="active-gates"/);
+  assert.match(dashboard, /function chatRenderModelRoute\(data\)/);
+  assert.match(dashboard, /id="lessonStorageFooter"/);
+  assert.match(dashboard, /100% On-Device Private Memory/);
+});
+
+test('dashboard never paints a signed-out bar or a 0 B footer while the session is still resolving', () => {
+  const dashboard = readDashboard();
+  // First paint: neutral checking state, sign-in controls hidden by CSS until syncAuthBarVisibility runs.
+  assert.match(dashboard, /<div class="auth-bar" id="authBar" data-auth-state="resolving">/);
+  assert.match(dashboard, /<span id="authTitle"[^>]*>Checking your session…<\/span>/);
+  assert.match(dashboard, /\.auth-bar\[data-auth-state="resolving"\] #dashboardSsoButtons/);
+  assert.match(dashboard, /\.auth-bar\[data-auth-state="resolving"\] #disconnectBtn/);
+  assert.match(dashboard, /authBarEl\.removeAttribute\('data-auth-state'\)/);
+  // Footer stays hidden and empty until real (or demo) storage numbers render.
+  assert.match(dashboard, /<footer id="lessonStorageFooter" hidden /);
+  assert.match(dashboard, /<span id="lessonStorageSummary"><\/span>/);
+  // A signed-in cookie session shows "Signed in" right away, not "Sign in to ThumbGate".
+  assert.match(dashboard, /earlyTitle\.textContent = opts\.ssoEmail \? `Signed in \(\$\{opts\.ssoEmail\}\)` : 'Signed in'/);
+  // Signed-out and failed session checks leave the resolving state.
+  const boot = dashboard.slice(dashboard.indexOf("projectFetch('/v1/auth/session', { credentials: 'include' })"));
+  assert.equal((boot.match(/syncAuthBarVisibility\('signed_out'\)/g) || []).length >= 2, true);
+});
+
+test('recent checks explain the risk and offer a copy-only instruction for the selected event', async () => {
+  const dash = readDashboard();
+  const guide = dash.slice(dash.indexOf('function correctionFor('), dash.indexOf('function renderDashboardData('));
+  const ids = Object.fromEntries([...dash.matchAll(/id="(tg\w+)"/g)].map(([, id]) => [id, {
+    dataset: {}, replaceChildren(...items) { this.items = items; },
+  }]));
+  const copies = [];
+  const ctx = {
+    document: { getElementById: id => ids[id], createElement: () => ({}) },
+    navigator: { clipboard: { writeText: async text => copies.push(text) } },
+  };
+  vm.runInNewContext(guide, ctx);
+  const show = ctx.renderCorrectionGuide;
+  const reset = { decision: 'deny', gateId: 'git-reset-hard', timestamp: '2026-12-25T10:00:00Z', command: 'private' };
+  const warn = { ...reset, decision: 'warn', gateId: 'outbound-email-send', timestamp: '2026-12-25T09:00:00Z' };
+  show([null, { ...reset, decision: 'allow' }, { ...warn, timestamp: 'invalid' }]);
+  assert.equal(ids.tgReview.hidden, true);
+  show([reset, warn]);
+  assert.equal(ids.tgReview.hidden, false);
+  assert.equal(ids.tgHistory.items.length, 2);
+  assert.match(ids.tgDecision.textContent, /blocked this attempt/);
+  assert.match(ids.tgRisk.textContent, /erase work/);
+  assert.equal(copies.length, 0);
+  await ids.tgCopy.onclick();
+  assert.deepEqual(copies, [ids.tgSuggestion.textContent]);
+  assert.doesNotMatch(copies[0], /private/);
+  show([reset, warn]);
+  assert.match(ids.tgCopyStatus.textContent, /Copied/);
+  ids.tgHistory.selectedIndex = 1;
+  ids.tgHistory.value = ids.tgHistory.items[1].value;
+  ids.tgHistory.onchange();
+  assert.match(ids.tgDecision.textContent, /could still run/);
+  assert.match(ids.tgSuggestion.textContent, /Check whether.*Do not send or resend/);
+  ctx.navigator.clipboard = null;
+  await ids.tgCopy.onclick();
+  assert.match(ids.tgCopyStatus.textContent, /manually/);
+  show([{ ...reset, gateId: 'constructor' }]);
+  assert.match(ids.tgRisk.textContent, /safety rule/);
+  show(undefined);
+  assert.equal(ids.tgReview.hidden, true);
+  assert.equal(ids.tgHistory.items.length, 0);
+  assert.equal(ids.tgCopy.onclick, null);
+  assert.equal(ids.tgSuggestion.textContent, '');
+});
+
+test('homepage and dashboard use the same labeled, reduced-motion-friendly problem and solution icons', () => {
+  const home = fs.readFileSync(path.join(__dirname, '..', 'public', 'index.html'), 'utf8');
+  for (const page of [home, readDashboard()]) {
+    assert.match(page, /<b>Problem<\/b>[\s\S]*<b>Suggested solution<\/b>/);
+    assert.equal((page.match(/class="tg-hand"/g) || []).length, 2);
+    assert.match(page, /@media \(prefers-reduced-motion:no-preference\) \{\s*\.tg-hand \{ animation:tgDip[^}]*\}\s*\.tg-next .tg-hand \{ animation:tgLift/);
+  }
 });

@@ -19,7 +19,7 @@ const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.join(__dirname, '..');
-const DEFAULT_SUITE = path.join(ROOT, 'bench', 'prompt-eval-suite.json');
+const DEFAULT_SUITE = path.join(ROOT, 'evals', 'bench', 'prompt-eval-suite.json');
 const DEFAULT_SYNTHETIC_VARIANTS = 2;
 const DEFAULT_MAX_FEEDBACK_CASES = 25;
 
@@ -787,7 +787,7 @@ function logSafeReport(report, suite, fromFeedback) {
     feedbackDerived: report.feedbackDerived === true,
     syntheticCount: Number(report.syntheticCount || 0),
     comparison,
-    results: (report.results || []).map(logSafeResult),
+    results: (report.results || []).map((x) => logSafeResult(x)),
     suiteDefinition: fromFeedback
       ? {
           version: Number(suite?.version || 0),
@@ -949,7 +949,7 @@ if (isCliInvocation()) {
     console.log(report.pass ? '\u2705 PASS' : `\u274C FAIL (min: ${minScore}%)`);
   }
 
-  process.exit(report.pass ? 0 : 1);
+  process.exitCode = report.pass ? 0 : 1;
 }
 
 module.exports = {

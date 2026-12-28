@@ -12,6 +12,9 @@ on:
 
 permissions:
   contents: write
+  # VS Code Marketplace Trusted Publishing: vsce exchanges this job's GitHub OIDC
+  # token for a 15-minute Marketplace credential, so no Marketplace PAT is stored.
+  id-token: write
 
 concurrency:
   group: publish-ide-marketplace-${{ github.workflow }}-${{ github.ref }}
@@ -22,12 +25,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       OVSX_PAT: ${{ secrets.OVSX_PAT }}
-      VSCE_PAT: ${{ secrets.VSCE_PAT }}
       PUBLISH_IDE_MARKETPLACE_REQUIRED: ${{ vars.PUBLISH_IDE_MARKETPLACE_REQUIRED || '0' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '20'
           cache: 'npm'
@@ -57,7 +59,6 @@ jobs:
         run: |
           missing=()
           if [ -z "$OVSX_PAT" ]; then missing+=("OVSX_PAT"); fi
-          if [ -z "$VSCE_PAT" ]; then missing+=("VSCE_PAT"); fi
           if [ "${#missing[@]}" -gt 0 ]; then
             echo "publish_ready=false" >> "$GITHUB_OUTPUT"
             echo "::warning::Missing marketplace publish secrets: ${missing[*]}"
@@ -77,7 +78,7 @@ jobs:
           echo "publish_ready=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload VSIX artifact
-        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           retention-days: 7
           name: thumbgate-vscode-open-vsx-vsix
@@ -89,24 +90,51 @@ jobs:
           VERSION: ${{ steps.vsix.outputs.version }}
         run: |
           if ! gh release view "v${VERSION}" >/dev/null 2>&1; then
-            gh release create "v${VERSION}" --title "v${VERSION}" --generate-notes
+            gh release create "v${VERSION}" --target "${GITHUB_SHA}" --title "v${VERSION}" --generate-notes
           fi
+
+      # The extension starts the GitHub build of its own version, which another workflow uploads. Nothing gets the
+      # extension file, the release included, before that build can be downloaded.
+      - name: Wait for the ThumbGate build this extension starts
+        env:
+          VERSION: ${{ steps.vsix.outputs.version }}
+        run: |
+          url="https://github.com/IgorGanapolsky/ThumbGate/releases/download/channel-github/thumbgate-${VERSION}.tgz"
+          for _ in $(seq 1 45); do
+            curl -fsSIL -o /dev/null "$url" && exit 0
+            sleep 60
+          done
+          echo "::error::${url} is not published, so an extension that starts it is not handed out either."
+          exit 1
 
       - name: Upload VSIX to GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.vsix.outputs.version }}
         run: |
-          gh release upload "v${VERSION}" "${{ steps.vsix.outputs.path }}" --clobber
+          # A merge that changes the extension without a version bump waits for the next release: the file people
+          # already downloaded for this version stays as it was published.
+          if gh release view "v${VERSION}" --json assets --jq '.assets[].name' | grep -qx "thumbgate-${VERSION}.vsix"; then
+            echo "thumbgate-${VERSION}.vsix is already on the v${VERSION} release; leaving it unchanged."
+            # The marketplaces get that same file, not the one just built.
+            gh release download "v${VERSION}" --pattern "thumbgate-${VERSION}.vsix" --dir "${RUNNER_TEMP}/released"
+            mv "${RUNNER_TEMP}/released/thumbgate-${VERSION}.vsix" "${{ steps.vsix.outputs.path }}"
+          else
+            gh release upload "v${VERSION}" "${{ steps.vsix.outputs.path }}"
+          fi
 
       - name: Publish to Open VSX
         if: steps.marketplace-credentials.outputs.publish_ready == 'true'
         run: |
           cd plugins/vscode-extension
-          npx --yes ovsx publish "${{ steps.vsix.outputs.name }}" --pat "$OVSX_PAT"
+          npx --yes ovsx publish "${{ steps.vsix.outputs.name }}" --pat "$OVSX_PAT" --skip-duplicate
 
+      # Trusted Publishing policy on publisher `igorganapolsky` allows
+      # IgorGanapolsky/ThumbGate + publish-ide-marketplace.yml (no stored PAT).
+      # vsce is pinned: --oidc needs vsce 4.x, and an unpinned npx reuses the
+      # older vsce sitting in the restored npm cache.
       - name: Publish to VS Code Marketplace
         if: steps.marketplace-credentials.outputs.publish_ready == 'true'
         run: |
           cd plugins/vscode-extension
-          npx --yes @vscode/vsce publish --packagePath "${{ steps.vsix.outputs.name }}" -p "$VSCE_PAT"
+          npx --yes @vscode/vsce@4.1.1 publish --packagePath "${{ steps.vsix.outputs.name }}" --oidc --skip-duplicate

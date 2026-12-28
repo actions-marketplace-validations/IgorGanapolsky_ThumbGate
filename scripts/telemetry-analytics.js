@@ -2,6 +2,8 @@
 'use strict';
 
 const fs = require('fs');
+const http = require('http');
+const https = require('https');
 const path = require('path');
 const {
   filterEntriesForWindow,
@@ -14,6 +16,9 @@ const {
   resolveFallbackArtifactPath,
 } = require('./feedback-paths');
 const { readTextTail } = require('./fs-utils');
+const aiReferrer = require('./ai-referrer');
+const { classifyAiBotUserAgent } = aiReferrer;
+const { getOwnerEmails } = require('./bot-detection');
 
 const TELEMETRY_FILE_NAME = 'telemetry-pings.jsonl';
 const MARKETING_CLICK_EVENT_TYPES = new Set([
@@ -32,6 +37,9 @@ const MARKETING_CLICK_EVENT_TYPES = new Set([
   'demo_click',
   'github_repo_click',
   'community_landing_redirect',
+  // Human /go/pro-direct hop. The browser beacon for the same tap is ignored
+  // below so one Pay click is one click.
+  'pro_checkout_direct_stripe',
 ]);
 const CHECKOUT_START_EVENT_TYPES = new Set([
   'checkout_start',
@@ -40,6 +48,7 @@ const CHECKOUT_START_EVENT_TYPES = new Set([
   // issuing the external Payment Link redirect. This is stronger than a CTA
   // click and is the service equivalent of the Pro checkout bootstrap.
   'diagnostic_checkout_confirmed',
+  'pro_checkout_direct_stripe',
 ]);
 
 function shouldIncludeLegacyTelemetry() {
@@ -85,6 +94,12 @@ function normalizeInteger(value) {
   return Number.isFinite(parsed) ? Math.trunc(parsed) : null;
 }
 
+function normalizeFiniteNumber(value) {
+  if (value === undefined || value === null || value === '') return null;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? Number(parsed.toFixed(4)) : null;
+}
+
 function normalizeRate(value) {
   if (value === undefined || value === null || value === '') return null;
   const parsed = Number(value);
@@ -103,6 +118,16 @@ function isMarketingClickEvent(eventType) {
 
 function isCheckoutStartEvent(eventType) {
   return CHECKOUT_START_EVENT_TYPES.has(String(eventType || '').toLowerCase());
+}
+
+function isDirectStripeBeacon(entry) {
+  return (entry.eventType || entry.event) === 'checkout_interstitial_cta_clicked'
+    && entry.ctaId === 'pro_checkout_direct_stripe';
+}
+
+function isInterstitialPayHop(entry) {
+  return (entry.eventType || entry.event) === 'pro_checkout_direct_stripe'
+    && entry.ctaPlacement === 'checkout_interstitial';
 }
 
 function getTelemetryPath(feedbackDir) {
@@ -213,6 +238,28 @@ function normalizeHostToken(value) {
   return text ? text.toLowerCase() : null;
 }
 
+const AI_SOURCE_LABELS = new Set([...aiReferrer.AI_SOURCES.map((s) => s.label), 'ai_other']);
+
+function normalizeIsoDate(value) {
+  const ms = Date.parse(String(value || ''));
+  return Number.isFinite(ms) && ms > 1.6e12 && ms <= Date.now() + 60000 ? new Date(ms).toISOString() : undefined;
+}
+
+function resolveAiSource(raw, referrerHost, utmSource) {
+  const sent = String(raw.aiSource || '').trim().toLowerCase();
+  if (AI_SOURCE_LABELS.has(sent)) return sent;
+  // The landing referrer host carried through checkout (referrerHost / referrer_host) wins over the page's own referrer,
+  // which on /success is Stripe.
+  return aiReferrer.classifyAiSource({ utmSource, referrerHost: raw.referrerHost || raw.referrer_host || referrerHost }) || aiReferrer.classifyAiSource({ referrerHost }) || undefined;
+}
+
+// Self-reported "how did you first hear about ThumbGate?" (post-purchase): a fixed list, never free text.
+const HEARD_FROM_OPTIONS = Object.freeze(['ai_assistant', 'perplexity', 'claude', 'search', 'x_twitter', 'github_npm', 'friend', 'other']);
+function normalizeHeardFrom(value) {
+  const v = String(value || '').trim().toLowerCase();
+  return HEARD_FROM_OPTIONS.includes(v) ? v : undefined;
+}
+
 function inferTrafficChannel(raw = {}, referrerHost = null) {
   const source = normalizeHostToken(raw.source || raw.utmSource);
   const medium = normalizeHostToken(raw.utmMedium);
@@ -297,8 +344,43 @@ function addAudienceReason(reasons, code) {
   if (!reasons.includes(code)) reasons.push(code);
 }
 
-function classifyTelemetryAudience(entry = {}, raw = {}) {
+const VALID_PERSISTED_AUDIENCE_REASONS = new Set([
+  'bot_or_automation_user_agent',
+  'test_identity',
+  'test_or_audit_attribution',
+  'internal_host',
+  'internal_operator_or_ci',
+  'unknown_direct_no_identity',
+]);
+
+function canonicalizeTelemetryEmail(rawEmail = '') {
+  const email = String(rawEmail || '').trim().toLowerCase();
+  const atIdx = email.indexOf('@');
+  if (atIdx <= 0 || atIdx !== email.lastIndexOf('@') || atIdx === email.length - 1) return '';
+  const localPart = email.slice(0, atIdx).replace(/\+.*$/, '');
+  const domainPart = email.slice(atIdx + 1);
+  return localPart && domainPart ? `${localPart}@${domainPart}` : '';
+}
+
+// Script clients on web page events. The CLI pings from Node, so these say nothing about an install.
+const SCRIPT_CLIENT_TOKENS = ['python-requests', 'python-httpx', 'aiohttp', 'go-http-client', 'okhttp', 'axios/', 'node-fetch', 'undici'];
+// A browser string cut off before the browser's name: a credential scanner sends it (seen Dec 2026), no browser does.
+const TRUNCATED_BROWSER_USER_AGENT = 'mozilla/5.0 (windows nt 10.0; win64; x64) applewebkit/537.36';
+
+function isScriptClientOnWeb(entry, userAgent) {
+  if ((entry.clientType || entry.client) !== 'web') return false;
+  const agent = userAgent.trim().toLowerCase();
+  return agent === 'node' || agent === TRUNCATED_BROWSER_USER_AGENT || includesAnyToken([agent], SCRIPT_CLIENT_TOKENS);
+}
+
+function classifyTelemetryAudience(entry = {}, raw = {}, options = {}) {
   const reasons = [];
+  for (const persisted of Array.isArray(options.persistedAudienceReasons) ? options.persistedAudienceReasons : []) {
+    const code = normalizeText(persisted, 64);
+    if (code && VALID_PERSISTED_AUDIENCE_REASONS.has(code)) {
+      addAudienceReason(reasons, code);
+    }
+  }
   const identityValues = [
     raw.email,
     raw.customerEmail,
@@ -343,16 +425,42 @@ function classifyTelemetryAudience(entry = {}, raw = {}) {
     'curl/',
     'wget/',
     'lighthouse',
-  ])) {
+    'money-v',
+    'protocolv1-gate',
+    'fuzz faster u fool',
+    'ffuf',
+    'firstpage/',
+  ]) || isScriptClientOnWeb(entry, userAgent)) {
     addAudienceReason(reasons, 'bot_or_automation_user_agent');
   }
 
-  if (includesAnyToken(identityValues, [
+  const canonicalOwners = new Set(
+    getOwnerEmails().map((ownerEmail) => canonicalizeTelemetryEmail(ownerEmail)).filter(Boolean)
+  );
+  const emailCandidates = [raw.email, raw.customerEmail, raw.buyerEmail, raw.userEmail]
+    .map((candidate) => canonicalizeTelemetryEmail(candidate))
+    .filter(Boolean);
+  const matchesOwnerEmail = canonicalOwners.size > 0
+    && emailCandidates.some((candidate) => canonicalOwners.has(candidate));
+  if (matchesOwnerEmail || includesAnyToken([...identityValues, ...emailCandidates], [
     '@example.com',
+    '@example.org',
+    '@example.net',
     'buyer@example.com',
     'test@example.com',
+    'buyer@acme.io',
+    'buyer@acme.com',
+    '@acme.io',
+    '@acme.com',
+    '@formtests.info',
+    '@mailinator.com',
+    'founder@agent-startup.io',
+    'test@test.com',
     'codex-verification',
     'audit@thumbgate.ai',
+    'test-checkout-probe@thumbgate.ai',
+    'e2e-probe',
+    'checkout-probe',
   ])) {
     addAudienceReason(reasons, 'test_identity');
   }
@@ -376,6 +484,11 @@ function classifyTelemetryAudience(entry = {}, raw = {}) {
     'thumbgate-production.up.railway.app',
   ])) {
     addAudienceReason(reasons, 'internal_host');
+  }
+
+  // The CLI and server classifiers label the owner's own machines and build servers; trust that label.
+  if (['owner', 'ci'].includes(String(raw.visitorType || entry.visitorType || '').trim().toLowerCase())) {
+    addAudienceReason(reasons, 'internal_operator_or_ci');
   }
 
   if (includesAnyToken([userAgent, ...identityValues], [
@@ -419,7 +532,61 @@ function classifyTelemetryAudience(entry = {}, raw = {}) {
   };
 }
 
-function sanitizeTelemetryPayload(payload = {}, headers = {}) {
+function parseTelemetryCookies(headerValue) {
+  const cookies = {};
+  const raw = normalizeText(headerValue, 4096);
+  if (!raw) return cookies;
+  for (const chunk of raw.split(';')) {
+    const [name, ...rest] = chunk.split('=');
+    const key = normalizeText(name, 128);
+    if (!key) continue;
+    const value = normalizeText(rest.join('='), 512);
+    if (!value) continue;
+    try {
+      cookies[key] = decodeURIComponent(value);
+    } catch {
+      cookies[key] = value;
+    }
+  }
+  return cookies;
+}
+
+function inferCampaignVariant(raw = {}, cookies = {}, eventType = '') {
+  const explicit = pickFirstText(
+    raw.campaignVariant,
+    raw.variant,
+    cookies.thumbgate_campaign_variant,
+    cookies.tg_var
+  );
+  if (explicit) return explicit;
+  if (!isCheckoutStartEvent(eventType) && !isMarketingClickEvent(eventType)) {
+    return null;
+  }
+  const byOfferOrPlan = pickFirstText(
+    raw.offerCode,
+    raw.offer,
+    raw.coupon,
+    raw.planId,
+    raw.linkSlug,
+    raw.destinationSlug
+  );
+  if (byOfferOrPlan) return byOfferOrPlan.toLowerCase();
+  const campaign = pickFirstText(raw.utmCampaign, raw.campaign);
+  if (campaign && campaign.toLowerCase() !== 'organic') {
+    return campaign.toLowerCase();
+  }
+  const cta = pickFirstText(raw.ctaId);
+  if (cta) return cta.toLowerCase();
+  const pathText = (pickFirstText(raw.destinationPath, raw.page, raw.landingPath, raw.path) || '').toLowerCase();
+  if (pathText.includes('bundle-49') || pathText.includes('bundle_49')) return 'bundle_49';
+  if (pathText.includes('pro-direct') || pathText.includes('pro_direct')) return 'pro_direct';
+  if (pathText.includes('playbook')) return 'playbook_999';
+  if (pathText.includes('diagnostic')) return 'sprint_diagnostic_499';
+  if (pathText.includes('checkout/pro')) return 'pro_checkout';
+  return isCheckoutStartEvent(eventType) ? 'direct_checkout' : null;
+}
+
+function sanitizeTelemetryPayload(payload = {}, headers = {}, options = {}) {
   const envelope = payload && typeof payload === 'object' ? payload : {};
   const nestedProps = envelope.props
     && typeof envelope.props === 'object'
@@ -429,6 +596,7 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
   // Browser analytics libraries conventionally wrap event properties in
   // `props`. Flatten that envelope while letting explicit top-level fields win.
   const raw = { ...nestedProps, ...envelope };
+  const cookies = parseTelemetryCookies(headers?.cookie || headers?.Cookie);
   const clientType = inferClientType(raw);
   const eventType = inferEventType(raw, clientType);
   const source = pickFirstText(raw.source, raw.utmSource, clientType === 'cli' ? 'cli' : 'direct');
@@ -437,6 +605,7 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
   const utmCampaign = pickFirstText(raw.utmCampaign, raw.campaign, clientType === 'web' ? 'organic' : null);
   const referrer = pickFirstText(raw.referrer, headers.referer, headers.referrer);
   const referrerHost = parseReferrerHost(referrer);
+  const campaignVariant = inferCampaignVariant(raw, cookies, eventType);
   const reasonCode = pickFirstText(
     raw.reasonCode,
     raw.reason,
@@ -451,11 +620,28 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
     event: eventType,
     eventType,
     installId: pickFirstText(raw.installId),
-    visitorId: pickFirstText(raw.visitorId),
-    sessionId: pickFirstText(raw.sessionId),
-    traceId: pickFirstText(raw.traceId),
-    acquisitionId: pickFirstText(raw.acquisitionId),
-    version: pickFirstText(raw.version, raw.appVersion),
+    visitorId: pickFirstText(
+      raw.visitorId,
+      raw.visitor_id,
+      cookies.thumbgate_visitor_id,
+      cookies.tg_vid
+    ),
+    sessionId: pickFirstText(
+      raw.sessionId,
+      raw.session_id,
+      raw.visitor_session_id,
+      cookies.thumbgate_session_id,
+      cookies.tg_sid
+    ),
+    traceId: pickFirstText(raw.traceId, raw.trace_id),
+    acquisitionId: pickFirstText(
+      raw.acquisitionId,
+      raw.acquisition_id,
+      cookies.thumbgate_acquisition_id,
+      cookies.tg_aid
+    ),
+    // The CLI sends its package version as `pkgVersion`; without it every CLI ping was stored with no version.
+    version: pickFirstText(raw.version, raw.appVersion, raw.pkgVersion),
     platform: pickFirstText(raw.platform),
     nodeVersion: pickFirstText(raw.nodeVersion),
     page: pickFirstText(raw.page, raw.landingPath, raw.path),
@@ -472,7 +658,7 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
     utmContent: pickFirstText(raw.utmContent),
     utmTerm: pickFirstText(raw.utmTerm),
     creator: pickFirstText(raw.creator, raw.creatorHandle, raw.creator_handle),
-    campaignVariant: pickFirstText(raw.campaignVariant, raw.variant),
+    campaignVariant,
     offerCode: pickFirstText(raw.offerCode, raw.offer, raw.coupon),
     community: pickFirstText(raw.community, raw.subreddit),
     postId: pickFirstText(raw.postId, raw.post_id),
@@ -480,7 +666,7 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
     ctaId: pickFirstText(raw.ctaId),
     ctaPlacement: pickFirstText(raw.ctaPlacement),
     planId: pickFirstText(raw.planId),
-    segment: pickFirstText(raw.segment, raw.buyerSegment, raw.campaignVariant, raw.variant),
+    segment: pickFirstText(raw.segment, raw.buyerSegment, campaignVariant),
     experimentId: pickFirstText(raw.experimentId, raw.experiment, raw.utmCampaign),
     value: normalizeInteger(raw.value),
     currency: pickFirstText(raw.currency),
@@ -515,12 +701,36 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
     isBot: pickFirstText(raw.isBot),
     interstitialSampled: pickFirstText(raw.interstitialSampled),
     interstitialSampleRate: normalizeRate(raw.interstitialSampleRate),
+    gateId: pickFirstText(raw.gateId, raw.gate),
+    // Memory tool adoption (adapters/claude-agent-sdk/memory-tool.js): command name and sdk|mcp, never a path.
+    // The quickstart walkthrough sends demo:true so it never counts as activation.
+    demo: raw.demo === true || raw.demo === 'true' ? true : undefined,
+    toolCommand: pickFirstText(raw.toolCommand),
+    toolSurface: pickFirstText(raw.toolSurface),
+    latencyMs: normalizeInteger(raw.latencyMs),
+    signupToFirstBlockMs: normalizeInteger(raw.signupToFirstBlockMs),
+    elapsedSinceOpenMs: normalizeInteger(raw.elapsedSinceOpenMs),
+    minutesSinceInstall: normalizeFiniteNumber(raw.minutesSinceInstall),
+    minutesToFirstBlock: normalizeFiniteNumber(raw.minutesToFirstBlock),
+    daysSinceInstall: normalizeInteger(raw.daysSinceInstall),
+    visitorType: pickFirstText(raw.visitorType),
+    // AI-assistant attribution: a human who clicked through from ChatGPT, Perplexity, Claude, Gemini and the like.
+    // The page script sends its sticky session label; otherwise it comes from the referrer host and utm_source.
+    aiSource: resolveAiSource(raw, referrerHost, utmSource),
+    // An AI fetcher (ChatGPT-User, Perplexity-User, Claude-User) reading a page, from the user agent alone.
+    aiBot: classifyAiBotUserAgent(pickFirstText(raw.userAgent, headers['user-agent'])) || undefined,
+    heardFrom: normalizeHeardFrom(raw.heardFrom),
+    // First AI touch remembered in the visitor's browser (30 days, consent only): label and ISO time.
+    firstAiSource: AI_SOURCE_LABELS.has(String(raw.firstAiSource || '').toLowerCase()) ? String(raw.firstAiSource).toLowerCase() : undefined,
+    firstAiAt: normalizeIsoDate(raw.firstAiAt),
+    // Anonymous pings can send anything: keep only the known agent names.
+    agent: ['claude-code', 'cursor', 'codex', 'other'].includes(raw.agent) ? raw.agent : undefined,
     attributionTagged: Boolean(
       pickFirstText(raw.utmSource, raw.utmMedium, raw.utmCampaign, raw.utmContent, raw.utmTerm)
     ),
   };
 
-  const audience = classifyTelemetryAudience(entry, raw);
+  const audience = classifyTelemetryAudience(entry, raw, options);
   entry.audience = audience.audience;
   entry.trafficAudience = audience.audience;
   entry.audienceReasons = audience.reasons;
@@ -528,6 +738,9 @@ function sanitizeTelemetryPayload(payload = {}, headers = {}) {
   entry.isInternal = audience.isInternal;
   entry.isTest = audience.isTest;
   entry.isBotTraffic = audience.isBot;
+  // Set only by the server for events that arrived through the browser beacon endpoint, never from the payload, so a
+  // visitor id with a beacon event ran the page's script. Server-side page views (crawlers included) never carry it.
+  if (options.ingest === 'beacon') entry.ingest = 'beacon';
 
   return entry;
 }
@@ -540,11 +753,11 @@ function headerHasPrivacyOptOut(headers = {}) {
   return normalized['sec-gpc'] === '1' || normalized.dnt === '1';
 }
 
-function appendTelemetryEvent(feedbackDir, payload = {}, headers = {}) {
+function appendTelemetryEvent(feedbackDir, payload = {}, headers = {}, options = {}) {
   if (headerHasPrivacyOptOut(headers)) {
     return null;
   }
-  const entry = sanitizeTelemetryPayload(payload, headers);
+  const entry = { ...sanitizeTelemetryPayload(payload, headers, { ingest: options.ingest }), ...require('./project-identity').projectForRecord(payload) };
   const telemetryPath = getTelemetryPath(feedbackDir);
   fs.mkdirSync(path.dirname(telemetryPath), { recursive: true });
   fs.appendFileSync(telemetryPath, `${JSON.stringify(entry)}\n`, 'utf-8');
@@ -552,6 +765,25 @@ function appendTelemetryEvent(feedbackDir, payload = {}, headers = {}) {
 }
 
 const DEFAULT_BOUNDED_TELEMETRY_TAIL_BYTES = 8 * 1024 * 1024;
+const WINDOW_TELEMETRY_TAIL_BYTES = Object.freeze({
+  today: 8 * 1024 * 1024,
+  '7d': 16 * 1024 * 1024,
+  '30d': 32 * 1024 * 1024,
+  '90d': 64 * 1024 * 1024,
+});
+
+// The unbounded (lifetime) window must read at least as much as any bounded window. Left
+// without a budget, readTextTail() fell back to a 4 MB tail on logs over 64 MB, so lifetime
+// visitors (1,950) came out below 30-day visitors (13,947) in production.
+const LIFETIME_TELEMETRY_TAIL_BYTES = Math.max(...Object.values(WINDOW_TELEMETRY_TAIL_BYTES));
+
+function resolveBoundedTelemetryTailBytes(analyticsWindow, options = {}) {
+  const explicit = Number(options.telemetryTailBytes);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const windowKey = analyticsWindow?.window;
+  if (windowKey === 'lifetime') return LIFETIME_TELEMETRY_TAIL_BYTES;
+  return WINDOW_TELEMETRY_TAIL_BYTES[windowKey] || DEFAULT_BOUNDED_TELEMETRY_TAIL_BYTES;
+}
 
 // Delegates to readTextTail(), which applies an UNCONDITIONAL full-read ceiling
 // and drops the partial first line after a mid-file seek.
@@ -587,7 +819,9 @@ function parseTelemetryLines(raw) {
     .map((line) => {
       try {
         const parsed = JSON.parse(line);
-        const normalized = sanitizeTelemetryPayload(parsed);
+        const normalized = sanitizeTelemetryPayload(parsed, {}, {
+          persistedAudienceReasons: parsed?.audienceReasons,
+        });
         return {
           ...normalized,
           receivedAt: pickFirstText(parsed.receivedAt, parsed.timestamp) || normalized.receivedAt,
@@ -742,7 +976,7 @@ function summarizeExternalTrafficQuality(events) {
       incrementCounter(pageViewsByTrafficChannel, entry.trafficChannel);
     }
 
-    if (isMarketingClickEvent(eventType)) {
+    if (isMarketingClickEvent(eventType) && !isDirectStripeBeacon(entry)) {
       externalCtaClicks += 1;
     }
 
@@ -814,9 +1048,7 @@ function summarizeExternalTrafficQuality(events) {
 
 function getTelemetrySummary(feedbackDir, options = {}) {
   const analyticsWindow = resolveAnalyticsWindow(options);
-  const telemetryLoadOptions = analyticsWindow.bounded
-    ? { maxBytes: Number(options.telemetryTailBytes || DEFAULT_BOUNDED_TELEMETRY_TAIL_BYTES) }
-    : {};
+  const telemetryLoadOptions = { maxBytes: resolveBoundedTelemetryTailBytes(analyticsWindow, options) };
   // readTextTail() applies an unconditional ceiling even for the unbounded
   // ("lifetime") window, so a large enough telemetry log is read as a tail.
   // Carry that fact through instead of presenting a tail as complete history.
@@ -833,6 +1065,12 @@ function getTelemetrySummary(feedbackDir, options = {}) {
   const webSessions = new Set();
   const webCheckoutStarters = new Set();
   const cliInstalls = new Set();
+  // Quick-start funnel: installs that ran `thumbgate init`, and installs whose
+  // `thumbgate doctor` later reported ready (cli_doctor_pass).
+  // A doctor pass counts only when it comes at or after that install's first init.
+  const quickStartInitAt = new Map();
+  const quickStartDoctorPassInstalls = new Set();
+  let quickStartSeq = 0;
   const pageViewsBySource = {};
   const pageViewsByCampaign = {};
   const pageViewsByPath = {};
@@ -881,6 +1119,9 @@ function getTelemetrySummary(feedbackDir, options = {}) {
   let ctaClicks = 0;
   let ctaImpressions = 0;
   let checkoutStarts = 0;
+  let qualifiedCancelPageViews = 0;
+  const checkoutStartCandidates = [];
+  const visitorWebEventCounts = new Map();
   let diagnosticCheckoutStarts = 0;
   let checkoutInterstitialViews = 0;
   let checkoutBotDeflections = 0;
@@ -921,8 +1162,16 @@ function getTelemetrySummary(feedbackDir, options = {}) {
   const chatgptActionsByEndpoint = {};
   const chatgptActionsByStatus = {};
   const chatgptActionsByDecisionMode = {};
+  const memoryToolInstalls = new Set();
+  const memoryToolByCommand = {};
+  const memoryToolBySurface = {};
 
   for (const entry of events) {
+    if ((entry.eventType || entry.event) === 'memory_tool_used') {
+      if (entry.installId) memoryToolInstalls.add(entry.installId);
+      incrementCounter(memoryToolByCommand, entry.toolCommand || 'unknown');
+      incrementCounter(memoryToolBySurface, entry.toolSurface || 'unknown');
+    }
     incrementCounter(byClientType, entry.clientType || entry.client || 'unknown');
     incrementCounter(byEventType, entry.eventType || entry.event || 'unknown');
     if (!latestSeenAt || String(entry.receivedAt || '') > latestSeenAt) {
@@ -933,6 +1182,9 @@ function getTelemetrySummary(feedbackDir, options = {}) {
       webEvents += 1;
       const visitorKey = pickFirstText(entry.visitorId, entry.installId, entry.sessionId);
       if (visitorKey) webVisitors.add(visitorKey);
+      if (visitorKey) {
+        visitorWebEventCounts.set(visitorKey, (visitorWebEventCounts.get(visitorKey) || 0) + 1);
+      }
       if (entry.sessionId) webSessions.add(entry.sessionId);
       if (entry.visitorId) webEventsWithVisitorId += 1;
       if (entry.sessionId) webEventsWithSessionId += 1;
@@ -952,7 +1204,7 @@ function getTelemetrySummary(feedbackDir, options = {}) {
         if (entry.attributionTagged) attributedPageViews += 1;
       }
 
-      if (isMarketingClickEvent(entry.eventType || entry.event)) {
+      if (isMarketingClickEvent(entry.eventType || entry.event) && !isDirectStripeBeacon(entry)) {
         ctaClicks += 1;
         incrementCounter(ctaClicksBySource, entry.source);
         incrementCounter(ctaClicksByCampaign, entry.utmCampaign);
@@ -975,7 +1227,7 @@ function getTelemetrySummary(feedbackDir, options = {}) {
         checkoutBotDeflections += 1;
       }
 
-      if ((entry.eventType || entry.event) === 'checkout_interstitial_cta_clicked') {
+      if ((entry.eventType || entry.event) === 'checkout_interstitial_cta_clicked' && !isDirectStripeBeacon(entry)) {
         checkoutInterstitialClicks += 1;
         if (entry.ctaId === 'pro_checkout_confirmed') {
           checkoutInterstitialProConfirms += 1;
@@ -990,8 +1242,16 @@ function getTelemetrySummary(feedbackDir, options = {}) {
         }
       }
 
+      if (isInterstitialPayHop(entry)) {
+        checkoutInterstitialClicks += 1;
+        checkoutInterstitialProConfirms += 1;
+      }
+
       if (isCheckoutStartEvent(entry.eventType || entry.event)) {
         checkoutStarts += 1;
+        if ((entry.audience || 'external') === 'external') {
+          checkoutStartCandidates.push(entry);
+        }
         if ((entry.eventType || entry.event) === 'diagnostic_checkout_confirmed') {
           diagnosticCheckoutStarts += 1;
         }
@@ -1029,6 +1289,9 @@ function getTelemetrySummary(feedbackDir, options = {}) {
 
       if ((entry.eventType || entry.event) === 'checkout_cancel_page_view') {
         checkoutCancelPageViews += 1;
+        if ((entry.audience || 'external') === 'external') {
+          qualifiedCancelPageViews += 1;
+        }
       }
 
       if ((entry.eventType || entry.event) === 'checkout_paid_confirmed') {
@@ -1126,6 +1389,20 @@ function getTelemetrySummary(feedbackDir, options = {}) {
 
     if ((entry.clientType || entry.client) === 'cli') {
       if (entry.installId) cliInstalls.add(entry.installId);
+      const cliEvent = entry.eventType || entry.event;
+      if (entry.installId && (cliEvent === 'cli_init' || cliEvent === 'cli_doctor_pass')) {
+        // Order by event time; fall back to log order when a row has no usable time.
+        quickStartSeq += 1;
+        const parsed = Date.parse(entry.receivedAt || entry.timestamp || '');
+        const at = Number.isFinite(parsed) ? parsed : quickStartSeq;
+        if (cliEvent === 'cli_init') {
+          if (!quickStartInitAt.has(entry.installId) || at < quickStartInitAt.get(entry.installId)) {
+            quickStartInitAt.set(entry.installId, at);
+          }
+        } else if (quickStartInitAt.has(entry.installId) && at >= quickStartInitAt.get(entry.installId)) {
+          quickStartDoctorPassInstalls.add(entry.installId);
+        }
+      }
       incrementCounter(cliByPlatform, entry.platform);
       incrementCounter(cliByVersion, entry.version);
     }
@@ -1217,6 +1494,7 @@ function getTelemetrySummary(feedbackDir, options = {}) {
       pageViews,
       ctaClicks,
       checkoutStarts,
+      qualifiedCheckoutStarts: countNonBurstCheckoutStarts(checkoutStartCandidates, visitorWebEventCounts),
       diagnosticCheckoutStarts,
       checkoutInterstitialViews,
       checkoutBotDeflections,
@@ -1231,6 +1509,7 @@ function getTelemetrySummary(feedbackDir, options = {}) {
       checkoutAbandoned,
       checkoutSuccessPageViews,
       checkoutCancelPageViews,
+      qualifiedCancelPageViews,
       checkoutPaidConfirmations,
       checkoutPending,
       checkoutLookupFailures,
@@ -1259,8 +1538,18 @@ function getTelemetrySummary(feedbackDir, options = {}) {
     cli: {
       uniqueInstalls: cliInstalls.size,
       initPings: byEventType.cli_init || 0,
+      quickStart: (() => {
+        const completed = quickStartDoctorPassInstalls.size;
+        return {
+          initInstalls: quickStartInitAt.size,
+          doctorPassInstalls: completed,
+          completionRate: safeRate(completed, quickStartInitAt.size),
+        };
+      })(),
       byPlatform: cliByPlatform,
       byVersion: cliByVersion,
+      // Claude memory tool adoption: installs that ran at least one memory command (one ping per command per process).
+      memoryTool: { uniqueInstalls: memoryToolInstalls.size, byCommand: memoryToolByCommand, bySurface: memoryToolBySurface },
     },
     chatgpt: {
       gptOpens,
@@ -1328,6 +1617,63 @@ function getTelemetrySummary(feedbackDir, options = {}) {
 function getTopCounterEntry(counter) {
   return Object.entries(counter || {})
     .sort((a, b) => b[1] - a[1])[0] || null;
+}
+
+function countNonBurstCheckoutStarts(entries = [], visitorWebEventCounts = new Map()) {
+  if (entries.length < 2) return entries.length;
+  const buckets = new Map();
+  const timedRows = [];
+  entries.forEach((entry, idx) => {
+    const ms = Date.parse(entry.receivedAt || entry.timestamp || '');
+    if (!Number.isFinite(ms)) return;
+    const identity = pickFirstText(
+      entry.visitorId,
+      entry.sessionId,
+      entry.acquisitionId,
+      entry.installId && entry.installId !== 'unknown' ? entry.installId : null
+    ) || '__anon__';
+    const ctaId = entry.ctaId || entry.linkSlug || entry.page || '';
+    const totalEvents = identity === '__anon__' ? 0 : (visitorWebEventCounts.get(identity) || 0);
+    const row = { idx, ms, identity, ctaId, totalEvents };
+    if (!buckets.has(identity)) buckets.set(identity, []);
+    buckets.get(identity).push(row);
+    timedRows.push(row);
+  });
+  const excluded = new Set();
+  for (const [identity, rows] of buckets.entries()) {
+    if (rows.length < 3) continue;
+    rows.sort((a, b) => a.ms - b.ms);
+    for (let i = 0; i < rows.length; i += 1) {
+      const cluster = [rows[i]];
+      for (let j = i + 1; j < rows.length; j += 1) {
+        if (rows[j].ms - rows[i].ms > 60 * 1000) break;
+        cluster.push(rows[j]);
+      }
+      const distinctTargets = new Set(cluster.map((row) => row.ctaId).filter(Boolean));
+      if (cluster.length >= 3 && (distinctTargets.size >= 2 || identity === '__anon__')) {
+        for (const row of cluster) excluded.add(row.idx);
+      }
+    }
+  }
+  const ephemeralRows = timedRows
+    .filter((row) => (
+      !excluded.has(row.idx) &&
+      row.totalEvents <= 1 &&
+      (buckets.get(row.identity)?.length || 0) <= 1
+    ))
+    .sort((a, b) => a.ms - b.ms);
+  for (let i = 0; i < ephemeralRows.length; i += 1) {
+    const sweep = [ephemeralRows[i]];
+    for (let j = i + 1; j < ephemeralRows.length; j += 1) {
+      if (ephemeralRows[j].ms - ephemeralRows[i].ms > 60 * 1000) break;
+      sweep.push(ephemeralRows[j]);
+    }
+    const distinctTargets = new Set(sweep.map((row) => row.ctaId).filter(Boolean));
+    if (sweep.length >= 3 && distinctTargets.size >= 3) {
+      for (const row of sweep) excluded.add(row.idx);
+    }
+  }
+  return entries.length - excluded.size;
 }
 
 function getTelemetryAnalytics(feedbackDir, options = {}) {
@@ -1402,6 +1748,7 @@ function getTelemetryAnalytics(feedbackDir, options = {}) {
     ctas: {
       totalClicks: summary.web.ctaClicks,
       checkoutStarts: summary.web.checkoutStarts,
+      qualifiedCheckoutStarts: summary.web.qualifiedCheckoutStarts,
       diagnosticCheckoutStarts: summary.web.diagnosticCheckoutStarts,
       checkoutInterstitialViews: summary.web.checkoutInterstitialViews,
       checkoutBotDeflections: summary.web.checkoutBotDeflections,
@@ -1418,6 +1765,7 @@ function getTelemetryAnalytics(feedbackDir, options = {}) {
       ctaImpressions: summary.web.ctaImpressions,
       successPageViews: summary.web.checkoutSuccessPageViews,
       cancelPageViews: summary.web.checkoutCancelPageViews,
+      qualifiedCancelPageViews: summary.web.qualifiedCancelPageViews,
       paidConfirmations: summary.web.checkoutPaidConfirmations,
       sessionPending: summary.web.checkoutPending,
       lookupFailures: summary.web.checkoutLookupFailures,
@@ -1542,9 +1890,80 @@ function getTelemetryAnalytics(feedbackDir, options = {}) {
 }
 
 const appendTelemetryPing = appendTelemetryEvent;
+/**
+ * Forward telemetry pings to another ThumbGate host.
+ *
+ * Older CLI installs send pings to the legacy Railway host. That host sets
+ * THUMBGATE_TELEMETRY_FORWARD_URL so each ping it receives is also posted to
+ * the production host the funnel reads. Forwarding is best effort: it never
+ * delays or fails the original 204, and a forwarded ping is never forwarded
+ * again (loop guard header).
+ */
+
+const FORWARDED_HEADER = 'x-thumbgate-forwarded';
+const FORWARD_TIMEOUT_MS = 3000;
+// Headers the ingest reads: user agent and referrer for the record, DNT and
+// Sec-GPC for the privacy opt-out.
+const PASSED_HEADERS = ['user-agent', 'referer', 'referrer', 'dnt', 'sec-gpc'];
+
+function resolveForwardUrl(env = process.env) {
+  const raw = String(env.THUMBGATE_TELEMETRY_FORWARD_URL || '').trim();
+  if (!raw) return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+    return url;
+  } catch {
+    return null;
+  }
+}
+
+function shouldForward(headers = {}, env = process.env) {
+  if (headers[FORWARDED_HEADER]) return false;
+  return Boolean(resolveForwardUrl(env));
+}
+
+function forwardTelemetryPing(payload, headers = {}, options = {}) {
+  const env = options.env || process.env;
+  if (!shouldForward(headers, env)) return Promise.resolve({ forwarded: false, reason: 'disabled' });
+  const url = resolveForwardUrl(env);
+  const body = JSON.stringify(payload && typeof payload === 'object' ? payload : {});
+  const outHeaders = {
+    'Content-Type': 'application/json',
+    'Content-Length': Buffer.byteLength(body),
+    [FORWARDED_HEADER]: '1',
+  };
+  for (const name of PASSED_HEADERS) {
+    if (headers[name]) outHeaders[name] = String(headers[name]);
+  }
+  const transport = options.transport || (url.protocol === 'http:' ? http : https);
+  const timeoutMs = options.timeoutMs || FORWARD_TIMEOUT_MS;
+  return new Promise((resolve) => {
+    let settled = false;
+    const done = (result) => { if (!settled) { settled = true; resolve(result); } };
+    try {
+      const req = transport.request(url, { method: 'POST', headers: outHeaders, timeout: timeoutMs }, (res) => {
+        res.resume();
+        res.on('end', () => done({ forwarded: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode }));
+        res.on('error', () => done({ forwarded: false, reason: 'response_error' }));
+      });
+      req.on('timeout', () => { req.destroy(); done({ forwarded: false, reason: 'timeout' }); });
+      req.on('error', () => done({ forwarded: false, reason: 'request_error' }));
+      req.end(body);
+    } catch {
+      done({ forwarded: false, reason: 'request_error' });
+    }
+  });
+}
+
 
 module.exports = {
+  TELEMETRY_FORWARDED_HEADER: FORWARDED_HEADER,
+  resolveTelemetryForwardUrl: resolveForwardUrl,
+  shouldForwardTelemetry: shouldForward,
+  forwardTelemetryPing,
   TELEMETRY_FILE_NAME,
+  CHECKOUT_START_EVENT_TYPES,
   sanitizeTelemetryPayload,
   classifyTelemetryAudience,
   headerHasPrivacyOptOut,
@@ -1556,4 +1975,8 @@ module.exports = {
   getTelemetryAnalytics,
   getTelemetrySummary,
   inferTrafficChannel,
+  HEARD_FROM_OPTIONS,
+  isMarketingClickEvent,
+  isCheckoutStartEvent,
+  isDirectStripeBeacon,
 };

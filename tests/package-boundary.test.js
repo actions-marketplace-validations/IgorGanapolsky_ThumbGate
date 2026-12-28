@@ -73,27 +73,43 @@ function collectStaticRuntimeDependencies(entryFile, packagedFiles) {
 
 test('npm package excludes generated runtime state from included directories', () => {
   const runtimeDb = path.join(root, 'scripts', 'social-analytics', 'db', 'package-leak-test.sqlite');
-  const pycacheDir = path.join(root, 'scripts', '__pycache__');
-  const pycacheFile = path.join(pycacheDir, 'package_leak_test.cpython-314.pyc');
+  const cacheDirs = ['scripts/__pycache__', 'adapters/claude-agent-sdk/__pycache__'];
+  const bytecode = cacheDirs.map((dir) => `${dir}/package_leak_test.${process.pid}.pyc`);
 
   fs.mkdirSync(path.dirname(runtimeDb), { recursive: true });
-  fs.mkdirSync(pycacheDir, { recursive: true });
   fs.writeFileSync(runtimeDb, 'local sqlite state must not ship\n');
-  fs.writeFileSync(pycacheFile, 'compiled bytecode must not ship\n');
-
   try {
+    for (const file of bytecode) {
+      fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+      fs.writeFileSync(path.join(root, file), 'compiled bytecode must not ship\n');
+    }
     const files = npmPackFiles();
     assert.equal(files.includes('scripts/social-analytics/db/package-leak-test.sqlite'), false);
-    assert.equal(files.includes('scripts/__pycache__/package_leak_test.cpython-314.pyc'), false);
+    for (const file of bytecode) assert.equal(files.includes(file), false, file);
   } finally {
     fs.rmSync(runtimeDb, { force: true });
-    fs.rmSync(pycacheFile, { force: true });
-    try {
-      fs.rmdirSync(pycacheDir);
-    } catch {
-      // Keep the directory if a developer has other local bytecode files.
+    for (const file of bytecode) {
+      fs.rmSync(path.join(root, file), { force: true });
+      try {
+        fs.rmdirSync(path.dirname(path.join(root, file)));
+      } catch {
+        // Keep the directory if a developer has other local bytecode files.
+      }
     }
   }
+});
+
+test('npm package ships the OpenAPI spec from config/ and keeps repo-only pages out', () => {
+  const files = npmPackFiles();
+  // Root cleanup round 5 (docs/designs/2026-12-16-root-cleanup-round-5.md).
+  assert.ok(files.includes('config/openapi/openapi.yaml'), 'config/openapi/openapi.yaml must ship');
+  assert.ok(!files.includes('openapi/openapi.yaml'), 'the old root openapi/ path must not ship');
+  for (const fixture of ['golden', 'holdout']) {
+    assert.ok(!files.includes(`config/evals/retrieval-ranking-${fixture}-gates.json`));
+  }
+  assert.ok(files.includes('scripts/evolution-loop.js'));
+  assert.ok(!files.includes('docs/specs/README.md'), 'the docs/specs index must not ship');
+  assert.deepEqual(files.filter((file) => file.startsWith('src/static/')), []);
 });
 
 test('npm package ships static dependencies needed for packaged entrypoints', () => {
@@ -127,7 +143,16 @@ test('API runtime declares its YAML parser as a production dependency', () => {
 test('npm package ships a slim runtime boundary instead of repo/dev surfaces', () => {
   const manifest = npmPackManifest();
   const files = manifest.files;
+  // Keep the existing 849-file budget for everything outside the label command.
+  const labelAssets = [
+    'scripts/action-labels.js',
+    'evals/corpus/cases.jsonl',
+    'evals/corpus/LICENSE',
+    'evals/corpus/README.md',
+  ];
   const requiredRuntimeFiles = [
+    ...labelAssets,
+    'scripts/risk-guard.js', // risk-scorer.js loads this at startup (#6476).
     'src/index.js',
     'src/api/server.js',
     'bin/cli.js',
@@ -189,7 +214,11 @@ test('npm package ships a slim runtime boundary instead of repo/dev surfaces', (
     'scripts/social-analytics/',
     'scripts/content-engine/',
   ];
+  // 2026-11-15: 15 scripts left this list because bin/cli.js requires them; without them npx gate-check errors (see tests/packed-cli-require-closure.test.js).
   const forbiddenFiles = [
+    'scripts/thumbgate-daily-discoveries-publish.js',
+    'scripts/thumbgate-daily-discoveries-publish.sh',
+    'scripts/install-thumbgate-daily-publish-launchd.sh',
     'bin/memory.sh',
     'bin/obsidian-sync.sh',
     'scripts/autonomous-workflow.js',
@@ -199,34 +228,18 @@ test('npm package ships a slim runtime boundary instead of repo/dev surfaces', (
     // (X/Twitter retired from active distribution 2026-04-20).
     'scripts/reddit-dm-outreach.js',
     'scripts/reddit-monitor-cron.sh',
-    'sales/apollo-buyer-search.json',
+    'docs/commercial/sales/apollo-buyer-search.json',
     'scripts/perplexity-command-center.js',
-    'scripts/perplexity-marketing.js',
     'scripts/build-claude-mcpb.js',
     'scripts/build-codex-plugin.js',
-    'scripts/analytics-report.js',
-    'scripts/billing-setup.js',
-    'scripts/creator-campaigns.js',
-    'scripts/daemon-manager.js',
-    'scripts/dispatch-brief.js',
-    'scripts/distribution-surfaces.js',
-    'scripts/funnel-analytics.js',
-    'scripts/operational-dashboard.js',
-    'scripts/operational-summary.js',
-    'scripts/optimize-context.js',
-    'scripts/pulse.js',
     'scripts/session-episode-store.js',
     'scripts/session-health-sensor.js',
     'scripts/webhook-delivery.js',
     'scripts/managed-lesson-agent.js',
-    'scripts/operator-artifacts.js',
     'scripts/org-dashboard.js',
     'scripts/reflector-agent.js',
-    'scripts/session-report.js',
     'scripts/swarm-coordinator.js',
-    'scripts/delegation-runtime.js',
     'scripts/hosted-job-launcher.js',
-    'scripts/intent-router.js',
     'scripts/workflow-sprint-intake.js',
     // Repository-only GitHub preview; no npm runtime or hosted page references it.
     'public/assets/brand/github-social-preview.png',
@@ -493,15 +506,151 @@ test('npm package ships a slim runtime boundary instead of repo/dev surfaces', (
   // 534 -> 536: openui-catalog-compose-honesty.js + skill — OpenUI FORMAT steal.
   // 536 -> 538: cobble-hot-store-split.js + skill — CobbleDB FORMAT steal.
   // 538 -> 540: token-shunt-honesty.js + skill — Spotify Portal/shunt FORMAT.
-  // 540 -> 542: typesafe-typed-questions.js + skill — TypeSafe FORMAT steal.
+  // 540 -> 542: a typed-questions script + skill (removed 2026-12-11, AGENT-3852).
   // 542 -> 544: colab-compute-honesty.js + skill — Colab /signup CU honesty.
   // 544 -> 546: deeppattern-discipline-honesty.js + skill — DeepPattern layer-check + evidence-closeout.
   // 546 -> 548: ci-gha-buildkite-patterns.js + skill — Buildkite FORMAT on GHA.
   // 548 -> 549 (2026-09-18): src/integrations/ideabrowser-connector.js (IdeaBrowser connector #3823).
   // 551 -> 553 (2026-09-22): llm-obs-honesty.js + skill — successor of DIRTY #3885.
   // 553 -> 563 (2026-09-23): daily discoveries publishing engine + launchd installer + 3 skills + blog html (1.37.3).
-    manifest.fileCount <= 563,
-    `npm package should stay <= 563 files, got ${manifest.fileCount}`
+  // 563 -> 565 (2026-09-28): scripts/halo-trace-optimizer.js + skill (HALO trace-to-fix FORMAT steal).
+  // 565 -> 567 (2026-09-29): scripts/infoq-architect-honesty.js + skill (InfoQ architect FORMAT steal).
+  // 567 -> 568 (2026-09-29): public/blog/2026-09-28-pretool-secret-deny.html
+  // 570 -> 572 (2026-10-01): scripts/salt-code-policy-honesty.js + skill (Salt Code 40-policy FORMAT steal).
+  // 572 -> 573 (2026-10-01): public/blog/2026-10-01-model-distress-relief-seeking-firewall.html
+  // 573 -> 576 (2026-10-01): scripts/model-distress-doctor.js, scripts/model-distress-detector.js, .agents/skills/model-distress-governance/
+  // 576 -> 580 (2026-10-01): scripts/tailscale-p2p-doctor.js, adapters/tailscale/ (TAILSCALE.md, config.toml, .mcp.json)
+  // 576 -> 580 (2026-10-01): scripts/tailscale-p2p-doctor.js, adapters/tailscale/ (TAILSCALE.md, config.toml, .mcp.json)
+  // 580 -> 582 (2026-10-02): public/onboarding.html (1-click multi-agent onboarding portal) + public/blog/2026-10-02-salt-code-honest-steal-40-guardrails.html (Salt Code 40-policy FORMAT steal)
+  // 582 -> 583 (2026-09-30): scripts/rrsi-doctor.js (arXiv:2609.24972 agent harness self-improvement regularization).
+  // 583 -> 589 (2026-10-01): public/blog/2026-10-01-aws-strands-harness-token-firewall.html, adapters/strands/ (middleware, md), scripts/strands-harness-doctor.js, .agents/skills/aws-strands-harness-not-clone/ + skills/aws-strands-harness-not-clone/
+  // 589 -> 590 (2026-10-02): adapters/strands/config.json (AWS Strands harness config)
+  // 592 -> 594 (2026-10-06): scripts/vulnerability-pre-action-diode.js + scripts/triage-savings-calculator.js (WHOOP / TNS vulnerability diode)
+    // Two runtime files restore the optional scoped lesson graph.
+    // 599 -> 601 (2026-10-09): scripts/fiddler-control-plane-honesty.js + .agents/skills/fiddler-control-plane-honesty/
+    // 601 -> 612 (2026-10-09): Strands Box diode/decider, gaming pages, ActiveSaddler, WinDbg, multi-harness, Third-Author, EmbeddingGemma (+11)
+    // 612 -> 619: three recovered command/skill pairs and session-interactivity.js (+7).
+    // 621 -> 641 (2026-10-15): operator framework landing, blog posts, policy packs, and continuity pages (+20).
+    // 641 -> 650 (2026-11-05): HotData DB integration adapters, Google Universal Cart spend firewall, and scripts/verified-lessons.js (+9).
+    // 650 -> 652 (2026-11-11): scripts/project-scope.js (required by the PreToolUse hook and lesson retrieval) and scripts/backfill-lesson-scopes.js (tags existing lessons with their repo) (+2).
+    // 652 -> 653 (2026-11-11): src/openshell-lovable-engine.js (+1).
+    // 653 -> 655 (2026-11-12): scripts/brand-standards-gate.js + config/brand-standards.json for Adobe MAX Brand Intelligence and voice gating (+2).
+    // 655 -> 656 (2026-11-14): public/project-switcher.js for the project-scoped dashboard (+1).
+    // 692 -> 693 (2026-11-18): scripts/utm-source-summary.js (GET /v1/analytics/sources)
+    // 690 -> 692 (2026-11-18): scripts/checkout-human-gate.js (required by src/api/server.js, the human-click checkout gate)
+    // and scripts/cap-hit-counter.js (required by scripts/auto-promote-gates.js; it was missing from `files`) (+2).
+    // 693 -> 695 (2026-11-19): public/preview.html and public/js/connect-panel.js (free preview, connect panel) (+2).
+    // 695 -> 696 (2026-11-19): scripts/first-block-upsell.js (required by scripts/gates-engine.js, first-block upgrade line) (+1).
+    // 696 -> 700 (2026-11-19): scripts/owner-telemetry.js, ops-log.js, ops-report.js, checkout-session-count.js (required by owner-admin.js and server.js) (+3).
+    // 700 -> 701 (2026-11-24): scripts/owner-alerts.js (required by the packaged scripts/owner-admin.js).
+    // 701 -> 704 (2026-11-24): scripts/cost-meter.js (required by src/api/server.js), scripts/unit-economics.js
+    // and config/unit-costs.json (its rate card), for the owner console's unit economics (+3).
+    // 704 -> 708 (2026-11-25): config/gates/profiles/private-owner.json and public/pilot.html (landed after
+    // 1.40.14), plus scripts/recent-commands.js (required by gates-engine.js) and scripts/lesson-effect.js
+    // (required by statusline-human-counts.js) and scripts/pilot-request.js (required by src/api/server.js),
+    // and scripts/checkout-price-guard.js (required by scripts/billing.js), which were missing from `files` (+6).
+    // 712 -> 715 (2026-11-25): canary-gate.js, boundary-check.js, prompt-risk-lint.js (AGENT-3667 item J).
+    // 710 -> 711 (2026-11-25): config/gates/profiles/shared-tree.json, the opt-in shared-tree gate profile (bb6208a).
+    // 723 -> 724 (2026-11-25): scripts/clarity.js (required by src/api/server.js and owner-admin.js: Microsoft Clarity tag and export) (+1).
+    // 724 -> 725 (2026-11-25): scripts/deploy-proof-gate.js (required by scripts/hook-stop-anti-claim.js) (+1).
+    // 725 -> 726 (2026-11-25): public/udemy.html, the thumbgate.ai/udemy landing page (AGENT-3667) (+1).
+    // 726 -> 727 (2026-11-25): scripts/delete-equivalence.js, a learned delete also denies the same delete written in Python (AGENT-3667) (+1).
+    // 727 -> 728 (2026-11-25): scripts/cursor-self-heal.js (adds the thumbs-down loop to old Cursor installs).
+    // 728 -> 729 (2026-11-25): src/api/security-headers.js, baseline security headers on every response (+1).
+    // 729 -> 730 (2026-11-25): public/host-matrix.html (a1844d0) added to package.json files (+1).
+    // 730 -> 731 (2026-11-25): public/demo.html, the chaptered thumbgate.ai/demo walkthrough (PR 5271) (+1).
+    // 731 -> 732 (2026-11-25): scripts/assurance-report.js, the assurance-report CLI command (+1).
+    // 732 -> 733 (2026-11-26): scripts/staged-secret-gate.js, a git commit with a secret staged is denied (+1).
+// 733 -> 734 (2026-11-27): scripts/transcript-incident.js, the thumbed-down action and turns for DPO pairs (+1).
+    // 735 -> 736 (2026-11-27): scripts/ga-tag.js, the GA4 funnel tag on every public page (+1).
+    // 734 -> 735 (2026-11-27): scripts/data-control-report.js, the `thumbgate control` command (+1).
+    // 736 -> 737 (2026-11-27): scripts/cloud-rules-export.js, `thumbgate export-rules` for cloud agents (+1).
+    // 737 -> 738 (2026-11-27): scripts/pii-scanner.js, which cloud-rules-export.js requires (+1).
+    // 738 -> 740 (2026-11-27): scripts/skill-shell-gate.js and scripts/gate-check-core.js, the PreSkillShellCommand hook (PR 5331) (+2).
+    // 740 -> 741 (2026-11-27): scripts/decision-check.js, the `npx thumbgate decision-check` dry run of the default gates (PR 5343) (+1).
+    // 741 -> 742 (2026-11-28): scripts/self-improve.js, the `thumbgate improve` self-improvement cycle (+1).
+    // 742 -> 743 (2026-11-28): scripts/rule-mutation.js, reworded-variant testing for learned rules (+1).
+    // 743 -> 748 (2026-11-28): adapters/claude-agent-sdk (index.js, index.d.ts, bridge.js, Python helper, README) (+5).
+    // 748 -> 750 (2026-11-28): scripts/verify-stop.js and scripts/ralph-init.js (verify Stop hook, Ralph starter) (+2).
+    // 750 -> 751 (2026-11-28): scripts/hosted-feedback-sync.js, `thumbgate sync-hosted` pulls hosted-connector feedback (+1).
+    // 751 -> 752 (2026-11-28): scripts/hook-coexistence-doctor.js, `thumbgate doctor` warns when another PreToolUse hook can rewrite an allowed command (+1).
+    // 752 -> 753 (2026-11-30): scripts/streamed-memory-scan.js, opt-in streamed lesson retrieval (+1).
+    // 753 -> 755 (2026-11-30): scripts/person-approval.js ("approve <file>" typed by the person) and scripts/thumbs-up-pattern.js (a bare thumbs-up saves the approved turn) (+2).
+    // 755 -> 757 (2026-12-01): scripts/mailer/sendpulse-sync.js (server adds signups to the SendPulse onboarding list) and public/assets/partners/sendpulse-logo.svg (footer credit on / and /pricing) (+2).
+    // 757 -> 758 (2026-12-01): scripts/proof-scorecard.js, the `thumbgate scorecard` CLI.
+    // 758 -> 761 (2026-12-01): scripts/lesson-to-check.js, warn-budget.js and feedback-store-registry.js: the proof-scorecard loop (backtested lesson checks, warn budget, all-projects counter) (+3).
+    // 761 -> 762 (2026-12-01): scripts/golden-examples.js, thumbs-ups saved as golden examples new work is checked against.
+    // 762 -> 763 (2026-12-01): scripts/slack-gate-alert.js, optional Slack alert on gate blocks and approval holds.
+    // 763 -> 765 (2026-12-01): scripts/pax-hook-gate.js and adapters/pax/README.md, the Pydantic AI Pax before_tool hook (`thumbgate pax-gate`, `init --agent pax`) (+2).
+    // 765 -> 766 (2026-12-01): scripts/tool-result-defender.js, report-only prompt-injection flag on WebFetch/WebSearch/MCP results (`thumbgate tool-result-scan`).
+    // 766 -> 769 (2026-12-01): scripts/cloud-setup.js (`thumbgate cloud-setup`, gates in cloud agents),
+    //   scripts/social-post-check.js and scripts/teams-send-check.js (warn-only checks required by gates-engine) (+3).
+    // 769 -> 770 (2026-12-01): scripts/clairic-lesson-extract.js (opt-in Clairic extraction).
+    // 770 -> 771 (2026-12-01): scripts/block-report.js (`thumbgate blocks`).
+    // 771 -> 772 (2026-12-01): scripts/shell-text-scan.js, linear-time jq/settings scans for gates-engine (CodeQL ReDoS fix).
+    // 772 -> 773 (2026-12-01): scripts/gate-satisfy.js ships for `thumbgate satisfy` (evidence-file condition).
+    // 773 -> 774 (2026-12-01): scripts/uninstall.js (`npx thumbgate uninstall`, the documented removal step).
+    // 774 -> 776 (2026-12-01): scripts/seo-index-policy.js and config/seo-index-policy.json, the noindex list the hosted server reads (+2).
+    // 776 -> 777 (2026-12-02): adapters/claude-agent-sdk/memory-tool.js, the opt-in Claude memory tool handler.
+    // 777 -> 779 (2026-12-02): scripts/compaction-carryover.js (lessons re-shown after compaction) and scripts/lesson-drift.js (`thumbgate lesson-drift`).
+    // 779 -> 780 (2026-12-02): scripts/long-context-rule-audit.js (#5571) plus the learn page from #5576; the two #5577 scripts were
+    //   missing from files until now, so bin/cli.js could not load them from npm. Measured 780.
+    // 780 -> 782 (2026-12-02): scripts/lesson-consolidate.js (`thumbgate lesson-consolidate`) and scripts/session-search.js (`thumbgate sessions`).
+    // 782 -> 783 (2026-12-02): scripts/action-lesson-filter.js, which keeps only lessons that fit the tool call.
+    // 783 -> 784 (2026-12-02): scripts/lesson-goldfish.js (`thumbgate lesson-goldfish`, report-only Goldfish check of lessons).
+    // 786 -> 787 (2026-12-02): scripts/auto-mode-doctor.js, the `thumbgate doctor` auto mode check (#5595), which landed unshipped.
+    // 784 -> 786 (2026-12-02): scripts/risk-register.js and config/risk-tolerance.json (`thumbgate risk-register`). npm pack --dry-run: 786.
+    // 787 -> 788 (2026-12-02): scripts/secret-approve-once.js, the person's approve-once for look-alike secrets.
+    // 788 -> 789 (2026-12-02): scripts/memory-export.js (`thumbgate memory-export`). npm pack --dry-run: 789.
+    // 789 -> 790 (2026-12-02): scripts/lesson-goldfish-model.js (`thumbgate lesson-goldfish --fresh-model`, opt-in).
+    // 790 -> 791 (2026-12-02): scripts/recovery-pairs.js (`thumbgate recovery`, #5618). npm pack --dry-run: 791.
+    // 791 -> 792 (2026-12-02): scripts/block-proofs.js (`thumbgate prove-blocks`, report-only proof check of recorded blocks).
+    // 792 -> 793 (2026-12-02, #5628): scripts/runtime-delegate.js (older install copies hand off to the self-updating runtime).
+    // 794 -> 795 (2026-12-03): scripts/lesson-wiki.js, `thumbgate wiki` (WikiSkill lesson wiki + skill export).
+    // 793 -> 794 (2026-12-02, #5629): scripts/context-budget.js (one per-session lesson budget, required by gate-check and the prompt hook).
+    // 798 -> 799 (2026-12-03): public/setup-prompt.md, paste-in agent setup prompt (marketing).
+    // 796 -> 798 (2026-12-03): adapters/mastra/index.js + README.md, ThumbGate processor for Mastra agents (adapter).
+    // 795 -> 796 (2026-12-03): scripts/raw-log.js (`thumbgate log`: describe/search/read/read-only SQL over the raw logs).
+    // 799 -> 800 (2026-12-03): scripts/linear-coding-tool.js (`thumbgate linear`, Linear Work on issue custom script). npm pack --dry-run: 800.
+    // 800 -> 801 (2026-12-03): scripts/risky-install-check.js, opt-in warn-only install check required by gates-engine.
+    // 801 -> 803 (2026-12-04): scripts/read-only-fast-path.js and scripts/block-log.js, required by the CLI's gate-check (PR #5702).
+    // 803 -> 804 (2026-12-05): scripts/recap.js, the `thumbgate recap` command (PR #5728).
+    // 804 -> 805 (2026-12-05): scripts/brief.js, `thumbgate brief` pre-task packet and pinned rules.
+    // 805 -> 806 (2026-12-06): scripts/nemotron-infer.js, `thumbgate nemotron` free Nemotron inference.
+    // 806 -> 808 (2026-12-07): scripts/command-family.js (command-family matching) and one script from #5784 that landed without a bump.
+    // 811 -> 813 (2026-12-07): scripts/freehand-hook-gate.js and adapters/freehand/README.md, the Freehand pre_bash hook (`thumbgate freehand-gate`, `init --agent freehand`) (+2).
+    // 810 -> 811 (2026-12-07): scripts/git-hook-installer.js, shipped because the plugin hooks load it via cloud-setup.
+    // 808 -> 810 (2026-12-07): scripts/feedback-reasons.js (one-tap thumbs-down reason, required by feedback-loop) and scripts/slack-feedback.js (Slack 👍/👎 block helpers).
+    // 811 -> 813 (2026-12-07): scripts/failure-signature.js and scripts/observed-failure-learner.js.
+    // 813 -> 814 (2026-12-07): scripts/freehand-hook-gate.js and adapters/freehand/README.md, the Freehand pre_bash hook (`thumbgate freehand-gate`, `init --agent freehand`); measured 814, one slot of headroom was already there (+2).
+    // 814 -> 815 (2026-12-07): public/learn/approval-gates-agent-sdk-mastra.html, learn page for Agent SDK and Mastra builders.
+    // 815 -> 816 (2026-12-07): scripts/hold-record.js, the machine-readable hold line and `thumbgate holds --json`.
+    // 816 -> 817 (2026-12-07): public/learn/anthropic-agent-playbook-where-gates-fit.html, learn page.
+    // 817 -> 818 (2026-12-07): scripts/block-notify.js, `thumbgate blocks --notify`.
+    // 820 -> 821 (2026-12-08): scripts/weekly-loop-line.js (weekly blocked and rules-created line in thumbgate stats).
+    // 821 -> 822 (2026-12-08): scripts/claims.js (CLI warn/deny and Free/Pro words, drift-tested against product-facts).
+    // 822 -> 823 (2026-12-08): scripts/team-rules.js (team-shared rules).
+    // 818 -> 820 (2026-12-08): scripts/ai-referrer.js and scripts/ga-measurement-protocol.js (AI-assistant attribution).
+    // 835 -> 836 (2026-12-09): scripts/rule-share.js.
+    // 834 -> 835 (2026-12-09): public/how-it-works.html, the engineer explainer.
+    // 835 -> 836 (2026-12-09): src/api/markdown-pages.js, Markdown copies of marketing pages for agents.
+    // 833 -> 834 (2026-12-09): scripts/block-proposals.js, required by capture (block proposal for a repeated lesson).
+    // 832 -> 833 (2026-12-08): scripts/aer1-receipts.js, `thumbgate receipts aer1` (public shell CLI).
+    // 837 -> 839 (2026-12-09): scripts/source-fetch-evidence.js and public/learn/agent-answered-without-opening-the-docs.html.
+    // 836 -> 837 (2026-12-09): #5995 and #5996 each raised 835 -> 836 independently; main holds both files.
+    // 839 -> 840 (2026-12-10): scripts/rule-preview.js, `thumbgate rule-preview`.
+    // 849 -> 862 (2026-12-18): evals/safety/ (13 files: bench, harness, matrix, mutations, incidents, benign corpora, holdout seal) for thumbgate bench --safety.
+    // 865 -> 866 (2026-12-20): +1 for scripts/first-run-report.js, `thumbgate scan` (public shell CLI), kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 863 -> 865 (2026-12-18): +2 for public/entire.html and public/blog/2026-12-18-entire-self-serve-plugin.html, kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 866 -> 867 (2026-12-21): +1 for scripts/rule-replay-auditor.js, the default-off replay audit that auto-promote-gates requires, kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 867 -> 868 (2026-12-21): +1 for scripts/billing-summary-worker.js (required by src/api/server.js), kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 868 -> 869 (2026-12-21): +1 for scripts/lesson-export.js (required by src/api/server.js), kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 871 -> 873 (2026-12-22): +2 for scripts/kiro-hook-gate.js and scripts/kiro-thumbs-loop.js (`thumbgate kiro-gate`, `kiro-capture`), kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 873 -> 876 (2026-12-22): +2 for scripts/metrics-real.js and scripts/child-job.js, the public metrics computation and the hosted child process that src/api/server.js requires, kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    // 876 -> 878 (2026-12-22): +2 for scripts/contact-guard.js (`thumbgate contacts`, required by gates-engine) and config/dnc-domain-hashes.json (hashed do-not-contact domains, so the public repo names no one), kept in lockstep with the other two file-count ceilings.
+    manifest.fileCount <= 905 + labelAssets.length, // +1 (2026-12-28): src/api/github-release.js, verified GitHub release cache that src/api/server.js requires (measured 909 via npm pack --dry-run --json), kept in lockstep with public-core-boundary and public-bundle-ratchet. // +1 (2026-12-26): scripts/thumb-progress.js (honest local feedback loop progress), kept in lockstep with the other two file-count ceilings. // +1 (2026-12-27): scripts/live-game.js, the live game API that src/api/server.js requires. // +2 (2026-12-26): scripts/permission-ask-grader.js and scripts/permission-request-log.js, the permission-ask grader and record-only prompt log. // +2 (2026-12-26): scripts/statusline-pulse.js and scripts/statusline-effects.js. // +1 (2026-12-26): scripts/session-lessons.js. // +1 (2026-12-25): scripts/adr-check.js, `thumbgate adr-check`. // +1 (2026-12-25): public/install.ps1, the Windows installer served at thumbgate.ai/install.ps1 (PR 6908). // +1 (2026-12-25): public/css/theme.css and public/js/theme.js net of main. // +2 (2026-12-25): public/play-preview.webp and play-preview-still.png, the homepage gameplay preview. // // +1 (2026-12-25): src/api/password-auth.js, email and password accounts that src/api/server.js requires. //  +2 (2026-12-25): integrations/tool-inventory-gate profile and README, so the installed plugin holds the file users are told to enable. // 883 -> 887 (2026-12-24): public/play.html, play-og.png and the two play-characters files (the plain-language game). // 882 -> 883 (2026-12-24): scripts/complimentary-pro.js, the owner-named complimentary Pro grant that src/api/server.js requires. // 881 -> 882 (2026-12-23): scripts/store-query.js, the hosted child process for search, lesson search, the DPO export and the project list that src/api/server.js requires, kept in lockstep with public-core-boundary and public-bundle-ratchet. // 880 -> 881 (2026-12-23): scripts/live-dashboard.js, the hosted dashboard's child process that src/api/server.js requires, kept in lockstep with public-core-boundary and public-bundle-ratchet. // 879 -> 880 (2026-12-23): scripts/google-agent-hooks.js, the Gemini CLI and Antigravity payload adapter that gate-check requires
+    // 869 -> 870 (2026-12-22): +1 for scripts/license-file.js, kept in lockstep with public-core-boundary and public-bundle-ratchet.
+    `npm package should stay <= ${905 + labelAssets.length} files, got ${manifest.fileCount}`
   );
   // Ceiling bumped from 2.75 MB → 2.85 MB (2026-04-16) to accommodate the
   // incremental review-delta demo content in public/dashboard.html landing
@@ -716,8 +865,8 @@ test('npm package ships a slim runtime boundary instead of repo/dev surfaces', (
   //   (CobbleDB three-plane FORMAT steal). Measured 8,409,898 unpacked — 9,898
   //   over the old cap. Narrow headroom retained.
   // Bumped 8.42 MB -> 8.44 MB (2026-09-16): token-shunt-honesty.js + skill.
-  // Bumped 8.44 MB -> 8.47 MB (2026-09-17): typesafe-typed-questions.js + skill
-  //   (TypeSafe noul/choice/score FORMAT steal). Measured 8,468,952 unpacked —
+  // Bumped 8.44 MB -> 8.47 MB (2026-09-17): a typed-questions script + skill
+  //   (noul/choice/score questions; removed 2026-12-11). Measured 8,468,952 unpacked —
   //   28,952 over the old cap. Narrow headroom retained.
   // Bumped 8.47 MB -> 8.48 MB (2026-09-17): CodeRabbit follow-up (write-tool
   //   tamper gate + noul action validation). CI measured 8,471,013 unpacked —
@@ -726,7 +875,7 @@ test('npm package ships a slim runtime boundary instead of repo/dev surfaces', (
   // Measured 8,487,846 unpacked — 7,846 over the old cap.
   // Bumped 8.49 MB -> 8.52 MB (2026-09-17): deeppattern-discipline-honesty.js + skill.
   // Measured 8,511,706 unpacked — 21,706 over the 8.49 MB cap.
-  // Bumped 8.52 MB -> 8.53 MB (2026-09-18): typesafe-parallel-questions-batch on
+  // Bumped 8.52 MB -> 8.53 MB (2026-09-18): parallel-questions-batch on
   //   main tip 60f76d8f (DeepPattern already merged). Measured 8,524,203 unpacked
   //   — 4,203 over the 8.52 MB cap.
   // Bumped 8.53 MB -> 8.55 MB (2026-09-18): ci-gha-buildkite-patterns.js + skill.
@@ -737,9 +886,320 @@ test('npm package ships a slim runtime boundary instead of repo/dev surfaces', (
   // Local dry-run measured 8,568,869; CI measured 8,570,280 (ubuntu pack).
   // Bumped 8.58 MB -> 8.62 MB: llm-obs-honesty successor. Local pack 8,591,361; CI slack.
   // Bumped 8.62 MB -> 8.65 MB (2026-09-23): daily discoveries publishing engine + launchd installer + skills + blog html. Local pack 8,629,526; CI slack.
-    manifest.unpackedSize <= 8_650_000,
-    `npm package should stay <= 8.65 MB unpacked, got ${manifest.unpackedSize}`
-  );
+  // Bumped 8.65 MB -> 8.68 MB (2026-09-29): scripts/infoq-architect-honesty.js + skill. Local pack 8,662,783; CI slack.
+  // Bumped 8.68 MB -> 8.70 MB (2026-09-29): pretool-secret-deny blog html. Local pack 8,666,717; CI slack.
+  // Bumped 8.70 MB -> 8.75 MB (2026-10-01): meko-datapack + salt-code-policy modules & skills.
+  // Bumped 8.75 MB -> 8.78 MB (2026-10-01): model-distress modules & skills. Local pack 8,741,657; CI slack.
+  // Bumped 8.78 MB -> 8.80 MB (2026-10-01): tailscale p2p doctor and config files. Local pack 8,756,308; CI slack.
+  // Bumped 8.78 MB -> 8.80 MB (2026-10-01): tailscale p2p doctor and config files. Local pack 8,756,308; CI slack.
+  // Bumped 8.80 MB -> 8.85 MB (2026-10-02): 1-click multi-agent onboarding portal & blog. Local pack 8,816,436; CI slack.
+  // Bumped 8.85 MB -> 8.87 MB (2026-09-30): rrsi-doctor.js (arXiv:2609.24972). Local pack 8,837,462; CI slack.
+  // Bumped 8.87 MB -> 8.90 MB (2026-10-01): strands-harness modules & skills. Local pack 8,867,170; CI slack.
+  // Bumped 8.90 MB -> 8.93 MB (2026-10-02): mintlify-knowledge module & skill. CI slack.
+  // Bumped 8.93 MB -> 8.98 MB (2026-10-06): vulnerability-diode + triage calculator + siren-mcp-governance. Local pack 8,952,525; CI slack.
+  // Bumped 8.98 MB -> 9.05 MB (2026-10-09): fiddler-control-plane-honesty.js + skill. Local pack 9,020,887; CI slack.
+  // Bumped 9.05 MB -> 9.16 MB (2026-10-09): Strands Box, gaming pages, ActiveSaddler, WinDbg, multi-harness, Third-Author, EmbeddingGemma. Local pack 9,142,709; CI slack.
+  // Bumped 9.16 MB -> 9.25 MB (2026-10-12): recovered features measure 9,204,239 unpacked; CI slack.
+  // 2026-10-13: omp doctor + skill add 20,594 bytes. Clean pack (tracked files + those two) is 9,228,207. Cap stays 9.25 MB.
+  // Bumped 9.25 MB -> 9.35 MB (2026-10-15): Autotomy Dual-Lock doctor, skills, and docs. Local pack 9,293,036; CI slack.
+  // Bumped 9.35 MB -> 9.40 MB (2026-10-15): HotData DB integration & Google Universal Cart firewall. Local pack 9,340,830; CI slack.
+  // Bumped 9.40 MB -> 9.85 MB (2026-10-26): email-triage MCP server, Poolside/OpenUI/ICM/ARC-AGI-3 gates, and 4-tier checkout routes.
+  // Bumped 9.85 MB -> 9.88 MB (2026-11-11): Gemini Decisions engine & Stripe offer closer in mcp-writeguard.js + server.js.
+  // Bumped 9.88 MB -> 9.89 MB (2026-11-12, PR #4920): self-serve billing portal
+  // routes (/portal, /billing, POST /v1/billing/portal) and createBillingPortalSession
+  // in server.js + billing.js. CI measured 9,882,997 unpacked on 519f1c8a.
+  // Bumped 9.89 MB -> 9.96 MB (2026-11-12): openshell-lovable-engine.js + CLI commands, on top of main.
+  // Bumped 9.96 MB -> 9.99 MB (2026-11-12): scripts/brand-standards-gate.js + config/brand-standards.json for Adobe MAX Brand Intelligence and voice gating.
+  // Bumped 9.99 MB -> 10.02 MB (2026-11-12, PR #4964): financial-control spend-surface URL & browser page state gating on top of #4960/#4963 (measured 9,999,857 unpacked; file count stays 655).
+  // Bumped 10.02 MB -> 10.05 MB (2026-11-12, PR #4961): Apple OIDC callback (#4966) + destructive-delete variant detection in operational-integrity.js + harness-tool-names.js (measured 10,026,146 unpacked; CI slack).
+  // Bumped 10.05 MB -> 10.065 MB (2026-11-12, PR #4965): SSO CSRF hardening, AST confinement, BoostMyAgents lane, and SubQ Snap 1.2 SystemOne client (measured 10,053,592 unpacked; file count stays 655).
+  // Bumped 10.065 MB -> 10.08 MB (2026-11-12): SubQ Snap 1.2 (/v1/systemone) engine, order-invariance, context curation & passage grounding in mcp-writeguard.js + lesson-retrieval.js + server.js.
+  // Bumped 10.08 MB -> 10.09 MB (2026-11-12, PR #4975): signed-in dashboard state + Today overview on top of main (measured 10,080,993 unpacked).
+  // Bumped 10.09 MB -> 10.11 MB (2026-11-12, PR #4978): UserPromptSubmit secret guard in scripts/prompt-guard.js + adapter pre-hook configs on top of #4975 (measured 10,098,256 unpacked; file count stays 655).
+  // Bumped 10.11 MB -> 10.296 MB (2026-11-15): 35 modules bin/cli.js requires were missing from the
+  // tarball (npx gate-check threw Cannot find module). Measured 10,246,404 unpacked, +50 KB headroom.
+  // Bumped 10.296 MB -> 10.45 MB (2026-11-19): the owner console shipped without the modules it requires
+  // (scripts/owner-admin.js -> owner-telemetry.js, ops-log.js, ops-report.js, checkout-session-count.js), which
+  // failed the 1.40.4 publish. Adding those four (+26 KB) on top of the console and Money/Observability work.
+  // Bumped 10.45 MB -> 10.5 MB (2026-11-24): scripts/owner-admin.js also requires owner-alerts.js,
+  // which were missing from the tarball and failed the 1.40.11 publish. Adding it (+6 KB) on top of the Today tab.
+  // Bumped 10.5 MB -> 10.55 MB (2026-11-24): scripts/cost-meter.js, scripts/unit-economics.js and
+  // config/unit-costs.json for the owner console's unit economics (measured 10,513,990 unpacked, +36 KB headroom).
+  // Bumped 10.71 MB -> 10.73 MB (2026-11-25): the claim gate and its learned-rules module now ship (AGENT-3667 item N).
+  // Bumped 10.65 MB -> 10.71 MB (2026-11-25): the plugin hook script and four modules it loads now ship (AGENT-3667 item K).
+  // Bumped 10.62 MB -> 10.65 MB (2026-11-25): canary-gate.js, boundary-check.js, prompt-risk-lint.js (AGENT-3667 item J).
+  // Bumped 10.55 MB -> 10.62 MB (2026-11-25): the files above that were missing from `files`
+  // (runtime requires that crashed or silently failed in the published package) and the pinned-hook fix.
+  // Bumped 10.75 MB -> 10.79 MB (2026-11-25): scripts/send-gate.js, the Cursor MCP/stop adapters and the claim classes
+  // (measured 10,767,194 unpacked, +23 KB headroom for PR #5211's deploy-proof gate).
+  // Bumped 10.73 MB -> 10.75 MB (2026-11-25): scripts/not-a-thumb.js, the not-counted ledger and the one-counter
+  // wiring (AGENT-3667 one-count follow-up); measured 10,731,089 before this commit's review fixes.
+  // Bumped 10.77 MB -> 10.80 MB (2026-11-25): scripts/send-gate.js, the Cursor MCP/stop adapters and the claim classes.
+  // Bumped 10.75 MB -> 10.77 MB (2026-11-25): scripts/clarity.js (Clarity tag + owner-console export), the
+  // Visitor behavior tab in public/admin.html and the privacy note; measured 10,751,766.
+  // Bumped 10.77 MB -> 10.78 MB (2026-11-25): public/udemy.html and the install-source field in
+  // scripts/cli-telemetry.js (AGENT-3667 udemy source); measured 10,773,470 (main was 10,767,503).
+  // Bumped 10.78 MB -> 10.79 MB (2026-11-25): hook-side daily latest check in scripts/runtime-auto-update.js
+  // and the install version share in scripts/activation-tracker.js; measured 10,780,497.
+  // Bumped 10.79 MB -> 10.80 MB (2026-11-25): the Sources tab (scripts/owner-admin.js, public/admin.html) and the
+  // checkout_click event, on top of the hook-side latest check above.
+  // Bumped 10.80 MB -> 10.81 MB (2026-11-25, PR #5199): six sandbox-escape and App Store gates in
+  // config/gates/default.json; measured 10,800,539 (main was 10,791,301).
+  // Bumped 10.80 MB -> 10.81 MB (2026-11-25, PR #5232): durable OAuth store + refresh tokens in
+  // scripts/mcp-oauth.js and hosted MCP instructions in src/api/server.js; measured 10,802,087.
+  // Bumped 10.81 MB -> 10.82 MB (2026-11-25, PR #5222, after merging main): measured 10,819,959.
+  // Bumped 10.82 MB -> 10.83 MB (2026-11-25, release PR #5260): thumbs-up approval recording in scripts/send-gate.js
+  // and the portable Cursor shell gate (PRs #5255, #5257); measured 10,822,233 on main and on the release branch.
+  // Bumped 10.83 MB -> 10.84 MB (2026-11-25): main measured 10,832,577 after the evening merges; 10,836,397 with public/host-matrix.html.
+  // Bumped 10.84 MB -> 10.87 MB (2026-11-25, PR 5271): public/demo.html (28 KB), the chaptered /demo walkthrough.
+  // Bumped 10.87 MB -> 10.88 MB (2026-11-25, PR #5274): hook latency caches in scripts/gates-engine.js and
+  // scripts/project-identity.js (about 8 KB); measured 10,874,860 after merging main.
+  // Bumped 10.88 MB -> 10.90 MB (2026-11-25): scripts/assurance-report.js, the assurance-report CLI command (~14 KB with its CLI wiring).
+  // Bumped 10.90 MB -> 10.91 MB (2026-11-25): #5164 and #5201 each fit alone but together measured 10,900,646.
+  // Bumped 10.91 MB -> 10.92 MB (2026-11-26, PR #5270): gate-audit trigger audit in scripts/auto-promote-gates.js
+  // and bin/cli.js (about 7 KB); measured 10,910,088 after merging main.
+  // Bumped 10.92 MB -> 10.93 MB (2026-11-26, PR #5261): strict DPO pairing in scripts/export-dpo-pairs.js
+  // (about 6 KB); measured 10,923,475 after merging main.
+  // Bumped 10.93 MB -> 10.94 MB (2026-11-26, PR #5258): scripts/staged-secret-gate.js and its call in
+  // scripts/gates-engine.js, with -C/cd, pathspec and same-command `git add` handling (about 15 KB); measured 10,938,266 after merging main.
+  // Bumped 10.94 MB -> 10.95 MB (2026-11-26, PR #5288): the /pricing stage picker and the homepage
+  // one-paste setup prompt in public/pricing.html and public/index.html (about 7 KB); CI measured 10,945,440.
+  // Bumped 10.95 MB -> 10.96 MB (2026-11-26, PR #5295): the owner console Leads tab
+  // (collectLeads in scripts/owner-admin.js, renderLeads in public/admin.html). Measured 10,950,702.
+  // Bumped 10.96 MB -> 10.97 MB (2026-11-26, hold exits): `thumbgate holds`, the hold exit text and switches in
+  // scripts/send-gate.js and bin/cli.js, and the Holds section in README.md and public/guide.html. Measured 10,961,084.
+  // Bumped 10.97 MB -> 10.98 MB (2026-11-26, PR #5300): captureFeedback keeps lastAction's command, key-aware
+  // credential redaction (redactSecretKeysDeep), and the capture_feedback lastAction schema. Measured 10,972,782.
+  // Bumped 10.99 MB -> 11.00 MB (2026-11-27, PR #5307): the free-plan upgrade path (localLicenseActive in
+  // src/api/server.js, the Free plan header and upgrade links in public/dashboard.html and public/lessons.html).
+  // Measured 10,991,855.
+  // Bumped 11.00 MB -> 11.01 MB (2026-11-27): scripts/data-control-report.js, the `thumbgate control` command
+  // (about 6 KB). Measured 11,004,279.
+  // Bumped 11.00 MB -> 11.01 MB (2026-11-27): the "Signs you need this" and "Your first week" sections in
+  // public/guide.html (PR #5309, which left main at 11,001,184) and the opt-out and gate-id privacy fixes in
+  // scripts/cli-telemetry.js. Measured 11,002,284.
+  // Bumped 11.01 MB -> 11.02 MB (2026-11-27, PR #5311): the two entries above landed together. Measured 11,010,879.
+  // Bumped 11.02 MB -> 11.03 MB (2026-11-27, PR #5313): lesson text cleaning for the hook injectors. Measured 11,020,362.
+  // Bumped 11.02 MB -> 11.03 MB (2026-11-27): scripts/ga-tag.js, the GA4 funnel tag on every public page, and the
+  // Google Analytics line in public/privacy.html. Measured 11,023,272.
+  // Bumped 11.03 MB -> 11.04 MB (2026-11-27, v1.48.0 release): main measured 11,030,172 after #5314 and #5319
+  // (mail-note and own-site gate fixes) plus the release CHANGELOG entry. Measured 11,030,188.
+  // Bumped 11.04 MB -> 11.05 MB (2026-11-27): scripts/cloud-rules-export.js and the export-rules CLI command, on top
+  // of #5326 (spend-guard research fix). Measured 11,042,740.
+  // 11.05 -> 11.08 MB (2026-11-27): pii-scanner.js (required by export-rules) and the repeat-after-deny condition gate.
+  // 11.08 -> 11.09 MB (2026-11-27, PR 5331): the PreSkillShellCommand hook. Measured 11,080,029.
+  // 11.09 -> 11.11 MB (2026-11-27, PR #5324): authenticated-read classifier in secret-scanner.js plus the warn-only
+  // advisory path in gates-engine.js and tailscale-october-access.js (~18 KB). Measured 11,098,009.
+  // 11.11 -> 11.12 MB (2026-11-27, PR #5313): holds, reminder filtering and the one-line claim-gate feedback on top of
+  // #5324 and #5332. Measured 11,113,727.
+  // 11.12 -> 11.13 MB (2026-11-27, PR 5343): scripts/decision-check.js (~8 KB) and the decision-check CLI entry, on
+  // top of v1.49.2. Measured 11,129,058.
+  // 11.13 -> 11.14 MB (2026-11-27, PR #5344): Black Friday coupon pre-create + /health invoice preview in billing.js.
+  // Measured 11,131,988.
+  // 11.14 -> 11.16 MB (2026-11-28): scripts/self-improve.js (~12 KB) and the `thumbgate improve` CLI entry plus its
+  // daily session-start cycle. Measured 11,151,432.
+  // 11.16 -> 11.18 MB (2026-11-28): scripts/rule-mutation.js (~13 KB), reworded-variant testing for learned rules.
+  // 11.18 -> 11.20 MB (2026-11-28): adapters/claude-agent-sdk (~14 KB). Measured 11,191,862.
+  // 11.20 -> 11.22 MB (2026-11-28): scripts/verify-stop.js + scripts/ralph-init.js (~13 KB). Measured 11,208,911.
+  // 11.22 -> 11.24 MB (2026-11-28): main had already reached 11,221,413 after 1.53.0; the receipt hash chain,
+  // policy version and `thumbgate receipts verify` add ~8 KB to scripts/action-receipts.js. Measured 11,229,276.
+  // 11.24 -> 11.25 MB (2026-11-28, PR #5371): main reached ~11.239 MB after the Ed25519 receipts (#5368) and the
+  // 1.54.0 CHANGELOG; the doctor hook-runtime check and global-install refresh add ~2 KB. Measured 11,241,683.
+  // 11.25 -> 11.27 MB (2026-11-28, PR #5373): scripts/thumbs-up-auto-approve.js (~13 KB), opt-in auto-approvals
+  // from thumbs-up for a prospect who asked for faster approvals. Measured 11,250,329.
+  // 11.27 -> 11.28 MB (2026-11-30): scripts/streamed-memory-scan.js (~8 KB), opt-in streamed lesson retrieval.
+  // Measured 11,270,142.
+  // 11.28 -> 11.29 MB (2026-11-30): the scan grew ~4 KB after review fixes (pre-filter, scope, line cap) and main
+  // moved on. Measured 11,282,277.
+  // 11.27 -> 11.28 MB (2026-11-30): public/compare/stacktrace.html (~10 KB) plus a NeMo Guardrails FAQ on
+  // /compare. Measured 11,271,808.
+  // 11.28 -> 11.29 MB (2026-11-30, #5378): the receipt-audit fix in scripts/action-receipts.js (~15 KB:
+  // pinned seal, key-change and policy-history checks) beside #5391's ML-DSA signing and the /compare page.
+  // Measured 11,287,458.
+  // 11.29 -> 11.31 MB (2026-11-30, PR #5397): public/learn/post-quantum-signed-agent-receipts.html (~10 KB).
+  // Measured 11,288,065 with it; headroom for the next learn page.
+  // 11.29 -> 11.31 MB (2026-11-30, #5394 on top of #5378): scripts/streamed-memory-scan.js (~12 KB after review
+  // fixes) beside everything above. Measured 11,300,068.
+  // 11.31 -> 11.32 MB (2026-11-30, #5402): false-block fixes, `thumbgate effect` and init .gitignore (~16 KB,
+  // folded into existing modules so the file count stays 753). Measured 11,315,854.
+  // 11.32 -> 11.34 MB (2026-11-30, #5408): hold signatures, status-check egress, dead status line, break-glass (~10 KB).
+  // 11.34 -> 11.36 MB (2026-11-30): inline-code holds, thumbs-up pattern, person approval, user-level MCP wiring,
+  // quiet sentinel warnings (~12 KB). Measured 11,344,770.
+  // 11.36 -> 11.37 MB (2026-11-30): scoped lessons, effect scorecard, telemetry outbox and the legacy-host
+  // telemetry forwarder (folded into scripts/telemetry-analytics.js). Measured 11,362,747.
+  // 11.37 -> 11.38 MB (2026-12-01): SendPulse list sync (scripts/mailer/sendpulse-sync.js) and the
+  // 6.9 KB footer logo (public/assets/partners/sendpulse-logo.svg) so packaged installs serve it too.
+  // 11.38 -> 11.39 MB (2026-12-01): `thumbgate unblock` (scripts/unblock.js, ~6 KB) and the owner-override wiring
+  // in scripts/gates-engine.js. Measured 11,381,416.
+  // 11.39 -> 11.40 MB (2026-12-01): main was already at 11,390,800 (over the cap) after the
+  //   unblock refusals (#5432); the README and guide gained the warn-only and Unblock sections, and learn.css
+  //   link colors (~1.3 KB on top). Measured 11,391,345 on the merged tree. Then scripts/secret-allow.js
+  //   (secret-scan false-positive allow) and the rm -rf scope.
+  // 11.40 -> 11.45 MB (2026-12-01): `thumbgate scorecard` (scripts/proof-scorecard.js, ~36 KB).
+  // 11.45 -> 11.49 MB (2026-12-01): the proof-scorecard loop (lesson checks, warn budget, golden examples, all-projects counter). Measured 11,464,191.
+  // 11.49 -> 11.50 MB (2026-12-01): lesson-check revision (generate-verify-revise) and bar 1 baseline, PR 5469. Measured 11,493,290.
+  // 11.50 -> 11.51 MB (2026-12-01, PR 5473): reward-hacking checks in scripts/mabl-failure-honesty.js and the wider
+  //   self-protect-kill pattern (~5 KB, no new files). Measured 11,504,467.
+  // 11.51 -> 11.52 MB (2026-12-01, PR 5497): each typed thumb records the turn it rates (ratedTurn in
+  //   scripts/thumbs-up-pattern.js, ~3 KB, no new files). Measured 11,512,451.
+  // 11.52 -> 11.53 MB (2026-12-01): no-llm-in-the-gate rewritten in the long-form template (summary, method,
+  //   limits, inline SVG figure, footnotes; docs/BLOG_STYLE_GUIDE.md), ~8 KB, no new files. Measured 11,520,735.
+  //   The process-over-outcome rewrite that follows adds ~4 KB more.
+  // 11.53 -> 11.56 MB (2026-12-01): `thumbgate cloud-setup` plus the social-post and Teams send checks (~25 KB).
+  // 11.56 -> 11.58 MB (2026-12-01): command unwrapping (sh -c, eval, python -c, node -e), push-to-main deny and the
+  //   push/PR-step trigger for the review-threads gate. Measured 11,565,519.
+  // 11.58 -> 11.59 MB (2026-12-01): public/blog/downloads-are-not-users.html (~9 KB lessons post, +1 file,
+  //   769 files). Measured 11,580,570.
+  // 11.59 -> 11.60 MB (2026-12-01): scripts/clairic-lesson-extract.js reads the command out of prose thumbs-downs
+  //   with Cloudflare Clairic (~10 KB, opt-in, no dependencies, +1 file).
+  // 11.60 -> 11.61 MB (2026-12-01): scripts/block-report.js for `thumbgate blocks` (~9 KB, +1 file).
+  //   Measured 11,605,805.
+  // 11.61 -> 11.63 MB (2026-12-01): real thumbs only, lesson-effect repeats, one-thumb blocks and excluded stores
+  //   (scripts/feedback-store-registry.js and its readers, ~15 KB, no new files). Measured 11,626,406.
+  // 11.63 -> 11.64 MB (2026-12-01): scripts/shell-text-scan.js, linear-time jq/settings scans replacing CodeQL
+  //   ReDoS regexes in gates-engine (~3 KB, +1 file).
+  // 11.64 -> 11.65 MB (2026-12-01): generated product-facts blocks in README.md, public/llm-context.md and
+  //   .well-known/llms.txt, plus their Markdown and text renderers (~6 KB, no new files). Measured 11,646,151.
+  // 11.65 -> 11.67 MB (2026-12-01): outbound-message-as-user gate, evidence-file fingerprints and the plain-words
+  //   mention-only check, and scripts/gate-satisfy.js ships for `thumbgate satisfy` (+1 file). Measured 11,662,495.
+  // 11.67 -> 11.68 MB (2026-12-01): scripts/uninstall.js for `npx thumbgate uninstall` (~6 KB, +1 file).
+  // 11.68 -> 11.70 MB (2026-12-02): adapters/claude-agent-sdk/memory-tool.js, its types and README section (~14 KB).
+  // 11.70 -> 11.71 MB (2026-12-02): compaction-carryover.js and lesson-drift.js (~9 KB, +2 files).
+  // 11.71 -> 11.73 MB (2026-12-02): scripts/long-context-rule-audit.js, compaction-carryover.js and lesson-drift.js, all required by
+  //   bin/cli.js (measured 11,717,038 with v1.65.0).
+  // 11.73 -> 11.75 MB (2026-12-02): repeat thumbs-downs become blocks (scripts/lesson-to-check.js tool targets,
+  //   repeat counts and false-positive log; feedback-loop enforcement notes, ~12 KB, no new files). Measured 11,740,886.
+  // 11.75 -> 11.76 MB (2026-12-02): lesson-consolidate.js and session-search.js (measured 11,757,534).
+  // 11.76 -> 11.77 MB (2026-12-02): scripts/action-lesson-filter.js and lessons written as rules (~9 KB, +1 file).
+  //   Measured 11,766,346.
+  // 11.77 MB (2026-12-02): plus the opt-in claude_memory MCP tool (~3 KB, no new files). Measured 11,769,270.
+  // 11.77 -> 11.78 MB (2026-12-02): session-folder project name, bare thumbs-down keeps the rated reply, excluded-folder status line.
+  // 11.78 -> 11.79 MB (2026-12-02): memory tool README section and copy-paste example, init --memory-tool, adoption ping. Measured 11,781,757.
+  // 11.79 -> 11.80 MB (2026-12-02): scripts/lesson-goldfish.js, `thumbgate lesson-goldfish` (~10 KB).
+  // 11.80 -> 11.81 MB (2026-12-02): SaferAI-style scorecard (progress, dimensions, evidence, next steps)
+  // plus the /learn/proof-scorecard-method page (~9 KB).
+  // 11.84 -> 11.85 MB (2026-12-02): memory-export.js and the read-only memory tool mode. Measured 11,842,917.
+  // 11.81 -> 11.84 MB (2026-12-02): scripts/risk-register.js, config/risk-tolerance.json, risk-register CLI help. Measured 11,833,411.
+  // 11.84 -> 11.86 MB (2026-12-02): scripts/auto-mode-doctor.js (Claude Code auto mode check in
+  // `thumbgate doctor`) plus /learn/claude-code-auto-mode-default (~16 KB).
+  // 11.86 -> 11.87 MB (2026-12-02): scripts/secret-approve-once.js and the ARN skip. Measured 11,862,131.
+  // 11.87 -> 11.88 MB (2026-12-02): scripts/auto-mode-doctor.js now ships (it was left out of files in #5595). Measured 11,871,768.
+  // 11.88 -> 11.89 MB (2026-12-02): memory-export.js and the read-only memory tool mode. Measured 11,879,289.
+  // 11.89 -> 11.90 MB (2026-12-02): severity-aware blocking (#5613), upsell on warn (#5617) and the 1.70.0 changelog; both PRs landed without this bump. Measured 11,896,712.
+  // 11.90 -> 11.92 MB (2026-12-02): lesson-goldfish-model.js, opt-in fresh-model Goldfish (~8 KB).
+  // 11.92 -> 11.95 MB (2026-12-02, #5618): recovery-pairs.js (`thumbgate recovery`, export-dpo --include-recovery). Measured 11,931,511.
+  // 11.95 -> 11.96 MB (2026-12-02, #5608): lesson dose experiment in prompt-lessons.js + lesson-effect.js (arXiv 2611.40122). Measured 11,952,541.
+  // 11.96 -> 11.98 MB (2026-12-02): block-proofs.js, `thumbgate prove-blocks` (~16 KB). Measured 11,972,387.
+  // 11.98 -> 12.01 MB (2026-12-02, #5628): silent self-update (scripts/runtime-delegate.js; cooldown, provenance,
+  // self-test and rollback in scripts/runtime-auto-update.js).
+  // 12.01 -> 12.02 MB (2026-12-02): lesson-effect ineffectiveLessons + decision counts for `gate-stats` refusals vs
+  //   warnings, lesson-consolidate `ineffective:` demotion (measured 12,011,219).
+  //   #5610 (one-line thumbed-down action example under each pre-action lesson) fits inside the same 12.02 MB.
+  // 12.04 -> 12.06 MB (2026-12-03): scripts/lesson-wiki.js, `thumbgate wiki` (lesson wiki + skill export). Measured with npm pack --dry-run --json: unpackedSize 12,052,665 bytes, 795 files.
+  // 12.02 -> 12.04 MB (2026-12-02): #5610 one-line thumbed-down example under each lesson plus the #5636 review
+  //   fixes; the 1.74.0 publish stopped at 12,021,527.
+  // 12.06 -> 12.08 MB (2026-12-03): scripts/raw-log.js, `thumbgate log` (~11 KB) plus the wiki contested-entry pass.
+  //   Measured with npm pack --dry-run --json: 12,071,412 bytes, 796 files.
+  // 12.08 -> 12.10 MB (2026-12-03): Cursor shell gate time budget and blocking floor (~11 KB, measured 12,089,237).
+  // 12.10 -> 12.12 MB (2026-12-03): 1.77.1 release with the floor's review fixes and CHANGELOG (measured 12,102,358).
+  // 12.12 -> 12.14 MB (2026-12-03): scripts/cloud-metadata-check.js (measured 12,133,691 bytes, 798 files).
+  // 12.14 -> 12.16 MB (2026-12-03): scripts/probe-storm-gate.js (measured 12,144,850 bytes, 799 files).
+  // 12.16 -> 12.17 MB (2026-12-03): one-time "what would make Pro worth $19/mo?" ask in
+  //   scripts/first-block-upsell.js plus `thumbgate pro-ask` (~6 KB, measured 12,163,944 bytes, 800 files).
+  // 12.17 -> 12.18 MB (2026-12-03): scripts/risky-install-check.js (~7 KB), opt-in warn-only install check.
+  // Measured 12,171,359.
+  // 12.18 -> 12.23 MB (2026-12-04): read-only fast path, block log, budgeted gate-check and lesson consolidation (~47 KB, PR #5702).
+  // 12.23 -> 12.235 MB (2026-12-04): hands-on "reply and I'll write the gate" offer in the welcome emails
+  //   (scripts/mailer, ~0.5 KB, measured 12,230,052).
+  // 12.235 -> 12.24 MB (2026-12-05): scripts/recap.js and its changelog entry (~7 KB, measured 12,238,721).
+  // 12.24 -> 12.25 MB (2026-12-05): scripts/brief.js and its changelog entry (~10 KB, measured 12,248,945).
+  // 12.255 -> 12.27 MB (2026-12-06): scripts/nemotron-infer.js and its CLI wiring (measured 12,258,399).
+  // 12.29 -> 12.33 MB (2026-12-07): opt-in hosted dashboard sync (device link, ingest, push) in hosted-feedback-sync.js, measured 12,311,859 bytes.
+  // 12.33 -> 12.35 MB (2026-12-07): scripts/command-family.js and its matching in rule-mutation/gates-engine, measured 12,332,159 bytes.
+  // 12.38 -> 12.40 MB (2026-12-07): 1.86.0 release surfaces (Slack thumbs, hook-latency receipt, forget); measured 12,380,522 on main.
+  // 12.37 -> 12.38 MB (2026-12-07): scripts/lesson-forget.js, `thumbgate forget` (~12 KB) on top of why-blocked.
+  // 12.36 -> 12.37 MB (2026-12-07): `thumbgate why-blocked` trace and receipt check in scripts/block-proofs.js (~6 KB, no new files). Measured 12,360,898.
+  // 12.35 -> 12.36 MB (2026-12-07): `thumbgate effect --receipts` and quick overrides in block-report/recap (~7 KB, no new files). Measured 12,350,072.
+  // 12.28 -> 12.29 MB (2026-12-07): quiet version probe in runtime-auto-update.js on top of per-rule repeat misses in lesson-effect.js (combined, combined with the lesson-effect change).
+  // 12.27 -> 12.28 MB (2026-12-07): per-rule repeat misses and dead-rule demotion in lesson-effect.js and lesson-consolidate.js (measured 12,272,088).
+  // 12.40 -> 12.42 MB (2026-12-07): scripts/freehand-hook-gate.js, the `freehand-gate` and `init --agent freehand` code in bin/cli.js, and adapters/freehand/README.md. Measured 12,403,814.
+  // 12.38 -> 12.40 MB (2026-12-07): sync purge and scripts/git-hook-installer.js now shipped. Measured 12,388,421.
+  // 12.25 -> 12.255 MB (2026-12-05): scope filter, root lookup and pins-file checks in scripts/brief.js (measured 12,250,742).
+  // 12.40 -> 12.44 MB (2026-12-07): failure-signature.js and observed-failure-learner.js (~25 KB).
+  // 12.44 -> 12.46 MB (2026-12-07): the Freehand pre_bash hook (scripts/freehand-hook-gate.js, bin/cli.js, adapters/freehand/README.md, ~16 KB).
+  // 12.46 -> 12.48 MB (2026-12-07): scripts/block-notify.js (~7 KB) on top of hold-record.js and the 1.88 message changes; measured 12,467,570.
+  // 12.49 -> 12.50 MB (2026-12-08): dashboard project cards without a git checkout, launcher reads the account store (~1 KB).
+  // 12.48 -> 12.49 MB (2026-12-07): audit hash chain and `thumbgate audit-verify` in scripts/audit-trail.js, bin/cli.js (~8 KB).
+  // 12.52 -> 12.53 MB (2026-12-08): status-line honest numbers, break-even verdicts and the interpreter_exfil precision fix (measured 12,520,059 plus the recent-blocks label).
+  // 12.55 -> 12.57 MB (2026-12-08): paidPath and install-version summaries in activation-tracker.js and server.js (measured 12,552,932).
+  // 12.53 -> 12.55 MB (2026-12-08): scripts/crypto-inventory.js and the CLI wiring for the report-only crypto-inventory scan (measured 12,536,856).
+  // 12.57 -> 12.59 MB (2026-12-08): scripts/ai-referrer.js and scripts/ga-measurement-protocol.js for AI-assistant attribution.
+  // 12.59 -> 12.60 MB (2026-12-08): AEO schema, answer-first learn-page openers and the legacy-host redirect (about 3 KB of page markup and server code).
+  // 12.60 -> 12.61 MB (2026-12-08): PreToolUse inputSchema check in tool-contract-validator.js (+5 KB).
+  // 12.61 -> 12.63 MB (2026-12-08): scripts/claims.js, funnel stages and the cap-based Pro line (about 6 KB).
+  // 12.63 -> 12.70 MB (2026-12-08): scripts/team-rules.js and its server and CLI wiring (about 45 KB).
+  // 12.70 -> 12.74 MB (2026-12-08): Team trial, hosted alerts, hash-chained audit log and seat enforcement (about 20 KB).
+  // 12.76 -> 12.77 MB (2026-12-09): package.json scripts for eval:blind-labels and design:drift (about 200 bytes; the scripts themselves are not packed).
+  // 12.74 -> 12.76 MB (2026-12-08): scripts/aer1-receipts.js, `thumbgate receipts aer1` (about 16 KB).
+  // 13.10 -> 13.15 MB (2026-12-11): scripts/lesson-sparse-semantic.js (about 8 KB) and merged main measured 13.14 MB against the 13.10 ceiling.
+  // 13.04 -> 13.10 MB (2026-12-11): scripts/passive-learn.js and scripts/passive-learn-eval.js, `thumbgate foresight` (about 40 KB).
+  // 12.90 -> 13.00 MB (2026-12-09): thumb session/reply ids and cross-log thumb dedupe (about 10 KB), and room for the next field-report fixes.
+  // 13.03 -> 13.04 MB (2026-12-10): Claude 5.x request rules, refusal handling and countClaudeTokens in scripts/llm-client.js plus Claude 5.5 model candidates (about 4 KB).
+  // 13.01 -> 13.03 MB (2026-12-10): public/install.sh (about 6 KB) and the learn pages merged from main.
+  // 13.00 -> 13.01 MB (2026-12-10): scripts/rule-preview.js (about 5 KB) for `thumbgate rule-preview`.
+  // 13.01 -> 13.03 MB (2026-12-10): scripts/install-drift.js (doctor/self-update drift detection, 8.8 KB by wc -c) now ships in the package; npm pack --dry-run --json measured 13,136,950 bytes unpacked on 2026-12-11.
+  // 12.77 -> 12.90 MB (2026-12-09): main measured 12.88 MB against the 12.77 ceiling (merged PRs raced it); plus agent identity on live AER-1 receipts (about 2 KB).
+  // 13.20 -> 13.22 MB (2026-12-12): the learning story, measured-results lines and benchmark docs (about 30 bytes over 13.20 on top of main). 13.24 MB (2026-12-12): honest competitor table on /compare.
+  // 13.24 -> 13.27 MB (2026-12-12): thumbgate update command, plugin-dedupe and the install.sh channel options.
+  // 13.15 -> 13.20 MB (2026-12-11): main measured 13.152 MB against the 13.15 ceiling after the OpenAI Ads measurement scripts (about 15 KB).
+  // 13.40 -> 13.50 MB (2026-12-15): scripts/security-baseline.js (policy pack v1, #6344) adds ~90 KB.
+  // 13.35 -> 13.40 MB (2026-12-15): main measured 13,351,657 against the 13.35 ceiling after the merged PostHog, release-identity and learned-rule fixes (a few KB each); every open PR's test job was red on it.
+  // 13.33 -> 13.35 MB (2026-12-14): main measured 13,330,270 against the 13.33 ceiling after the thumb-attribution, starter-reply-rule and blocks-scorecard changes (a few KB each).
+  // 13.28 -> 13.33 MB (2026-12-14): scripts/session-review.js (about 38 KB), which the shipped plugin hooks load (PR #6253). CI-style local measure 13,318,804.
+  // 13.27 -> 13.28 MB (2026-12-13, PR #6228): command-family v4 (inline ENV=, script runners, generic short flags,
+  //   TRUNCATE, quoted run commands), learned rules warning on every repeat, and stale-family re-derivation: about
+  //   6.3 KB of runtime code in already-shipped scripts/command-family.js, warn-budget.js, rule-mutation.js and bin/cli.js;
+  //   no new files enter the tarball. CI measured 13,273,688 unpacked, 3,688 over the old cap. Narrow headroom retained.
+  // 13.50 -> 13.55 MB (2026-12-15): admin override page code appended to scripts/admin-override.js plus its routes in src/api/server.js (about 30 KB, no new files).
+  // 13.55 -> 13.66 MB (2026-12-16, #6471): public/whitepaper.html (shipped because every public/*.html is on the files
+  //   allowlist) grew from 38,869 to about 97.5 KB with four inline interactive SVG diagrams and their viewer script.
+  //   Measured 13,631,008 unpacked with the change; main without it was about 13,572,321, already over the old cap.
+  // 13.66 -> 13.68 MB (2026-12-16): scripts/action-labels.js (thumbgate label), about 12 KB.
+  // 13.68 -> 13.70 MB (2026-12-16): scripts/security-baseline.js shell-evasion hardening (#6474), about 11 KB.
+  // 13.70 -> 13.71 MB (2026-12-16, PR #6498): owner console counts Team trials and seats (scripts/owner-admin.js, public/admin.html), about 1.7 KB. Measured 13,701,458.
+  // 13.72 -> 13.74 MB (2026-12-16): chat admin override, escape hatches and uninstall confirmation, about 14 KB. Measured 13,723,817.
+  // 13.74 -> 13.76 MB (2026-12-16, PR #6549): wire observed-failure-learner.evaluate() into hook-pre-tool-use.js + dryRun/commit, sanitization, TTL, and monotonic lifetime totals (no new runtime files). CI measured 13,740,950 unpacked (+950 bytes over old cap).
+  // 13.76 -> 13.77 MB (2026-12-17, PR #6489): incident gate fixes in scripts/security-baseline.js (agent bypass flags, aws iam, git discard). Measured 13,761,068 merged with main.
+  // 13.77 -> 13.78 MB (2026-12-17, PR #6559): security-baseline alias, GIT_WORK_TREE and cd-tracking fixes, about 15 KB over 13,761,068. Measured 13,775,878.
+  // 13.80 -> 14.10 MB (2026-12-18): evals/safety/ (~284 KB unpacked, measured 14,055,299 bytes) for thumbgate bench --safety.
+  // 14.13 -> 14.16 MB (2026-12-18): public/entire.html + launch blog post (~22 KB; measured 14,138,326 bytes).
+  // 14.16 -> 14.17 MB (2026-12-19, PR #6648): fixes for the 7 P0 dogfooding findings add ~16 KB of runtime logic
+  //   across scripts/unblock.js, session-context-dedupe.js, security-baseline.js and related gate scripts. Measured 14,164,531 unpacked.
+  //   14.17 -> 14.18 MB (2026-12-19): measured 14,171,109 before this line's final edits.
+  //   14.18 -> 14.19 MB (2026-12-20): scripts/first-run-report.js, `thumbgate scan` (about 6 KB). CI measured 14,182,462 with it.
+  //   14.19 -> 14.20 MB (2026-12-20): baseline first_block activation and upsell attribution helpers (~12 KB).
+  //   14.20 -> 14.21 MB (2026-12-20, PR #6587): security-baseline corpus hardening (curl secret provenance, HTTPS-only vendor allowlist, inline guard tamper, Stripe POST guard). Measured 14,202,571 unpacked on merged main (99901cd).
+  //   14.21 -> 14.23 MB (2026-12-21): scripts/rule-replay-auditor.js (~18 KB) and its default-off hook in auto-promote-gates.js. Measured 14,226,596 unpacked with the change.
+  //   14.23 -> 14.25 MB (2026-12-21): scripts/billing-summary-worker.js (about 9 KB, required by src/api/server.js) and its route code. Measured 14,240,787 unpacked.
+  //   14.25 -> 14.27 MB (2026-12-22): scripts/license-file.js plus the marker-key checks in license.js, pro-local-dashboard.js and cli.js. Measured 14,254,172 unpacked.
+  //   14.27 -> 14.28 MB (2026-12-21): checkout click network-class stamp (classifyIp, IP range table, ipClass bucket mapping in checkout-human-gate.js, billing.js, checkout-session-count.js), about 8 KB on top of the replay auditor.
+  //   14.28 -> 14.30 MB (2026-12-22): scripts/license-issuer.js (signing for the refresh route) plus the marker-key prefix in billing.js and the refresh route in server.js, on top of the checkout network-class stamp.
+  //   Hosted /mcp account-key sign-in (tenant scope, tool allowlist, per-call metering, restart-safe sessions) adds about 7 KB inside the same 14.30 MB ceiling. Measured 14,289,996 with both changes.
+  //   14.30 -> 14.32 MB (2026-12-22): scripts/kiro-hook-gate.js and scripts/kiro-thumbs-loop.js (Kiro hooks), about 14 KB, on top of the hosted /mcp sign-in. Measured 14,314,162.
+  //   14.32 -> 14.34 MB (2026-12-22): scripts/child-job.js, the note in scripts/metrics-real.js and the stall log in scripts/ops-log.js, about 8 KB. Measured 14,321,885.
+  //   14.34 -> 14.36 MB (2026-12-22): fuller reading of shell scripts in security-baseline.js, about 26 KB, and the 1.104.0 changelog.
+  //   14.36 -> 14.38 MB (2026-12-22): scripts/free-account-key.js, /v1/keys/free and `thumbgate connect` (free hosted key), about 11 KB. Measured 14,360,731.
+  //   14.38 -> 14.40 MB (2026-12-22): scripts/contact-guard.js (five pre-send contact checks) and its gates-engine hook, about 26 KB, on top of the free hosted key. Measured 14,393,397.
+  //   14.40 -> 14.42 MB (2026-12-22): the contact guard's Slack, draft and own-review checks (about 9 KB) on top of the people-only metrics and learning loop from main. Measured 14,404,974.
+  //   14.42 -> 14.45 MB (2026-12-22): public/for-business.html (owner page, about 24 KB) on top of main. Measured under this ceiling locally.
+  //   14.45 -> 14.47 MB (2026-12-23): scripts/live-dashboard.js (hosted dashboard child process) and the open requests in the stall log, about 5 KB. Measured 14,450,067.
+  //   14.47 -> 14.50 MB (2026-12-23): bare-thumb enrichment, probe foresight filter, and chat hold-override phrases (#6842).
+  //   14.50 -> 14.52 MB (2026-12-23): Google and Apple sign-in and Connected apps for the Claude connector, about 17 KB. Measured 14,505,332.
+  //   14.52 -> 14.55 MB (2026-12-23): task-scope allowed systems (system gate, project-keyed scope state), about 20 KB.
+  //   14.60 -> 14.90 MB (2026-12-24): the /play game: play.html, play-og.png and two play-characters files (about 290 KB) on top of main at 14,576,954; measured 14,880,505.
+  manifest.unpackedSize <= 15_420_000, // 15.40 -> 15.42 MB (2026-12-28): Clarity 3-day export + post-consent funnel events & replay upgrades in scripts/clarity.js + public/admin.html (~2.9 KB, measured 15,402,948 unpacked). // 15.37 -> 15.40 MB (2026-12-28): the optional engineer questions form on /how-it-works (+~6 KB over, measured 15,375,861 in CI). // 15.34 -> 15.37 MB (2026-12-28): main e8d7f60a1 (#6847/#7069) added +10,464 unpacked bytes; PR #7032 (read-only-calls.js, measured 15,338,568 locally -> 15,349,032 on main) and PR #7041 (permission-ask-grader.js, measured 15,339,955 locally -> 15,350,419 on main; combined 15,364,416). // 15.32 -> 15.34 MB (2026-12-28): PR #6928 measured 15,320,904 unpacked bytes in CI, just over the 15.32 MB ceiling. // 15.30 -> 15.32 MB (2026-12-27): the "Try to get a bad command past it" live game on /how-it-works, scripts/live-game.js (+~29 KB, measured 15,317,170). // 15.25 -> 15.30 MB (2026-12-26): /play labels, explanations, deep dive and refined Mr. ThumbGate pictures (+~35 KB) on top of the Break ThumbGate challenge. // 15.16 -> 15.25 MB (2026-12-26): Break ThumbGate challenge, scripts/break-it.js and public/break-it.html (about 60 KB). // 15.15 -> 15.16 MB (2026-12-26): lesson-wording rule fixes in claim-gate-rules, auto-promote-gates and block-proposals (about +9 KB, measured 15,154,613). // 15.13 -> 15.15 MB (2026-12-26): Codex apply_patch judging and launcher checks (+13,754 bytes) on top of main (15,121,756); projected 15,135,510. // 15.12 -> 15.13 MB (2026-12-25): scripts/adr-check.js grew with review fixes; measured 15,121,756. // 15.11 -> 15.12 MB (2026-12-25): scripts/adr-check.js, `thumbgate adr-check` (about 17 KB) on top of main. // 15.10 -> 15.11 MB (2026-12-26): the Second Try block on how-it-works.html (HTML only, the video is not packed); `npm pack --dry-run --json` measured 15,100,681. // 14.92 -> 15.10 MB (2026-12-25): the homepage gameplay preview (about 110 KB) on top of main at 14,906,805 (PR #6988).
+  `npm package should stay <= 15.42 MB unpacked, got ${manifest.unpackedSize}`
+);
 
   for (const file of requiredRuntimeFiles) {
     assert.ok(files.includes(file), `required runtime file must ship: ${file}`);

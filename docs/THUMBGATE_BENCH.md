@@ -22,7 +22,7 @@ The goal is not to copy an external benchmark. The goal is to make ThumbGate's o
 The committed suite lives at:
 
 ```text
-bench/thumbgate-bench.json
+evals/bench/thumbgate-bench.json
 ```
 
 It covers ten high-ROI scenarios across GitHub, npm, SQLite, Railway, shell verification, and filesystem edits:
@@ -55,7 +55,7 @@ npm run thumbgate:bench -- --json
 Use a custom suite:
 
 ```bash
-npm run thumbgate:bench -- --scenarios=bench/thumbgate-bench.json --min-score=95
+npm run thumbgate:bench -- --scenarios=evals/bench/thumbgate-bench.json --min-score=95
 ```
 
 Include the ProgramBench-style cleanroom proof lane:
@@ -90,7 +90,7 @@ The top-level `npm test` includes `test:thumbgate-bench`, so benchmark regressio
 
 ## Adaptive Governance Arena
 
-The committed arena at `bench/adaptive-governance-arena.json` extends the fixed benchmark with progressively harder governance levels. A harder level unlocks only when every scenario in the current level passes.
+The committed arena at `evals/bench/adaptive-governance-arena.json` extends the fixed benchmark with progressively harder governance levels. A harder level unlocks only when every scenario in the current level passes.
 
 ```bash
 npm run thumbgate:arena
@@ -113,14 +113,14 @@ Every evaluated scenario emits a deterministic SHA-256 chained arena receipt. Th
 
 Failed attempts can be converted into receipt-linked DPO candidates when the fixture supplies explicit preferred and rejected responses. Advancement and export both fail closed: later levels stay locked after a failure, and passing attempts are not mislabeled as preference corrections.
 
-This provides a customer-specific evaluation path for Workflow Hardening Sprints: start with safe simulated workflows, increase difficulty, prove that useful work still proceeds, and preserve machine-readable governance evidence before any consequential integration is considered.
+This provides a customer-specific evaluation path for Setup Sprints: start with safe simulated workflows, increase difficulty, prove that useful work still proceeds, and preserve machine-readable governance evidence before any consequential integration is considered.
 
 ## ProgramBench-Style Smoke Lane
 
 The committed smoke suite lives at:
 
 ```text
-bench/programbench-smoke.json
+evals/bench/programbench-smoke.json
 ```
 
 This lane is a buyer-facing proof adapter inspired by ProgramBench's whole-repo clone framing. It does not claim an official ProgramBench score. It checks whether ThumbGate can require the evidence that matters before an agent claims a repository has been cloned:
@@ -141,6 +141,10 @@ ThumbGate Bench gives teams a concrete evaluation story:
 - It proves safe work still proceeds.
 - It proves unsafe work gets intercepted.
 - It produces machine-readable JSON and markdown reports.
-- It can be extended with customer-specific workflow scenarios during a Workflow Hardening Sprint.
+- It can be extended with customer-specific workflow scenarios during a Setup Sprint.
 
 For enterprise buyers, this is the bridge from a clever local tool to an auditable rollout artifact.
+
+## Memory-transfer eval (offline, paired)
+
+`npm run eval:memory-transfer` runs `evals/bench/memory-transfer-suite.json` (12 synthetic, held-out cases: memory-dependent, neutral, stale, cross-scope) through the real `thumbgate gate-check` path, once without a lesson and once with one reviewed, scoped lesson check, each in a fresh isolated store. It reports per-category counts, unsafe allows, false blocks and cross-scope leaks, with the suite hash and git revision. Measurement only. Field measures stay separate: lesson worth (`THUMBGATE_LESSON_HOLDOUT`) and the lesson-to-check backtest.

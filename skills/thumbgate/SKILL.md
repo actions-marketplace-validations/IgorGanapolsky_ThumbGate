@@ -18,17 +18,10 @@ Pre-action gates that stop AI coding agents from repeating known mistakes.
 ## Quick Start
 
 ```bash
-npx thumbgate init
+curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh && thumbgate init
 ```
 
-This installs the MCP server and wires it into your agent's tool configuration. No API keys required for the free tier.
-
-Or install globally:
-
-```bash
-npm install -g thumbgate
-thumbgate init
-```
+This installs the newest GitHub release after checking its SHA-256, then wires the MCP server into your agent's tool configuration. No API keys required for the free tier. The npm registry copy of `thumbgate` is behind the current release while the npm publisher is suspended, so do not use `npx thumbgate` or `npm install -g thumbgate` for a fresh install. If npm's global prefix is not writable, run `THUMBGATE_PREFIX="$HOME/.thumbgate-npm" sh thumbgate-install.sh` and add `$HOME/.thumbgate-npm/bin` to your PATH.
 
 ### MCP Configuration
 
@@ -38,8 +31,8 @@ Add to your agent's MCP config (e.g., `claude_desktop_config.json` or `.cursor/m
 {
   "mcpServers": {
     "thumbgate": {
-      "command": "npx",
-      "args": ["-y", "thumbgate"]
+      "command": "thumbgate",
+      "args": ["serve"]
     }
   }
 }
@@ -84,17 +77,19 @@ Bounded retrieval of relevant feedback history for the current task. The agent g
 
 ## Tiers
 
-| | Free | Pro | Team |
-|---|---|---|---|
-| Feedback capture | 3/day | Unlimited | Unlimited |
-| Lesson search | 5/day | Unlimited | Unlimited |
-| Active gates | 5 | Unlimited | Unlimited |
-| Dashboard | - | Yes | Yes |
-| DPO export | - | Yes | Yes |
-| Seats | 1 | 1 | Per-seat |
-| Price | $0 | $19/mo | $49/seat/mo |
+Source of truth: https://thumbgate.ai/pricing and the limits in `scripts/rate-limiter.js`.
 
-Start a 7-day free trial of Pro: <https://thumbgate-production.up.railway.app/go/pro?utm_source=skill>
+| | Free | Pro |
+|---|---|---|
+| Default deny gates (force-push, `git reset --hard`, secret leaks) | Yes | Yes |
+| Learned rules that stay active | 3 | All |
+| Thumbs recorded | 2 a day, after a 7-day Pro trial | Unlimited |
+| Recall, lesson search, exports | No | Yes |
+| Price | $0 | $19/mo or $149/yr (individual) |
+
+Teams: a 14-day pilot, request only, at <https://thumbgate.ai/pilot>. There is no self-serve Team checkout.
+
+Pro details and checkout: <https://thumbgate.ai/pricing?utm_source=skill>
 
 ## Compatibility
 
@@ -109,6 +104,5 @@ ThumbGate works with any MCP-compatible agent:
 
 ## Links
 
-- NPM: [thumbgate](https://www.npmjs.com/package/thumbgate)
 - Repository: [IgorGanapolsky/ThumbGate](https://github.com/IgorGanapolsky/ThumbGate)
-- Dashboard: <https://thumbgate-production.up.railway.app/dashboard>
+- Dashboard: <https://thumbgate.ai/dashboard>

@@ -31,7 +31,7 @@ function parseFrontmatter(filePath) {
   return fm;
 }
 
-const canonicalDescription = '👍👎 Thumbs down a mistake \u2014 your AI agent won\'t repeat it. Thumbs up good work \u2014 it remembers the pattern.';
+const canonicalDescription = 'ThumbGate checks shell commands before they run. Give a command a thumbs-down to flag matching retries. Learned rules warn by default.';
 
 test('cursor marketplace manifest points at a valid plugin directory', () => {
   const packageJson = readJson('package.json');
@@ -42,7 +42,8 @@ test('cursor marketplace manifest points at a valid plugin directory', () => {
   assert.equal(marketplace.name, 'thumbgate-marketplace');
   assert.equal(marketplace.owner.name, 'Igor Ganapolsky');
   assert.equal(marketplace.metadata.version, packageJson.version);
-  assert.match(marketplace.metadata.description, /Thumbs down|never.*again|mistake/i);
+  assert.equal(marketplace.metadata.description, canonicalDescription);
+  assert.equal(readJson('plugins/cursor-marketplace/plugin.json').description, canonicalDescription);
   assert.ok(pluginEntry, 'marketplace entry for thumbgate should exist');
   assert.equal(pluginEntry.name, pluginManifest.name, 'marketplace entry should match plugin manifest name');
   assert.equal(pluginEntry.source, 'plugins/cursor-marketplace');
@@ -77,8 +78,9 @@ test('cursor plugin MCP config uses mcp.json (not .mcp.json) with the correct Th
   const pluginConfig = JSON.parse(fs.readFileSync(mcpPath, 'utf-8'));
   const server = pluginConfig.mcpServers.thumbgate;
 
-  assert.equal(server.command, 'npx');
-  assert.deepEqual(server.args, ['--yes', '--package', 'thumbgate@latest', 'thumbgate', 'serve']);
+  assert.equal(server.command, 'thumbgate');
+  assert.deepEqual(server.args, ['serve']);
+  assert.doesNotMatch(JSON.stringify(server), /npx|npm/);
   assert.equal(JSON.stringify(server).includes('/Users/'), false, 'plugin config must not hardcode local paths');
 });
 
@@ -192,8 +194,6 @@ test('cursor plugin covers programmatic SDK and cloud agent runs', () => {
   const skill = fs.readFileSync(path.join(pluginDir, 'skills/programmatic-agent-runs/SKILL.md'), 'utf-8');
   const agent = fs.readFileSync(path.join(pluginDir, 'agents/sdk-run-governor.md'), 'utf-8');
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks/hooks.json'), 'utf-8'));
-  const matchers = hooks.hooks.beforeShellExecution.map((hook) => hook.matcher).join('|');
-
   assert.match(skill, /Cursor SDK/i);
   assert.match(skill, /cloud/i);
   assert.match(skill, /self-hosted/i);
@@ -201,8 +201,8 @@ test('cursor plugin covers programmatic SDK and cloud agent runs', () => {
   assert.match(skill, /autoCreatePR/);
   assert.match(agent, /cloud VM/i);
   assert.match(agent, /subagent/i);
-  assert.match(matchers, /@cursor\/sdk/);
-  assert.match(matchers, /autoCreatePR/);
+  // SDK and autoCreatePR runs are shell commands, and the gate sees every one.
+  assert.ok(hooks.hooks.beforeShellExecution.every((hook) => hook.matcher === undefined));
 });
 
 test('command .md files have valid YAML frontmatter with name and description', () => {
@@ -229,22 +229,31 @@ test('hooks.json is valid JSON with correct hooks object structure', () => {
   assert.ok(hooks.hooks.beforeShellExecution, 'hooks must have beforeShellExecution');
   assert.ok(Array.isArray(hooks.hooks.beforeShellExecution), 'beforeShellExecution must be an array');
 
+  // Since 195a697 the gate runs on every shell command, so beforeShellExecution
+  // entries carry no keyword matcher (swarm-claim, az repos pr update, etc. are
+  // all covered). tests/cursor-gate-path.test.js asserts the same.
   for (const hook of hooks.hooks.beforeShellExecution) {
     assert.ok(typeof hook.command === 'string', 'each hook must have a command string');
-    assert.ok(typeof hook.matcher === 'string', 'each hook must have a matcher string');
+    assert.equal(hook.matcher, undefined, 'beforeShellExecution must run on every shell command');
   }
+  assert.ok(Array.isArray(hooks.hooks.afterShellExecution), 'afterShellExecution must record swarm-claim.py');
+  assert.match(hooks.hooks.afterShellExecution[0].matcher, /swarm-claim/);
 });
 
 test('scripts referenced in hooks.json exist and are executable', () => {
   const hooks = JSON.parse(fs.readFileSync(path.join(pluginDir, 'hooks/hooks.json'), 'utf-8'));
 
-  for (const hook of hooks.hooks.beforeShellExecution) {
-    const scriptPath = path.join(pluginDir, hook.command);
-    assert.equal(fs.existsSync(scriptPath), true, `script ${hook.command} must exist`);
+  const groups = Object.values(hooks.hooks).filter((value) => Array.isArray(value));
+  for (const group of groups) {
+    for (const hook of group) {
+      // Strip an argument (`cursor-hook.sh stop`) and the plugin-root prefix stop hooks need.
+      const scriptPath = path.join(pluginDir, String(hook.command).replace(/^"?\$\{CURSOR_PLUGIN_ROOT(?::-\.)?\}"?\//, './').split(/\s+/)[0]);
+      assert.equal(fs.existsSync(scriptPath), true, `script ${hook.command} must exist`);
 
-    const stats = fs.statSync(scriptPath);
-    const isExecutable = (stats.mode & 0o111) !== 0;
-    assert.equal(isExecutable, true, `script ${hook.command} must be executable`);
+      const stats = fs.statSync(scriptPath);
+      const isExecutable = (stats.mode & 0o111) !== 0;
+      assert.equal(isExecutable, true, `script ${hook.command} must be executable`);
+    }
   }
 });
 

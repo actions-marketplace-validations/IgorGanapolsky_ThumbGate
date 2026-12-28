@@ -191,6 +191,13 @@ negotiable, a named few are not. Worth noting the comment on that constant still
 `3 gate blocks/day` while the value is `2` — a small documentation drift that shows how easily
 a commercial dial gets adjusted without the surrounding reasoning being updated.
 
+**Update (2026-11-16).** The daily block quota is gone. `FREE_TIER_DAILY_BLOCKS` and
+`applyDailyBlockCap()` were removed, so a configured rule that denies now denies on the 1st and
+the 1,000th call of the day for every tier. Free-tier limits apply only to how many
+auto-promoted rules load (`FREE_TIER_MAX_GATES`) and how many feedback captures a free user can
+make. The warn-by-default posture (`THUMBGATE_STRICT_ENFORCEMENT`) is a separate setting and
+is unchanged.
+
 ---
 
 ## 5. Built from scratch — an evasion matrix, because "we fixed it" wasn't checkable
@@ -232,9 +239,16 @@ a command the product claims to block can be re-spelled into passing.
 **Result.** Differential proof, on demand:
 
 ```
-thumbgate@1.29.1 -> 34 evasion holes, exit 1
+thumbgate@1.29.1 -> 74 evasion holes, exit 1
 thumbgate@1.29.2 ->  0 evasion holes, exit 0
+thumbgate@1.93.0 ->  0 evasion holes, exit 0
 ```
+
+Measured 2026-12-11 with the published-artifact script, each version in a fresh
+empty `HOME`. The 1.29.1 count was 62 in the original audit, 34 when this
+script was added (2026-07-28), and 74 on 2026-12-11. The script has not changed
+since it was added, and the conditions of the 34 run were not recorded, so the
+cause of the difference is unknown. The fixed releases measure 0 every time.
 
 The "is it fixed?" question became a command anyone can run.
 

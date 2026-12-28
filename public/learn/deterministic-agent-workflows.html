@@ -11,6 +11,8 @@
 <meta property="og:description" content="Scripted workflows are the right direction. ThumbGate adds the missing layer: pre-action gates, evidence, and repeat-failure prevention before each tool call runs.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://thumbgate.ai/learn/deterministic-agent-workflows">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <link rel="canonical" href="https://thumbgate.ai/learn/deterministic-agent-workflows">
 
 <script type="application/ld+json">
@@ -143,7 +145,7 @@
 
   <ul>
     <li><strong>Before run:</strong> validate branch, scope, credentials, allowed paths, and budget.</li>
-    <li><strong>During run:</strong> check every tool call against feedback-derived lessons and policy gates.</li>
+    <li><strong>During run:</strong> check tool calls against feedback-derived lessons and policy gates.</li>
     <li><strong>After run:</strong> require evidence artifacts before "done," "merged," "published," or "deployed" claims.</li>
     <li><strong>Next run:</strong> use thumbs-downs and failed evidence checks to catch repeated mistakes earlier.</li>
   </ul>
@@ -164,7 +166,7 @@
   <div class="cta-box">
     <h2 style="color:var(--text);font-size:1.3rem;margin:0 0 8px;">Harden one deterministic workflow</h2>
     <p>Start with one run contract, one repeated failure, and one proof gate.</p>
-    <div class="cta-install">$ npx thumbgate init</div>
+    <div class="cta-install">$ thumbgate init</div>
   </div>
 
   <div class="related">
@@ -178,7 +180,7 @@
 
 <div class="sticky-cta">
   <span style="color:var(--muted)">Try it now:</span>
-  <code>npx thumbgate init</code>
+  <code>thumbgate init</code>
   <a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub &rarr;</a>
 </div>
 </body>

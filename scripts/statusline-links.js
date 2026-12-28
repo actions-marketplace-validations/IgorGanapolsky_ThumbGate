@@ -7,7 +7,7 @@ const path = require('path');
 const http = require('http');
 const { spawn } = require('child_process');
 
-const { getHomeDir, getRuntimeDir, resolveProjectDir } = require('./feedback-paths');
+const { getHomeDir, getRuntimeDir, resolveProjectDir, isTrashedDir } = require('./feedback-paths');
 const { resolveProKey } = require('./pro-local-dashboard');
 
 const DEFAULT_ORIGIN = 'http://localhost:3456';
@@ -103,6 +103,13 @@ function launchLocalServer(options = {}) {
     THUMBGATE_BUILD_GENERATED_AT: env.THUMBGATE_BUILD_GENERATED_AT || new Date().toISOString(),
   };
 
+  // Without this the server reads only <projectDir>/.thumbgate and the all-projects page shows no cards. A project that
+  // keeps its own local store stays project-scoped, because the account store does not aggregate those.
+  if (!fs.existsSync(path.join(projectDir, '.thumbgate'))) {
+    childEnv.THUMBGATE_FEEDBACK_DIR = env.THUMBGATE_FEEDBACK_DIR || path.join(homeDir, '.thumbgate');
+    childEnv.THUMBGATE_ACCOUNT_DASHBOARD = '1';
+  }
+
   if (resolvedKey && resolvedKey.key) {
     childEnv.THUMBGATE_API_KEY = resolvedKey.key;
   }
@@ -129,12 +136,26 @@ function launchLocalServer(options = {}) {
   return state;
 }
 
+function projectQuery(projectDir) {
+  let key = '';
+  try { key = require('./project-identity').resolveLocalProject(projectDir).projectKey; } catch { key = ''; }
+  return `${key ? `project=${encodeURIComponent(key)}&` : ''}projectDir=${encodeURIComponent(projectDir)}`;
+}
+
 function buildLinkState({
   ready,
   booting,
   origin,
   canBootstrap,
+  projectDir,
 }) {
+  // The thumb links carry the project so a click is recorded for the project the
+  // status line shows, not for whichever directory the local server started in.
+  const projectParam = projectDir ? `&projectDir=${encodeURIComponent(projectDir)}` : '';
+  // Dashboard and Lessons open pinned to this project, never the account-wide view.
+  // A deleted folder (Trash) or the home folder is not a project: open on All projects, clearly labelled, instead.
+  const notProject = Boolean(projectDir) && (isTrashedDir(projectDir) || path.resolve(projectDir) === path.resolve(getHomeDir({})));
+  const pinned = !projectDir ? '' : notProject ? '?project=all' : `?${projectQuery(projectDir)}`;
   if (ready) {
     return {
       state: 'ready',
@@ -142,10 +163,10 @@ function buildLinkState({
       lessonsLabel: 'Lessons',
       upLabel: '👍',
       downLabel: '👎',
-      dashboardUrl: `${origin}/dashboard`,
-      lessonsUrl: `${origin}/lessons`,
-      upUrl: `${origin}/feedback/quick?signal=up`,
-      downUrl: `${origin}/feedback/quick?signal=down`,
+      dashboardUrl: `${origin}/dashboard${pinned}`,
+      lessonsUrl: `${origin}/lessons${pinned}`,
+      upUrl: `${origin}/feedback/quick?signal=up${projectParam}`,
+      downUrl: `${origin}/feedback/quick?signal=down${projectParam}`,
     };
   }
 
@@ -194,7 +215,13 @@ async function getStatuslineLinks(options = {}) {
 
   const ready = allowLocalBootstrap ? await probe(origin, options) : false;
   if (ready) {
-    return buildLinkState({ ready: true, booting: false, origin, canBootstrap });
+    return buildLinkState({
+      ready: true,
+      booting: false,
+      origin,
+      canBootstrap,
+      projectDir: resolveProjectDir({ env, cwd: options.cwd || process.cwd() }),
+    });
   }
 
   const state = readRuntimeState({ env, home: homeDir });

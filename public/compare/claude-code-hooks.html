@@ -58,6 +58,8 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
+  "datePublished": "2026-05-27",
+  "dateModified": "2026-11-25",
   "headline": "ThumbGate vs claude-code-hooks",
   "description": "karanb192/claude-code-hooks is a copy-paste bash hook collection for one laptop. ThumbGate adds personal recall, exports, managed adapters across 8 agent runtimes, and an Enterprise rollout path.",
   "about": ["thumbgate vs claude-code-hooks", "AI coding agent safety hooks", "PreToolUse hook comparison", "Claude Code shell hooks"],
@@ -100,7 +102,7 @@
       "name": "Is ThumbGate's local CLI free?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. npx thumbgate init gives you the runtime, 10 feedback captures per day, 3 active prevention rules, 5 built-in checks, and PreToolUse blocking across all supported agents. MIT licensed. Pro at $19/mo unlocks unlimited captures, unlimited rules, sync, dashboard, and exports."
+        "text": "Yes. thumbgate init gives you the runtime, 2 feedback captures per day, 3 active prevention rules, 5 built-in checks, and PreToolUse blocking across supported agents. MIT licensed. The request-only 14-day team pilot configures one supported workflow with rollout and rollback proof."
       }
     }
   ]
@@ -145,7 +147,7 @@
             <tr>
               <td>Distribution</td>
               <td>GitHub repo of shell scripts; copy-paste into <code>~/.claude/hooks</code></td>
-              <td>npm package: <code>npx thumbgate init</code> wires hooks across every supported agent</td>
+              <td>npm package: <code>thumbgate init</code> wires hooks across every supported agent</td>
             </tr>
             <tr>
               <td>Agents supported</td>
@@ -155,7 +157,7 @@
             <tr>
               <td>Rule format</td>
               <td>Hand-written bash scripts (deny-lists, regex matchers)</td>
-              <td>Auto-promoted from operator feedback through Thompson Sampling; precision/recall gated before any rule activates</td>
+              <td>Promoted from repeated operator feedback; learned checks warn by default and deny in strict mode</td>
             </tr>
             <tr>
               <td>Cross-machine sync</td>
@@ -185,7 +187,7 @@
             <tr>
               <td>Cost</td>
               <td>$0 forever</td>
-              <td>$0 local CLI; $19/mo Pro for sync + dashboard; Enterprise for org-wide shared enforcement</td>
+              <td>$0 local CLI; optional Pro; request-only 14-day team pilot</td>
             </tr>
           </tbody>
         </table>
@@ -230,11 +232,11 @@
         </details>
         <details class="faq-item">
           <summary>What does ThumbGate Pro add over both the free tier and claude-code-hooks?</summary>
-          <p>Personal recall, the maintained adapter matrix, the personal dashboard, and DPO and HuggingFace export. Pro is $19/mo. Enterprise service work is qualified after intake; shared hosted lessons and a hosted org dashboard are not generally available.</p>
+          <p>The free CLI runs locally on your machine. When your team wants to try it together, request a 14-day team pilot and a person replies by email with how it would run. Enterprise service work is qualified after intake; shared hosted lessons and a hosted org dashboard are not generally available.</p>
         </details>
         <details class="faq-item">
           <summary>Where do I start?</summary>
-          <p>If you want the smallest possible install: <code>npx thumbgate init</code>. If you want a curated set of hand-written hook examples to read: <a href="https://github.com/karanb192/claude-code-hooks" target="_blank" rel="noopener">karanb192/claude-code-hooks</a>. The two are complementary.</p>
+          <p>If you want the smallest possible install: <code>thumbgate init</code>. If you want a curated set of hand-written hook examples to read: <a href="https://github.com/karanb192/claude-code-hooks" target="_blank" rel="noopener">karanb192/claude-code-hooks</a>. The two are complementary.</p>
         </details>
       </article>
     </main>
@@ -243,7 +245,7 @@
       <div class="sidebar-card">
         <h3 style="margin: 0 0 8px;">Install ThumbGate free</h3>
         <p>10 captures/day, 3 active rules, PreToolUse blocking across Claude Code, Cursor, Codex, Gemini, Amp, Cline, OpenCode, Claude Desktop.</p>
-        <pre style="background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 13px; overflow: auto;">npx thumbgate init</pre>
+        <pre style="background: var(--bg-raised); border: 1px solid var(--line); border-radius: 8px; padding: 12px; font-size: 13px; overflow: auto;">thumbgate init</pre>
         <a class="cta-button" href="/pricing">See Pro vs Team pricing →</a>
         <p style="font-size: 12px; margin-top: 16px;">MIT licensed. No telemetry without explicit opt-in. <code>THUMBGATE_NO_TELEMETRY=1</code> to disable.</p>
       </div>

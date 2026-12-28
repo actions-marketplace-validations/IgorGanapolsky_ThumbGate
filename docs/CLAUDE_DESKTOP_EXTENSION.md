@@ -23,8 +23,6 @@ For this repo, that means:
 
 ## Official references
 
-- Anthropic Local MCP Server Submission Guide: https://support.claude.com/en/articles/12922832-local-mcp-server-submission-guide
-- Anthropic Building Desktop Extensions with MCPB: https://support.claude.com/en/articles/12922929-building-desktop-extensions-with-mcpb
 - Anthropic Software Directory Terms: https://support.claude.com/en/articles/13145338-anthropic-software-directory-terms
 - Anthropic Software Directory Policy: https://support.claude.com/en/articles/13145358-anthropic-software-directory-policy
 - Anthropic Cowork plugin customization tutorial: https://claude.com/resources/tutorials/how-to-customize-plugins-in-cowork
@@ -39,7 +37,7 @@ For this repo, that means:
 - Claude bundle icon: [../.claude-plugin/bundle/icon.png](../.claude-plugin/bundle/icon.png)
 - Claude bundle build script: [../scripts/build-claude-mcpb.js](../scripts/build-claude-mcpb.js)
 - Local install config example: [../adapters/claude/.mcp.json](../adapters/claude/.mcp.json)
-- Privacy policy URL: `https://thumbgate-production.up.railway.app/privacy`
+- Privacy policy URL: `https://thumbgate.ai/privacy`
 - Security policy: [../SECURITY.md](../SECURITY.md)
 - Proof pack: [VERIFICATION_EVIDENCE.md](VERIFICATION_EVIDENCE.md)
 - Public server metadata: [../server.json](../server.json)
@@ -55,8 +53,11 @@ claude mcp add thumbgate -- npx --yes --package thumbgate thumbgate serve
 Or bootstrap from the package:
 
 ```bash
-npx thumbgate init
+curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh
+thumbgate init
 ```
+
+The script installs the newest GitHub release after checking its SHA-256 (macOS, Linux and WSL). On native Windows, or without a global install, use `npx thumbgate init`; npm is frozen at 1.93.0 while it reviews our publishing account, so that gives you an older release.
 
 Claude Code users can also add the repo marketplace immediately while Anthropic review is pending:
 
@@ -96,7 +97,7 @@ This repo now enforces that contract in the MCP tool registry and test suite:
 
 ### 2. Privacy policy
 
-- Public privacy route exists at `https://thumbgate-production.up.railway.app/privacy`
+- Public privacy route exists at `https://thumbgate.ai/privacy`
 - The Claude extension README links directly to it
 - The generated bundle manifest now includes `privacy_policies`
 
@@ -120,8 +121,7 @@ The Claude extension README includes three examples:
 Every buyer-facing or directory-facing claim should point back to:
 
 - [VERIFICATION_EVIDENCE.md](VERIFICATION_EVIDENCE.md)
-- [../proof/compatibility/report.json](../proof/compatibility/report.json)
-- [../proof/automation/report.json](../proof/automation/report.json)
+- the compatibility and automation reports, generated locally by `npm run prove:adapters` and `npm run prove:automation` (not committed)
 
 ## History-aware feedback distillation
 

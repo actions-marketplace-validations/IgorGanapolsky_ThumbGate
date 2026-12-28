@@ -1,0 +1,34 @@
+{
+  "name": "thumbgate",
+  "displayName": "ThumbGate",
+  "description": "Review lessons and prevention rules in Claude Code. Confirm the feedback you want ThumbGate to store, request a rule and check what it covers. Blocking requires a separate local hook.",
+  "version": "1.50.2",
+  "author": {
+    "name": "Igor Ganapolsky",
+    "url": "https://thumbgate.ai"
+  },
+  "homepage": "https://thumbgate.ai",
+  "repository": "https://github.com/IgorGanapolsky/ThumbGate",
+  "license": "MIT",
+  "privacyPolicyUrl": "https://thumbgate.ai/privacy",
+  "termsOfServiceUrl": "https://thumbgate.ai/terms",
+  "supportUrl": "https://thumbgate.ai/support",
+  "documentationUrl": "https://thumbgate.ai/guide",
+  "keywords": [
+    "guardrails",
+    "pretooluse",
+    "agent-safety",
+    "pre-action-checks",
+    "feedback",
+    "claude-code",
+    "lessons",
+    "hooks"
+  ],
+  "icon": "./.claude-plugin/icon.png",
+  "mcpServers": {
+    "thumbgate": {
+      "type": "http",
+      "url": "https://thumbgate.ai/mcp"
+    }
+  }
+}

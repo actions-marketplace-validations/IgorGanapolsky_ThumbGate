@@ -9,7 +9,7 @@ const {
   getFeedbackPaths,
   readJSONL,
 } = require('./feedback-loop');
-const { detectFeedbackSignal, normalizeFeedbackText } = require('./feedback-quality');
+const { detectFeedbackSignal, normalizeFeedbackText, assessFeedbackActionability } = require('./feedback-quality');
 const {
   resolveFeedbackDir,
   resolveProjectDir,
@@ -19,7 +19,9 @@ const { refreshStatuslineCache } = require('./hook-thumbgate-cache-updater');
 const SYNC_STATE_FILE = 'claude-feedback-sync-state.json';
 const DEFAULT_RECENT_FEEDBACK_LIMIT = 1000;
 const DEFAULT_PROCESSED_ID_LIMIT = 4096;
-const DUPLICATE_WINDOW_MS = 5 * 60 * 1000;
+// Same typed prompt seen by the live hook and by this history sync: event
+// timestamps are seconds apart. A repeat later than this is a new thumbs-down.
+const DUPLICATE_WINDOW_MS = 30 * 1000;
 // At this length, identical text + signal is a re-surfaced prompt, not a
 // repeated sentiment; shorter bare signals stay window-bound.
 const IDENTICAL_TEXT_DEDUP_MIN_LENGTH = 20;
@@ -229,7 +231,7 @@ function hasMatchingFeedbackEntry(candidate, feedbackEntries) {
       return true;
     }
 
-    const feedbackTimestamp = Date.parse(entry.timestamp || '');
+    const feedbackTimestamp = Date.parse((entry.sourceEvent && entry.sourceEvent.timestamp) || entry.timestamp || '');
     if (!Number.isFinite(feedbackTimestamp) || !Number.isFinite(candidate.timestampMs)) {
       return true;
     }
@@ -296,15 +298,59 @@ function syncClaudeHistoryFeedback(options = {}) {
         timestamp: candidate.timestampMs,
         source: 'claude-history',
       });
+      // A 👎 in history is about the turn right before it. Read that turn from the session's transcript, as the live
+      // hook does, so the row names what went wrong and the shell command that caused it. Without it, a history
+      // thumbs-down is just the words "thumbs down" and can never become a check (Mac scorecard, 2 Dec 2026).
+      let rated = null;
+      let failedCommand;
+      if (candidate.signal === 'down') {
+        try {
+          const { findTranscript, ratedTurn } = require('./thumbs-up-pattern');
+          rated = ratedTurn(
+            findTranscript({ sessionId: candidate.sessionId, projectDir: candidate.projectDir, home: options.home }),
+            { before: candidate.timestampMs, signal: 'down' },
+          );
+          // A 👎 on what the agent said (an unchecked claim) is not about its last command.
+          const aboutAClaim = (() => { try { return require('./claim-gate-rules').isClaimComplaint(candidate.promptText); } catch { return false; } })();
+          const shell = rated && !aboutAClaim ? [...(rated.calls || [])].reverse().find((c) => c.name === 'Bash' && String(c.summary || '').trim()) : null;
+          if (shell) failedCommand = String(shell.summary).trim();
+        } catch { /* no transcript: the thumbs-down is still logged */ }
+      }
+      // A bare 👍 in history names nothing: read what it approved from that session's transcript.
+      let approved = null;
+      if (candidate.signal === 'up' && !assessFeedbackActionability({ signal: 'positive', context: candidate.promptText, whatWorked: candidate.promptText }).promotable) {
+        try {
+          const { findTranscript, patternFromTranscript } = require('./thumbs-up-pattern');
+          approved = patternFromTranscript(
+            findTranscript({ sessionId: candidate.sessionId, projectDir: candidate.projectDir, home: options.home }),
+            { before: candidate.timestampMs },
+          );
+        } catch { /* the thumbs-up is still logged */ }
+      }
+      // The reply a thumbs-up praised (the same cutoff, skipping acknowledgments), so the stored reference names it.
+      let praisedReplyId;
+      if (candidate.signal === 'up') {
+        try {
+          const { findTranscript, ratedTurn } = require('./thumbs-up-pattern');
+          const praised = ratedTurn(findTranscript({ sessionId: candidate.sessionId, projectDir: candidate.projectDir, home: options.home }), { before: candidate.timestampMs, signal: 'up' });
+          praisedReplyId = (praised && praised.replyId) || undefined;
+        } catch { /* the reference stays empty */ }
+      }
+      const captureCwd = candidate.projectDir || projectDir || undefined;
       const captureResult = captureFeedback({
         signal: candidate.signal,
-        context: candidate.promptText,
+        context: candidate.promptText, // kept as typed: the dedupe against hook captures matches on it
         whatWentWrong: candidate.signal === 'down' ? candidate.promptText : undefined,
-        whatWorked: candidate.signal === 'up' ? candidate.promptText : undefined,
+        whatWorked: candidate.signal === 'up' ? (approved ? approved.whatWorked : candidate.promptText) : undefined,
+        failedCommand,
+        ratedTurn: rated ? { request: rated.request, reply: rated.reply, replyId: rated.replyId || undefined } : undefined,
+        sessionId: candidate.sessionId || undefined,
+        replyId: (rated && rated.replyId) || praisedReplyId || undefined,
         tags: ['claude-history-sync', 'auto-capture-fallback'],
         sourceEvent,
+        ...(captureCwd ? { cwd: captureCwd } : {}),
         reviewOrigin: 'human',
-      });
+      }, captureCwd ? { cwd: captureCwd } : {});
 
       if (captureResult?.duplicate) {
         processedIds.add(candidate.externalId);

@@ -47,7 +47,7 @@ async function startIsolatedServer(t, prefix) {
   };
 
   process.env.THUMBGATE_FEEDBACK_DIR = tmpDir;
-  process.env.THUMBGATE_API_KEY = 'e2e-admin-key';
+  process.env.THUMBGATE_API_KEY = 'tg_pro_e2e_admin_key';
   process.env._TEST_API_KEYS_PATH = path.join(tmpDir, 'api-keys.json');
   process.env._TEST_FUNNEL_LEDGER_PATH = path.join(tmpDir, 'funnel-events.jsonl');
   process.env._TEST_REVENUE_LEDGER_PATH = path.join(tmpDir, 'revenue-events.jsonl');
@@ -86,7 +86,7 @@ async function startIsolatedServer(t, prefix) {
     tmpDir,
     port,
     adminHeaders: {
-      Authorization: 'Bearer e2e-admin-key',
+      Authorization: 'Bearer tg_pro_e2e_admin_key',
       'Content-Type': 'application/json',
     },
   };
@@ -96,12 +96,23 @@ function apiUrl(port, pathname) {
   return `http://localhost:${port}${pathname}`;
 }
 
+// The human-click gate: a same-origin page fetches a single-use token before it asks for a session.
+async function checkoutHeaders(port) {
+  const tokenRes = await fetch(apiUrl(port, '/v1/checkout/click-token'), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Origin: `http://localhost:${port}` },
+    body: JSON.stringify({ buttonId: 'e2e_checkout', landingPage: '/pricing' }),
+  });
+  const { token } = await tokenRes.json();
+  return { 'Content-Type': 'application/json', 'X-ThumbGate-Click-Token': token };
+}
+
 test('E2E: public checkout -> paid local session -> usable dashboard key -> admin billing summary', async (t) => {
   const { tmpDir, port, adminHeaders } = await startIsolatedServer(t, 'thumbgate-e2e-checkout-');
 
   const checkoutRes = await fetch(apiUrl(port, '/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await checkoutHeaders(port),
     body: JSON.stringify({
       planId: 'team',
       seatCount: 4,
@@ -118,8 +129,8 @@ test('E2E: public checkout -> paid local session -> usable dashboard key -> admi
   assert.equal(checkoutBody.localMode, true);
   assert.equal(checkoutBody.planId, 'team');
   assert.equal(checkoutBody.seatCount, 4);
-  assert.equal(checkoutBody.price, 196);
-  assert.equal(checkoutBody.priceLabel, '$49/seat/mo');
+  assert.equal(checkoutBody.price, 96);
+  assert.equal(checkoutBody.priceLabel, '$24/seat/mo');
   assert.ok(checkoutBody.sessionId);
   assert.ok(checkoutBody.traceId);
 
@@ -178,7 +189,7 @@ test('E2E: localhost dashboard bootstraps Local Pro while forwarded hosts stay u
   const localRes = await fetch(apiUrl(port, '/dashboard'));
   assert.equal(localRes.status, 200);
   const localBody = await localRes.text();
-  assert.match(localBody, /const BOOTSTRAP_API_KEY = "e2e-admin-key";/);
+  assert.match(localBody, /const BOOTSTRAP_API_KEY = "tg_pro_e2e_admin_key";/);
   assert.match(localBody, /const LOCAL_PRO_BOOTSTRAP = true;/);
   assert.match(localBody, /Local Pro is active on this machine/);
 
@@ -192,7 +203,7 @@ test('E2E: localhost dashboard bootstraps Local Pro while forwarded hosts stay u
   const forwardedBody = await forwardedRes.text();
   assert.match(forwardedBody, /const BOOTSTRAP_API_KEY = "";/);
   assert.match(forwardedBody, /const LOCAL_PRO_BOOTSTRAP = false;/);
-  assert.doesNotMatch(forwardedBody, /const BOOTSTRAP_API_KEY = "e2e-admin-key";/);
+  assert.doesNotMatch(forwardedBody, /const BOOTSTRAP_API_KEY = "tg_pro_e2e_admin_key";/);
 });
 
 test('E2E: rotated billing key disables the old key and keeps dashboard access alive', async (t) => {
@@ -200,7 +211,7 @@ test('E2E: rotated billing key disables the old key and keeps dashboard access a
 
   const checkoutRes = await fetch(apiUrl(port, '/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: await checkoutHeaders(port),
     body: JSON.stringify({
       planId: 'pro_monthly',
       customerEmail: 'pro@example.com',
@@ -301,7 +312,7 @@ test('E2E: governance task scope and protected approvals persist over the HTTP s
   assert.equal(branchBody.branchGovernance.prNumber, '999');
 
   const stateRes = await fetch(apiUrl(port, '/v1/gates/task-scope'), {
-    headers: { Authorization: 'Bearer e2e-admin-key' },
+    headers: { Authorization: 'Bearer tg_pro_e2e_admin_key' },
   });
   assert.equal(stateRes.status, 200);
   const stateBody = await stateRes.json();
@@ -311,7 +322,7 @@ test('E2E: governance task scope and protected approvals persist over the HTTP s
   assert.equal(gatesEngine.loadConstraints().local_only.value, true);
 
   const integrityRes = await fetch(apiUrl(port, '/v1/ops/integrity?command=npm%20publish'), {
-    headers: { Authorization: 'Bearer e2e-admin-key' },
+    headers: { Authorization: 'Bearer tg_pro_e2e_admin_key' },
   });
   assert.equal(integrityRes.status, 200);
   const integrityBody = await integrityRes.json();
@@ -326,7 +337,7 @@ test('E2E: governance task scope and protected approvals persist over the HTTP s
   assert.equal(clearRes.status, 200);
 
   const clearedStateRes = await fetch(apiUrl(port, '/v1/gates/task-scope'), {
-    headers: { Authorization: 'Bearer e2e-admin-key' },
+    headers: { Authorization: 'Bearer tg_pro_e2e_admin_key' },
   });
   assert.equal(clearedStateRes.status, 200);
   const clearedState = await clearedStateRes.json();
@@ -396,7 +407,7 @@ test('E2E: vague thumbs-down distills a lesson and preserves linked follow-up co
   assert.equal(feedbackLog.length, 1);
   assert.ok(feedbackLog[0].distillation);
 
-  const lessonPageRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(captureBody.feedbackEvent.id)}`));
+  const lessonPageRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(captureBody.feedbackEvent.id)}`), { headers: adminHeaders });
   assert.equal(lessonPageRes.status, 200);
   const lessonPageHtml = await lessonPageRes.text();
   assert.match(lessonPageHtml, /Also ignored the design-system rule in the same pass\./);
@@ -407,21 +418,21 @@ test('E2E: learn hub and article pages serve live over HTTP', async (t) => {
 
   const learnRes = await fetch(apiUrl(port, '/learn'), {
     headers: {
-      'x-forwarded-host': 'thumbgate-production.up.railway.app',
+      'x-forwarded-host': 'thumbgate.ai',
     },
   });
   assert.equal(learnRes.status, 200);
   const learnHtml = await learnRes.text();
   assert.match(learnHtml, /CollectionPage/);
   assert.match(learnHtml, /Persistent Memory Across Sessions/);
-  assert.match(learnHtml, /data-domain="thumbgate-production\.up\.railway\.app"/);
+  assert.match(learnHtml, /data-domain="thumbgate\.ai"/);
 
   const articleRes = await fetch(apiUrl(port, '/learn/agent-harness-pattern'));
   assert.equal(articleRes.status, 200);
   const articleHtml = await articleRes.text();
   assert.match(articleHtml, /The Agent Harness Pattern/);
   assert.match(articleHtml, /"@type":\s*"TechArticle"/);
-  assert.match(articleHtml, /npx thumbgate init/);
+  assert.match(articleHtml, /thumbgate init/);
 });
 
 test('E2E: workflow sprint intake progresses to paid team and surfaces in dashboard analytics', async (t) => {
@@ -491,7 +502,7 @@ test('E2E: workflow sprint intake progresses to paid team and surfaces in dashbo
         urgencyAndTrigger: 'The latest rollout is blocked until the workflow is hardened.',
         decisionAuthority: 'The named platform lead can approve the scoped sprint.',
         budgetMechanism: 'The buyer reviews the fixed price before accepting scope.',
-        offerFit: 'One bounded workflow fits the Workflow Hardening Sprint.',
+        offerFit: 'One bounded workflow fits the Setup Sprint.',
         proofRequired: 'Regression evidence and an approval runbook are required.',
         nextStep: 'Review the fixed one-workflow scope.',
         evidenceReferences: ['intake:e2e-paid-team'],
@@ -584,7 +595,10 @@ test('E2E: promoted lesson can be viewed, updated, searched, and deleted through
   assert.ok(lessonRecord);
   const memoryId = lessonRecord.id;
 
-  const lessonPageRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(memoryId)}`));
+  const anonymousLessonRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(memoryId)}`));
+  assert.equal(anonymousLessonRes.status, 401);
+
+  const lessonPageRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(memoryId)}`), { headers: adminHeaders });
   assert.equal(lessonPageRes.status, 200);
   const lessonPageHtml = await lessonPageRes.text();
   assert.match(lessonPageHtml, /Lesson Detail/);
@@ -621,7 +635,7 @@ test('E2E: promoted lesson can be viewed, updated, searched, and deleted through
   assert.equal(deleteBody.ok, true);
   assert.equal(deleteBody.deleted, memoryId);
 
-  const deletedPageRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(memoryId)}`));
+  const deletedPageRes = await fetch(apiUrl(port, `/lessons/${encodeURIComponent(memoryId)}`), { headers: adminHeaders });
   assert.equal(deletedPageRes.status, 404);
 
   const feedbackLog = readJsonl(path.join(tmpDir, 'feedback-log.jsonl'));

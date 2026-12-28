@@ -15,7 +15,7 @@ Rubric scoring and anti-hacking guardrails are shared via `config/rubrics/defaul
 
 ## Commercial packaging model
 
-The moat is hosted infrastructure + adapter coverage + dashboard + support, not closed-source intelligence. See [`MOAT.md`](../MOAT.md) for the authoritative reasoning.
+The moat is hosted infrastructure + adapter coverage + dashboard + support, not closed-source intelligence. See [`MOAT.md`](MOAT.md) for the authoritative reasoning.
 
 1. Ship the full ThumbGate runtime publicly in this repo/package (`thumbgate`); public code is permissive on purpose. Intelligence features (ranking, synthesis, adaptive gates) land in the public repo by default.
 2. Offer managed hosted API + analytics + hosted lesson state as paid SaaS.
@@ -25,7 +25,7 @@ This avoids platform-specific rewrite cost and keeps the product under a small b
 
 ## Public vs Core boundary
 
-Per [`MOAT.md`](../MOAT.md): ~212 of 216 Core scripts also ship publicly via npm, so there is no closed-core intelligence moat.
+Per [`MOAT.md`](MOAT.md): ~212 of 216 Core scripts also ship publicly via npm, so there is no closed-core intelligence moat.
 
 1. Public repo owns the CLI shell, hook bootstrap, adapter manifests, public schemas, docs, safe local-first behavior, and the intelligence features.
 2. The private `ThumbGate-Core` repo holds only the handful of RLHF-cache scripts that genuinely cannot be public plus pre-release staging — it is not the moat surface.
@@ -38,8 +38,8 @@ Per [`MOAT.md`](../MOAT.md): ~212 of 216 Core scripts also ship publicly via npm
 - Install guide: `adapters/chatgpt/INSTALL.md`
 - Submission pack: `docs/gpt-store-submission.md`
 - Auth: bearer token (`Authorization: Bearer <key>`)
-- Base URL: `https://thumbgate-production.up.railway.app`
-- Privacy policy: `https://thumbgate-production.up.railway.app/privacy`
+- Base URL: `https://thumbgate.ai`
+- Privacy policy: `https://thumbgate.ai/privacy`
 - Promotion rule: say "GPT Actions" or "Custom GPT", not legacy ChatGPT plugin.
 
 ## Claude (MCP)
@@ -129,7 +129,7 @@ Promotion and release operations are tracked in [CURSOR_PLUGIN_OPERATIONS.md](CU
 
 - Extension root: `plugins/vscode-extension/`
 - Extension manifest: `plugins/vscode-extension/package.json`
-- Runtime: local stdio MCP server launched via `npx --yes --package thumbgate@latest thumbgate serve`
+- Runtime: local stdio MCP server, the ThumbGate release with the extension's own version, started with `npx` from the GitHub release (not npm's `latest`)
 - MCP provider: `contributes.mcpServerDefinitionProviders`
 - Workspace fallback: `.vscode/mcp.json`
 - Build command: `npm run build:vscode-extension`
@@ -174,7 +174,7 @@ Promotion and release operations are tracked in [CURSOR_PLUGIN_OPERATIONS.md](CU
 ## Sales-ready evidence checklist
 
 1. `npm test` output is green.
-2. `npm run prove:adapters` produces [proof/compatibility/report.md](../proof/compatibility/report.md) and [proof/compatibility/report.json](../proof/compatibility/report.json).
+2. `npm run prove:adapters` writes `proof/compatibility/report.md` and `report.json` locally (they are not committed).
 3. Release-relevant PRs carry a `.changeset/*.md` record and the release operator can run `npm run changeset:version` before publish.
 4. README links to evidence + platform adapter files.
 5. GitHub About text calls out cross-agent ThumbGate loop + DPO export.

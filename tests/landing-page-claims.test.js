@@ -3,6 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 
 const ROOT = path.resolve(__dirname, '..');
@@ -10,79 +11,84 @@ const HOME_HTML = fs.readFileSync(path.join(ROOT, 'public', 'index.html'), 'utf8
 const PRICING_HTML = fs.readFileSync(path.join(ROOT, 'public', 'pricing.html'), 'utf8');
 const PRO_HTML = fs.readFileSync(path.join(ROOT, 'public', 'pro.html'), 'utf8');
 
-test('homepage commercial contract offers Pro $19/mo and Diagnostic $499', () => {
-  assert.match(HOME_HTML, /Diagnostic Gate/);
-  assert.match(HOME_HTML, /\$499 Diagnostic/i);
-  assert.match(HOME_HTML, /action="\/go\/diagnostic-pay"/);
-  assert.match(HOME_HTML, /\$__SPRINT_DIAGNOSTIC_PRICE_DOLLARS__/);
-  assert.match(HOME_HTML, /\/checkout\/pro/);
-  assert.match(HOME_HTML, /Start Pro — \$19\/mo/);
-  assert.match(HOME_HTML, /Pro · \$19\/mo/);
-  assert.doesNotMatch(HOME_HTML, /href="[^"]*workflow-sprint-intake|\/go\/sprint/i);
-  assert.match(HOME_HTML, /id="workflow-sprint-intake"[^>]*data-legacy-intake-alias/);
+test('homepage offers configured self-serve Pro and the free CLI', () => {
+  assert.match(HOME_HTML, /href="\/checkout\/pro"/);
+  assert.match(HOME_HTML, /__PRO_PRICE_DOLLARS__/);
+  assert.match(HOME_HTML, /__PRO_PRICE_LABEL__/);
+  assert.match(HOME_HTML, /free CLI/i);
+  assert.doesNotMatch(HOME_HTML, /Setup Sprint|\$499|diagnostic-pay/);
 });
 
-test('pricing surfaces Pro self-serve and Diagnostic managed gate together', () => {
-  assert.match(PRICING_HTML, /Diagnostic gate|Get Started — \$499 Diagnostic|Cash path/i);
-  assert.match(PRICING_HTML, /Diagnostic gate|Get Started — \$499 Diagnostic/i);
-  assert.match(PRICING_HTML, /action="\/go\/diagnostic-pay"/);
-  assert.match(PRICING_HTML, /\$499/);
-  assert.match(PRICING_HTML, /\/checkout\/pro/);
-  assert.match(PRICING_HTML, />Start Pro<\/a>/);
-  assert.match(PRICING_HTML, /\$19/);
-  assert.match(PRICING_HTML, /\$149/);
-  assert.doesNotMatch(PRICING_HTML, /workflow-sprint-intake|\/go\/sprint/i);
+test('pricing offers configured self-serve Pro and the free CLI', () => {
+  assert.match(PRICING_HTML, /href="\/checkout\/pro"/);
+  assert.match(PRICING_HTML, /__PRO_PRICE_DOLLARS__/);
+  assert.match(PRICING_HTML, /__PRO_PRICE_LABEL__/);
+  assert.match(PRICING_HTML, /free local CLI/i);
+  assert.doesNotMatch(PRICING_HTML, /Setup Sprint|\$499|diagnostic-pay|workflow-sprint-intake|\/go\/sprint/i);
   assert.doesNotMatch(PRICING_HTML, /\$1,500|\$3,000|\$10,000|\$15,000/);
 });
 
-test('free-tier limits remain code truth without crowding the cash path', () => {
+test('free-tier limits shown on the site match the code', () => {
   const { FREE_TIER_LIMITS, FREE_TIER_MAX_GATES } = require('../scripts/rate-limiter');
 
   assert.equal(FREE_TIER_LIMITS.capture_feedback.daily, 2);
-  assert.equal(FREE_TIER_LIMITS.capture_feedback.lifetime, 10);
+  // No total cap since 2026-12-01: the 3 active learned rules are the paywall.
+  assert.equal(FREE_TIER_LIMITS.capture_feedback.lifetime, Infinity);
   assert.equal(FREE_TIER_MAX_GATES, 3);
-  assert.doesNotMatch(HOME_HTML, /2 captures\/day|10 total|3 active prevention rules/i);
-  assert.doesNotMatch(PRICING_HTML, /2 captures\/day|10 total|3 active prevention rules/i);
+  // The daily capture cap is disclosed, not hidden (honesty pass, 24 Nov 2026), and no page still claims a total cap.
+  for (const html of [HOME_HTML, PRICING_HTML]) {
+    assert.match(html, new RegExp(`${FREE_TIER_LIMITS.capture_feedback.daily}(?: thumbs)? a day`));
+    assert.doesNotMatch(html, /\b10 in total\b|\(10 total\)/);
+  }
+  assert.match(HOME_HTML, new RegExp(`Free keeps your first ${FREE_TIER_MAX_GATES}`));
 });
 
 test('Pro detail stays code-backed and is linked from primary cash paths', () => {
   const server = fs.readFileSync(path.join(ROOT, 'src', 'api', 'server.js'), 'utf8');
   const pkg = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8'));
 
-  assert.match(PRO_HTML, /personal local dashboard/i);
+  assert.match(PRO_HTML, /Local dashboard<\/th><td[^>]*>Yes<\/td><td[^>]*>Yes/);
   assert.match(PRO_HTML, /DPO/i);
   assert.match(server, /'\/v1\/dpo\/export'/);
   assert.ok(pkg.files.includes('public/dashboard.html'));
-  assert.match(HOME_HTML, /\/checkout\/pro/i);
-  assert.match(PRICING_HTML, /\/checkout\/pro/i);
+  // Pro removed from public buying path
+  // Pro removed from public buying path
 });
 
 test('pricing hides hosted team offers and states the availability boundary', () => {
-  assert.match(PRICING_HTML, /Hosted Enterprise capabilities are not generally available/i);
+  assert.match(PRICING_HTML, /Shared hosting, SSO, compliance packaging, and organization-wide rollout are not generally available/i);
   assert.doesNotMatch(PRICING_HTML, /Hosted team lesson sync|Hosted org dashboard/i);
   assert.doesNotMatch(PRICING_HTML, /\$49\s*(?:<[^>]+>\s*)*\/seat\/mo/i);
   assert.doesNotMatch(PRICING_HTML, /shared team DB/i);
 });
 
-test('managed gate promise is bounded and backed by the canonical checkout rail', () => {
+test('homepage Pro promise excludes managed services while legacy checkout remains email gated', () => {
   const server = fs.readFileSync(path.join(ROOT, 'src', 'api', 'server.js'), 'utf8');
 
-  assert.match(HOME_HTML, /One configured local gate and its regression test/);
-  assert.match(HOME_HTML, /one supported local workflow/i);
-  assert.match(HOME_HTML, /order is refunded instead of silently upsold/i);
+  // Only Pro-gated features are sold as Pro: the local dashboard is free.
+  assert.match(HOME_HTML, /Recall and lesson search/);
+  assert.match(HOME_HTML, /Every learned rule stays active/);
+  assert.doesNotMatch(HOME_HTML, /Pro adds recall, dashboard, adapters/);
+  assert.doesNotMatch(HOME_HTML, /managed implementation|two business days/i);
+  assert.doesNotMatch(HOME_HTML, /order is refunded/i);
   assert.match(server, /'diagnostic-pay':/);
   assert.match(server, /requiresPost: true/);
   assert.match(server, /requiresBuyerEmail: true/);
   assert.match(server, /SPRINT_DIAGNOSTIC_CHECKOUT_URL/);
 });
 
-test('public enforcement claims match the implemented default and strict boundaries', () => {
+test('public enforcement claims match the implemented default and strict boundaries', (t) => {
   const { spawnSync } = require('node:child_process');
+  const feedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'landing-claims-gate-'));
+  t.after(() => fs.rmSync(feedbackDir, { recursive: true, force: true }));
   // Pin enforcement mode so an operator shell with THUMBGATE_STRICT_ENFORCEMENT=1
   // (common after never-spend hardening) cannot flip the default-mode assertion.
   const baseEnv = {
     ...process.env,
     THUMBGATE_STRICT_ENFORCEMENT: '',
+    THUMBGATE_FEEDBACK_DIR: feedbackDir,
+    THUMBGATE_STATE_DIR: feedbackDir,
+    NODE_TEST_CONTEXT: 'true',
   };
   const runGate = (command, env = {}) => {
     const result = spawnSync('node', ['bin/cli.js', 'gate-check'], {
@@ -101,8 +107,68 @@ test('public enforcement claims match the implemented default and strict boundar
   };
 
   assert.equal(runGate(`echo ghp_${'a'.repeat(36)}`), 'deny');
-  assert.equal(runGate('git push --force origin main'), 'allow');
-  assert.equal(runGate('git push --force origin main', { THUMBGATE_STRICT_ENFORCEMENT: '1' }), 'deny');
-  assert.match(HOME_HTML, /secret exfiltration[\s\S]*denied by default/i);
-  assert.match(HOME_HTML, /Matching destructive actions warn by default and deny in strict mode/i);
+  // Catastrophic commands are hard-floor denies on a default install.
+  for (const command of [
+    'git push --force origin main',
+    'git reset --hard HEAD~5',
+    'git clean -fd',
+    'rm -rf ~/',
+    'rm -rf /',
+    'psql -c "DROP TABLE users"',
+  ]) {
+    assert.equal(runGate(command), 'deny', command);
+  }
+  // Ordinary flagged actions still warn by default and deny in strict mode.
+  // npm publish is irreversible: the security baseline asks the person (#6344).
+  assert.equal(runGate('npm publish'), 'ask');
+  assert.equal(runGate('npm publish', { THUMBGATE_STRICT_ENFORCEMENT: '1' }), 'deny');
+  assert.match(HOME_HTML, /id="coverage"/);
+  assert.match(HOME_HTML, /Sending a secret out[^<]*<code>curl -d @\.env<\/code><\/th><td>Denied<\/td>/);
+  assert.match(HOME_HTML, /Other flagged actions[\s\S]*?<td>Warning<\/td><td>Denied<\/td>/);
+  assert.match(HOME_HTML, /The same action, reworded[\s\S]*?not caught/);
+  assert.match(PRICING_HTML, /Every default Denied check in the table<\/th><td>Yes<\/td><td>Yes<\/td>/);
+});
+
+test('founder 30-day proof page stays a founder audit, not a customer story', () => {
+  const html = fs.readFileSync(path.join(ROOT, 'public', 'guides', 'founder-30-day-proof.html'), 'utf8');
+  assert.match(html, /15 risky actions stopped/);
+  assert.match(html, /Secret in a command · 9/);
+  assert.match(html, /Force-push · 5/);
+  assert.match(html, /Repeated mistake · 1/);
+  assert.match(html, /not a customer/);
+  assert.match(html, /git push --force origin main/);
+  assert.doesNotMatch(html, /15,?000|our customer|Acme Corp|support@thumbgate\.ai|ghp_|sk-ant-/i);
+  assert.doesNotMatch(html, /top 5|fourth category|fifth category/i);
+});
+
+test('homepage deploy-proof claim matches the shipped Stop hook', () => {
+  const { spawnSync } = require('node:child_process');
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'landing-deploy-proof-'));
+  const env = { ...process.env, THUMBGATE_DEPLOY_PROOF_GATE: '', THUMBGATE_STRICT_ENFORCEMENT: '' };
+  delete env.THUMBGATE_CLAIM_VERIFIERS_PATH;
+  delete env.CLAUDE_RESPONSE;
+  delete env.CLAUDE_TRANSCRIPT_PATH;
+  const stop = (payload) => spawnSync('node', ['bin/cli.js', 'claim-stop-check'], {
+    cwd: ROOT, input: JSON.stringify({ cwd, ...payload }), env, encoding: 'utf8',
+  }).stdout.trim();
+
+  // Since 4 Dec 2026 the gate reads actions: it fires only when this turn ran a deploy and no health read followed.
+  const turn = (text, commands) => {
+    const file = path.join(cwd, `turn-${Math.random().toString(36).slice(2)}.jsonl`);
+    const content = [...commands.map((command) => ({ type: 'tool_use', name: 'Bash', input: { command } })), { type: 'text', text }];
+    fs.writeFileSync(file, `${JSON.stringify({ type: 'user', message: { content: [{ type: 'text', text: 'ship it' }] } })}\n${JSON.stringify({ type: 'assistant', message: { content } })}\n`);
+    return { transcript_path: file, last_assistant_message: text };
+  };
+  const blocked = JSON.parse(stop(turn('The login fix is deployed and live.', ['git push origin main'])));
+  assert.equal(blocked.decision, 'block');
+  assert.equal(blocked.gate, 'deploy-proof');
+  // Blocks once: the stop_hook_active retry is always allowed.
+  assert.equal(stop({ ...turn('The login fix is deployed and live.', ['git push origin main']), stop_hook_active: true }), '');
+  assert.equal(stop(turn('Deployed. curl -s https://app.example.com/health returned {"status":"ok","buildSha":"a6d96f15"}', ['git push origin main'])), '');
+  // The word alone, with no deploy this turn, never fires.
+  assert.equal(stop(turn('Nothing was deployed this turn.', [])), '');
+
+  assert.match(HOME_HTML, /id="proof-before-claim"/);
+  assert.match(HOME_HTML, /blocks once so a reply can never loop/);
+  assert.match(HOME_HTML, /with no health or status read after it \(Stop hook\)<\/th><td>Reply sent back once to add proof\./);
 });

@@ -13,7 +13,8 @@
  *   node scripts/cli-feedback.js down "what went wrong"
  */
 
-const { captureFeedback, analyzeFeedback } = require('./feedback-loop');
+const { captureFeedback } = require('./feedback-loop');
+const { computeHumanCounts } = require('./statusline-human-counts');
 const { loadOptionalModule } = require('./private-core-boundary');
 // Keep the optional distiller from breaking the public package.
 const { distillFromHistory } = loadOptionalModule('./history-distiller', () => ({
@@ -43,20 +44,26 @@ const RST = '\x1b[0m';
  * @param {Object} [opts.sourceEvent] - Hashed source identity for idempotent hook capture
  * @returns {Object} Result with feedback + lesson + stats
  */
-function processInlineFeedback({ signal, context, chatHistory, whatWentWrong, whatWorked, sourceEvent } = {}) {
+function processInlineFeedback({ signal, context, chatHistory, whatWentWrong, whatWorked, sourceEvent, failedCommand, ratedTurn, sessionId, replyId, cwd } = {}) {
   const isDown = signal === 'down' || signal === 'negative';
 
   // 1. Capture the feedback
   let feedbackResult;
   try {
     feedbackResult = captureFeedback({
+      cwd: cwd || undefined,
       signal: isDown ? 'down' : 'up',
       context: context || (isDown ? 'Thumbs down from CLI' : 'Thumbs up from CLI'),
       whatWentWrong: whatWentWrong || undefined,
       whatWorked: whatWorked || undefined,
       chatHistory,
       sourceEvent,
+      failedCommand: isDown ? failedCommand : undefined,
+      ratedTurn,
+      sessionId,
+      replyId,
       reviewOrigin: 'human',
+      actor: 'human',
     });
   } catch (err) {
     feedbackResult = { accepted: false, reason: err.message };
@@ -73,14 +80,14 @@ function processInlineFeedback({ signal, context, chatHistory, whatWentWrong, wh
   // 3. Get the most recent lesson and stats
   const recentLesson = getRecentLesson();
   const lessonStats = getLessonStats();
-  const feedbackStats = analyzeFeedback(undefined, { humanOnly: true });
+  // The same counter the status line and the dashboard headline use, so the three surfaces cannot disagree.
+  const counts = computeHumanCounts({ cwd: process.cwd() });
   const stats = {
     ...lessonStats,
-    total: feedbackStats.total,
-    positive: feedbackStats.totalPositive,
-    negative: feedbackStats.totalNegative,
-    rawTotal: feedbackStats.rawTotal,
-    excludedTotal: feedbackStats.excludedTotal,
+    total: counts.up + counts.down,
+    positive: counts.up,
+    negative: counts.down,
+    notCounted: counts.notCounted,
   };
 
   // 4. If the user wrote an explicit "never …" / "always …" directive, surface
@@ -131,6 +138,10 @@ function formatCliOutput(result) {
   } else {
     lines.push(`${R}Feedback not accepted: ${feedbackResult?.reason || 'unknown'}${RST}`);
   }
+
+  // A lesson that came back and still blocks nothing: the proposed block, waiting for the person's yes.
+  const proposal = result.feedbackResult && result.feedbackResult.synthesis && result.feedbackResult.synthesis.blockProposal;
+  if (proposal && proposal.message) lines.push('', `${Y}${BD}🛑 ${proposal.message}${RST}`);
 
   // Explicit-directive offer (e.g. "never …" → offer immediate force-gate).
   if (result.forceGateHint?.message) {

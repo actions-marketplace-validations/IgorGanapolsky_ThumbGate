@@ -1,16 +1,11 @@
 name: Changeset Check
 
 on:
-  pull_request:
-    branches: [main]
-  # Required-check name "Verify changeset" is in the main branch protection
-  # contexts (8 of 8). Without merge_group support, Trunk's synthetic merge
-  # SHA never gets a "Verify changeset" status report, GitHub fails the
-  # "8 of 8 required status checks are expected" gate, and Trunk drops the
-  # PR from the queue — observed on #1846, #1902, #1943 (Aiventyx Teams).
-  merge_group:
-    branches: [main]
-    types: [checks_requested]
+  # Direct-push policy (Igor, 2026-11-18): no PRs, so test workflows run on a
+  # release tag or by hand only. Pre-push hook runs the fast unit tests.
+  push:
+    tags: ['v*']
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -54,7 +49,7 @@ jobs:
 
       - name: Setup Node
         if: github.event.pull_request.user.login != 'dependabot[bot]'
-        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: '20'
           cache: 'npm'

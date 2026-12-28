@@ -38,6 +38,11 @@ delete process.env.GOOGLE_API_KEY;
 process.env.THUMBGATE_FEEDBACK_DIR = tmpFeedbackDir;
 process.env.THUMBGATE_PROOF_DIR = tmpProofDir;
 process.env.THUMBGATE_API_KEY = 'test-api-key';
+// Pro fixture: a license-format key, since env flags no longer unlock Pro.
+process.env.THUMBGATE_PRO_KEY = 'tg_pro_test_fixture';
+// Many tests share one server and one address, so lift the human-click gate's per-minute burst limit.
+process.env.THUMBGATE_CHECKOUT_BURST_MAX = '10000';
+process.env.THUMBGATE_CHECKOUT_GLOBAL_MAX = '10000';
 process.env._TEST_API_KEYS_PATH = path.join(tmpFeedbackDir, 'api-keys.json');
 process.env._TEST_FUNNEL_LEDGER_PATH = path.join(tmpFeedbackDir, 'funnel-events.jsonl');
 process.env._TEST_REVENUE_LEDGER_PATH = path.join(tmpFeedbackDir, 'revenue-events.jsonl');
@@ -142,6 +147,39 @@ test('intake rate-limit identity trusts Railway ingress but ignores spoofed head
     'malformed ingress values fall back to the transport peer'
   );
 });
+
+// The human-click gate (scripts/checkout-human-gate.js): a same-origin page fetches a
+// single-use token first, then sends it with the checkout request.
+async function checkoutHeaders(extra = {}) {
+  const tokenRes = await fetch(apiUrl('/v1/checkout/click-token'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', origin: new URL(apiOrigin).origin },
+    body: JSON.stringify({ buttonId: 'api_server_test', landingPage: '/pricing' }),
+  });
+  const { token } = await tokenRes.json();
+  return { 'content-type': 'application/json', 'x-thumbgate-click-token': token, ...extra };
+}
+
+// A confirmed checkout is a form POST carrying a click token (the human-click gate). The
+// query string of the old GET URL becomes the form body, so each test keeps its attribution.
+async function confirmCheckoutPost(url, { headers = {} } = {}) {
+  const target = new URL(url);
+  const tokenRes = await fetch(apiUrl('/v1/checkout/click-token'), {
+    method: 'POST',
+    // The token is bound to the user agent, as it is for one browser doing both requests.
+    headers: { 'content-type': 'application/json', origin: new URL(apiOrigin).origin, ...(headers['user-agent'] ? { 'user-agent': headers['user-agent'] } : {}) },
+    body: JSON.stringify({ buttonId: 'pro_checkout_confirmed', landingPage: '/pricing' }),
+  });
+  const { token } = await tokenRes.json();
+  const form = new URLSearchParams(target.searchParams);
+  form.set('click_token', token);
+  return fetch(apiUrl(target.pathname), {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded', ...headers },
+    body: form,
+  });
+}
 
 function apiUrl(pathname = '/') {
   return new URL(pathname, apiOrigin).toString();
@@ -423,7 +461,31 @@ test('private-core API module helpers report unknown and unavailable modules cle
   });
 });
 
-test('PostHog ingest proxy forwards allowed analytics requests to PostHog', async () => {
+function enablePosthogProxy(t) {
+  const saved = { POSTHOG_API_KEY: process.env.POSTHOG_API_KEY, THUMBGATE_POSTHOG_ENABLED: process.env.THUMBGATE_POSTHOG_ENABLED };
+  process.env.POSTHOG_API_KEY = 'phc_fixture_ingestion_token_not_real';
+  process.env.THUMBGATE_POSTHOG_ENABLED = '1';
+  t.after(() => { for (const [key, value] of Object.entries(saved)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; } });
+}
+
+test('PostHog disabled proxy refuses assets and events without upstream I/O', async (t) => {
+  enablePosthogProxy(t);
+  let calls = 0;
+  t.mock.method(https, 'request', () => { calls++; throw new Error('disabled proxy attempted network'); });
+  for (const enabled of [undefined, '0', 'true']) {
+    if (enabled === undefined) delete process.env.THUMBGATE_POSTHOG_ENABLED;
+    else process.env.THUMBGATE_POSTHOG_ENABLED = enabled;
+    assert.equal((await fetch(apiUrl('/ingest/static/array.js'))).status, 503);
+    assert.equal((await fetch(apiUrl('/ingest/capture/'), { method: 'POST', body: '{}' })).status, 503);
+  }
+  process.env.THUMBGATE_POSTHOG_ENABLED = '1';
+  process.env.POSTHOG_API_KEY = 'phx_invalid';
+  assert.equal((await fetch(apiUrl('/ingest/static/array.js'))).status, 503);
+  assert.equal(calls, 0);
+});
+
+test('PostHog ingest proxy forwards allowed analytics requests to PostHog', async (t) => {
+  enablePosthogProxy(t);
   const originalRequest = https.request;
   const captured = { writes: [] };
   https.request = (options, callback) => {
@@ -431,21 +493,21 @@ test('PostHog ingest proxy forwards allowed analytics requests to PostHog', asyn
     return {
       on() { return this; },
       write(chunk) {
-        captured.writes.push(String(chunk));
+        captured.writes.push(Buffer.from(chunk));
       },
       end() {
         const proxyRes = Readable.from(['{"ok":true}']);
         proxyRes.statusCode = 202;
-        proxyRes.headers = { 'content-type': 'application/json' };
+        proxyRes.headers = { 'content-type': 'application/json', 'set-cookie': 'private', location: 'https://example.com' };
         callback(proxyRes);
       },
     };
   };
 
   try {
-    const res = await fetch(apiUrl('/ingest/capture?ip=1'), {
+    const res = await fetch(apiUrl('/ingest/capture?ip=1&email=private'), {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-posthog-test': 'yes' },
+      headers: { 'content-type': 'application/json', 'x-posthog-test': 'yes', cookie: 'private', authorization: 'private', referer: 'private' },
       body: JSON.stringify({ event: '$pageview' }),
     });
     assert.equal(res.status, 202);
@@ -455,14 +517,27 @@ test('PostHog ingest proxy forwards allowed analytics requests to PostHog', asyn
     assert.equal(captured.options.path, '/capture?ip=1');
     assert.equal(captured.options.method, 'POST');
     assert.equal(captured.options.headers.host, 'us.i.posthog.com');
-    assert.equal(captured.options.headers['x-posthog-test'], 'yes');
+    assert.deepEqual(captured.options.headers, { host: 'us.i.posthog.com', 'content-type': 'application/json' });
+    assert.equal(res.headers.get('set-cookie'), null);
+    assert.equal(res.headers.get('location'), null);
     assert.equal(captured.writes.join(''), '{"event":"$pageview"}');
+    for (const asset of ['/static/array.js', '/array/phc_fixture/config.js']) {
+      await (await fetch(apiUrl('/ingest' + asset))).text();
+      assert.equal(captured.options.hostname, 'us-assets.i.posthog.com');
+      assert.equal(captured.options.path, asset);
+    }
+    const bytes = require('node:zlib').gzipSync('{"event":"install_click"}');
+    captured.writes.length = 0;
+    await (await fetch(apiUrl('/ingest/i/v0/e/?compression=gzip-js&ip=secret'), { method: 'POST', body: bytes })).text();
+    assert.equal(captured.options.path, '/i/v0/e/?compression=gzip-js');
+    assert.deepEqual(Buffer.concat(captured.writes), bytes);
   } finally {
     https.request = originalRequest;
   }
 });
 
-test('PostHog ingest proxy rejects non-allowlisted upstream paths', async () => {
+test('PostHog ingest proxy rejects non-allowlisted upstream paths', async (t) => {
+  enablePosthogProxy(t);
   const originalRequest = https.request;
   let called = false;
   https.request = () => {
@@ -474,10 +549,117 @@ test('PostHog ingest proxy rejects non-allowlisted upstream paths', async () => 
     const res = await fetch(apiUrl('/ingest/captureevil'));
     assert.equal(res.status, 403);
     assert.equal(await res.text(), 'Forbidden');
+    assert.equal((await fetch(apiUrl('/ingest/static/other.js'))).status, 403);
+    assert.equal((await fetch(apiUrl('/ingest/flags'), { method: 'PUT' })).status, 403);
+    assert.equal((await fetch(apiUrl('/ingest/e/'), { method: 'POST', headers: { dnt: '1' } })).status, 204);
+    assert.equal((await fetch(apiUrl('/ingest/e/'), { method: 'POST', body: Buffer.alloc(1024 * 1024 + 1) })).status, 413);
     assert.equal(called, false);
   } finally {
     https.request = originalRequest;
   }
+});
+
+test('PostHog slow uploads and upstream timeouts leave webhook capacity available', { timeout: 12000 }, async (t) => {
+  enablePosthogProxy(t);
+  const http = require('node:http');
+  const pending = [];
+  t.after(() => pending.forEach((req) => req.destroy()));
+  let destroyed = false;
+  t.mock.method(https, 'request', () => ({ on() {}, end() {}, destroy() { destroyed = true; } }));
+  const stalled = fetch(apiUrl('/ingest/static/array.js'));
+  const uploads = Array.from({ length: 31 }, () => new Promise((resolve, reject) => {
+    const req = http.request(apiUrl('/ingest/e/'), { method: 'POST' }, (res) => { res.resume(); resolve(res.statusCode); });
+    req.on('error', reject);
+    pending.push(req);
+    req.write('partial');
+  }));
+  await Promise.all(pending.map((r) => new Promise((resolve) => r.on('socket', (socket) => socket.once('connect', resolve)))));
+  const webhook = await fetch(apiUrl('/v1/billing/webhook'), { method: 'POST', body: '{}' });
+  assert.notEqual(webhook.status, 429);
+  assert.equal((await fetch(apiUrl('/ingest/static/array.js'))).status, 429);
+  assert.equal((await stalled).status, 504);
+  assert.equal(destroyed, true);
+  assert.deepEqual(await Promise.all(uploads), Array(31).fill(408));
+});
+
+test('newsletter endpoint stores the optional launch-list pain answer from the homepage', async () => {
+  const newsletterPath = path.join(tmpFeedbackDir, 'newsletter-subscribers.jsonl');
+  const answersPath = path.join(tmpFeedbackDir, 'launch-list-answers.jsonl');
+  fs.rmSync(newsletterPath, { force: true });
+  fs.rmSync(answersPath, { force: true });
+  const res = await fetch(apiUrl('/api/launch-list'), {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {
+      'content-type': 'application/x-www-form-urlencoded',
+      referer: `${apiOrigin}/?utm_source=hn`,
+    },
+    body: new URLSearchParams({ email: 'Launch@Example.com', pain: '  force-pushed   over my branch  ' }),
+  });
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get('location'), '/?subscribed=1');
+  const entries = readJsonl(newsletterPath);
+  assert.equal(entries.length, 1);
+  assert.equal(entries[0].email, 'launch@example.com');
+  assert.equal(entries[0].source, 'hn');
+
+  // A returning subscriber's answer is kept, without a second subscriber row.
+  const again = await fetch(apiUrl('/api/launch-list'), {
+    method: 'POST',
+    redirect: 'manual',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({ email: 'launch@example.com', pain: 'dropped the dev database' }),
+  });
+  assert.equal(again.status, 302);
+  assert.equal(readJsonl(newsletterPath).length, 1);
+  const answers = readJsonl(answersPath);
+  assert.deepEqual(answers.map((a) => a.pain), ['force-pushed over my branch', 'dropped the dev database']);
+  assert.ok(answers.every((a) => a.email === 'launch@example.com'));
+});
+
+test('engineer-answers endpoint saves optional answers only with consent and ignores the honeypot', async () => {
+  const answersPath = path.join(tmpFeedbackDir, 'engineer-answers.jsonl');
+  fs.rmSync(answersPath, { force: true });
+  const post = (fields) => fetch(apiUrl('/api/engineer-answers'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams(fields),
+  });
+  const noConsent = await post({ q2: 'git history' });
+  assert.equal(noConsent.status, 400);
+  assert.match((await noConsent.json()).error, /Permission to quote you is optional/);
+  assert.equal((await post({ consent: 'yes' })).status, 400); // no answers
+  assert.equal((await post({ q2: 'bot', consent: 'yes', website: 'x' })).status, 200);
+  assert.equal(fs.existsSync(answersPath), false);
+  const ok = await post({ q1: ' Claude   Code ', q5: 'false blocks', q4: 'platform team', consent: 'yes', quote: 'yes' });
+  assert.equal(ok.status, 200);
+  const rows = readJsonl(answersPath);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].answers.q1, 'Claude Code');
+  assert.equal(rows[0].answers.q2, null);
+  assert.equal(rows[0].contact, null);
+  assert.equal(rows[0].quoteOk, true);
+  assert.match(rows[0].id, /^[0-9a-f]{8}$/);
+  assert.equal((await ok.clone().json().catch(() => ({ id: rows[0].id }))).id, rows[0].id);
+  assert.equal((await post({ q1: '漢'.repeat(1000), q2: '漢'.repeat(1000), consent: 'yes' })).status, 200); // 18 KB encoded, within field limits
+  assert.equal(readJsonl(answersPath)[1].quoteOk, false);
+  if (process.platform !== 'win32') assert.equal(fs.statSync(answersPath).mode & 0o077, 0);
+  assert.equal((await post({ q1: 'sixth', consent: 'yes' })).status, 429); // 5 per hour per network
+});
+
+test('engineer-answers read needs a key and leaves test entries out of the results', async () => {
+  const answersPath = path.join(tmpFeedbackDir, 'engineer-answers.jsonl');
+  fs.writeFileSync(answersPath, [
+    { id: 'a1', answers: { q1: '[TEST phone] x' }, answeredAt: '2026-12-28T10:00:00Z' },
+    { id: 'a2', answers: { q1: 'real answer' }, answeredAt: '2026-12-28T11:00:00Z' },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  assert.ok([401, 403].includes((await fetch(apiUrl('/v1/engineer-answers'))).status));
+  const res = await fetch(apiUrl('/v1/engineer-answers?since=2026-12-28T10:30:00Z'), { headers: authHeader });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.total, 1);
+  assert.equal(body.testExcluded, 1);
+  assert.deepEqual(body.answers.map((r) => r.id), ['a2']);
 });
 
 test('newsletter endpoint returns JSON for fetch-style lead capture and deduplicates subscribers', async () => {
@@ -543,13 +725,24 @@ test('buyer intent script serves shared checkout helper JavaScript', async () =>
   assert.match(script, /dataset\.baseHref/);
 });
 
+test('light/dark switch files are served to the public pages', async () => {
+  const css = await fetch(apiUrl('/css/theme.css'));
+  assert.equal(css.status, 200);
+  assert.match(css.headers.get('content-type') || '', /text\/css/);
+  assert.match(await css.text(), /data-theme/);
+  const js = await fetch(apiUrl('/js/theme.js'));
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get('content-type') || '', /application\/javascript/);
+  assert.match(await js.text(), /thumbgate-theme/);
+});
+
 test('/pro serves the Pro landing page instead of redirecting to the homepage', async () => {
   const res = await fetch(apiUrl('/pro?utm_source=test'), { redirect: 'manual' });
   assert.equal(res.status, 200);
   assert.match(res.headers.get('content-type') || '', /text\/html/);
   const html = await res.text();
   assert.match(html, /ThumbGate Pro/);
-  assert.match(html, /Buy the operator loop that proves your AI agent stopped repeating the mistake\./);
+  assert.match(html, /Keep every lesson your agent learned, and ask it what went wrong before\./);
   assert.match(html, /\/checkout\/pro\?plan_id=pro&billing_cycle=monthly/);
 });
 
@@ -579,41 +772,23 @@ test('/partner-intake escapes server-rendered attribution values', async () => {
   assert.match(html, /value="aiventyx&quot;&gt;&lt;script&gt;window\.partnerPwned=true&lt;\/script&gt;"/);
 });
 
-test('/diagnostic serves the managed workflow gate checkout and fit page', async () => {
-  const res = await fetch(apiUrl('/diagnostic?utm_source=reddit&utm_campaign=workflow_diagnostic'), { redirect: 'manual' });
-  assert.equal(res.status, 200);
-  assert.match(res.headers.get('content-type') || '', /text\/html/);
-  const html = await res.text();
-  assert.match(html, /Enterprise Workflow Gate/);
-  assert.match(html, /Submit for fit check/);
-  assert.match(html, /action="\/v1\/intake\/workflow-sprint"/);
-  assert.match(html, /name="planId" value="diagnostic"/);
-  assert.match(html, /name="ctaId" value="diagnostic_page_intake"/);
-  assert.match(html, /workflow_sprint_intake_submit_attempted/);
-  assert.match(html, /Buy the \$499 enterprise gate/);
-  assert.match(html, /Exactly what the \$499 Enterprise Workflow Gate includes/);
-  assert.match(html, /one 60-minute working review/i);
-  assert.match(html, /one configured local gate and regression test/i);
-  assert.match(html, /rollout and rollback proof within two business days/i);
-  assert.match(html, /order is refunded instead of being silently converted/i);
-  assert.doesNotMatch(html, /\$1500|public Workflow Hardening Sprint/i);
-  assert.doesNotMatch(html, /__WORKFLOW_SPRINT_PRICE_DOLLARS__|__SPRINT_DIAGNOSTIC_PRICE_DOLLARS__/);
-  assert.match(html, /action="\/go\/diagnostic-pay" method="POST"/);
-  assert.match(html, /name="customer_email"[^>]*required/);
-  assert.match(html, /No Stripe session is created until you submit this form/);
-  assert.match(html, /data-cta-id="diagnostic_hero_paid"/);
-  assert.doesNotMatch(html, /No cold payment link/);
-});
-
-test('/workflow-hardening-sprint and diagnostic aliases serve the focused diagnostic page', async () => {
-  for (const route of ['/workflow-diagnostic', '/sprint', '/workflow-hardening-sprint']) {
-    const res = await fetch(apiUrl(route), { redirect: 'manual' });
-    assert.equal(res.status, 200, `${route} should render`);
-    assert.match(res.headers.get('content-type') || '', /text\/html/);
-    const html = await res.text();
-    assert.match(html, /Enterprise Workflow Gate/);
-    assert.match(html, /<link rel="canonical" href="https:\/\/app\.example\.com\/diagnostic"/);
+test('retired service pages return 410 across methods and aliases without capturing a lead', async () => {
+  const leadPath = path.join(tmpFeedbackDir, 'workflow-sprint-leads.jsonl');
+  const beforeLeads = fs.existsSync(leadPath) ? fs.readFileSync(leadPath, 'utf8') : '';
+  for (const route of ['/diagnostic', '/workflow-diagnostic', '/sprint', '/workflow-hardening', '/workflow-hardening-sprint', '/workflow-sprint']) {
+    for (const suffix of ['', '/', '.html', '.html/']) {
+      for (const method of ['GET', 'HEAD', 'POST', 'OPTIONS']) {
+        const res = await fetch(apiUrl(`${route}${suffix}?utm_source=retirement_test`), { method, redirect: 'manual' });
+        assert.equal(res.status, 410, `${method} ${route}${suffix}`);
+        assert.equal(res.headers.get('location'), null);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('link'), '</pricing>; rel="alternate"');
+        if (method === 'HEAD') assert.equal(await res.text(), '');
+        else assert.deepEqual(await res.json(), { error: 'This offer has been retired.', pricingUrl: '/pricing' });
+      }
+    }
   }
+  assert.equal(fs.existsSync(leadPath) ? fs.readFileSync(leadPath, 'utf8') : '', beforeLeads);
 });
 
 test('startServer accepts an explicit bind host', async () => {
@@ -703,9 +878,13 @@ test('document import API persists searchable policy docs and exposes proposed g
 test('hosted billing keys cannot list, read, or search another tenant documents', async () => {
   const tenantAKey = billing.provisionApiKey('cus_document_tenant_a', {
     installId: 'install-document-tenant-a',
+    tier: 'pro',
+    plan: 'pro',
   }).key;
   const tenantBKey = billing.provisionApiKey('cus_document_tenant_b', {
     installId: 'install-document-tenant-b',
+    tier: 'pro',
+    plan: 'pro',
   }).key;
   const tenantAHeaders = {
     authorization: `Bearer ${tenantAKey}`,
@@ -803,6 +982,7 @@ test('admin API sets, reads, and clears task scope via HTTP', async () => {
   assert.deepEqual(setBody.scope.allowedPaths, ['scripts/**', 'tests/**']);
   assert.ok(setBody.scope.protectedPaths.includes('AGENTS.md'));
 
+
   const stateRes = await fetch(apiUrl('/v1/gates/task-scope'), { headers: authHeader });
   assert.equal(stateRes.status, 200);
   const stateBody = await stateRes.json();
@@ -823,6 +1003,20 @@ test('admin API sets, reads, and clears task scope via HTTP', async () => {
   assert.equal(clearedStateRes.status, 200);
   const clearedState = await clearedStateRes.json();
   assert.equal(clearedState.taskScope, null);
+
+  const systemsRes = await fetch(apiUrl('/v1/gates/task-scope'), {
+    method: 'POST',
+    headers: { ...authHeader, 'content-type': 'application/json' },
+    body: JSON.stringify({ taskId: '1733520', allowedPaths: ['scripts/**'], allowedSystems: ['Slack'] }),
+  });
+  assert.equal(systemsRes.status, 200);
+  assert.deepEqual((await systemsRes.json()).scope.allowedSystems, ['slack']);
+  const keptRes = await fetch(apiUrl('/v1/gates/task-scope'), {
+    method: 'POST',
+    headers: { ...authHeader, 'content-type': 'application/json' },
+    body: JSON.stringify({ taskId: '1733520', allowedPaths: ['scripts/**'], allowedSystems: [] }),
+  });
+  assert.deepEqual((await keptRes.json()).scope.allowedSystems, []);
 });
 
 test('admin API persists protected approvals via HTTP', async () => {
@@ -904,21 +1098,17 @@ test('root serves the landing page by default', async () => {
 
   const body = await res.text();
   assert.match(body, /ThumbGate/);
-  assert.match(body, /Stop AI agent mistakes before they cost you/i);
-  assert.match(body, /Enterprise Workflow Gate/i);
-  assert.match(body, /action="\/go\/diagnostic-pay" method="POST"/);
-  assert.match(body, /Buy the \$499 enterprise gate/i);
-  assert.match(body, /Start Pro — \$19\/mo/i);
-  assert.match(body, /\/checkout\/pro/);
-  assert.match(body, /One configured local gate and its regression test/i);
+  assert.match(body, /Safety brake for your AI assistant<\/p>/i);
   assert.match(body, /warn by default/i);
   assert.match(body, /strict mode/i);
   assert.doesNotMatch(body, /learns from every mistake/i);
   assert.doesNotMatch(body, /Thompson Sampling|LanceDB|MemAlign|FTS5/i);
-  assert.doesNotMatch(body, /\/go\/sprint|href="[^"]*workflow-sprint-intake/i);
-  assert.match(body, /id="workflow-sprint-intake"[^>]*data-legacy-intake-alias/);
   assert.match(body, /FAQPage/);
   assert.match(body, /SoftwareApplication/);
+  assert.match(body, /ThumbGate Pro/);
+  assert.match(body, /href="\/checkout\/pro"/);
+  assert.match(body, /\$19/);
+  assert.doesNotMatch(body, /\$499|Setup Sprint|diagnostic-pay/);
   assert.match(body, /plausible\.io\/js\/script\.tagged-events\.js/);
   assert.match(body, /data-domain="app\.example\.com"/);
   assert.match(body, /googletagmanager\.com\/gtag\/js\?id=G-TEST1234/);
@@ -1002,99 +1192,51 @@ test('/go/pro falls back to default UTM attribution when no params are supplied'
   assert.equal(url.searchParams.get('plan_id'), 'pro');
 });
 
-test('/go/diagnostic opens the diagnostic confirmation page with attribution preserved', async () => {
-  const res = await fetch(apiUrl('/go/diagnostic?utm_source=audit&utm_medium=codex&offer_code=VERIFY'), { redirect: 'manual' });
-  assert.equal(res.status, 302);
-  assert.equal(res.headers.get('x-thumbgate-link-slug'), 'diagnostic');
-  assert.equal(res.headers.get('cache-control'), 'no-store');
-  assert.equal(res.headers.get('x-robots-tag'), 'noindex,nofollow');
-
-  const url = new URL(res.headers.get('location'));
-  assert.equal(url.origin + url.pathname, 'https://app.example.com/diagnostic');
-  assert.equal(url.searchParams.get('utm_source'), 'audit');
-  assert.equal(url.searchParams.get('utm_medium'), 'codex');
-  assert.equal(url.searchParams.get('utm_campaign'), 'sprint_diagnostic');
-  assert.equal(url.searchParams.get('plan_id'), 'sprint_diagnostic');
-  assert.equal(url.searchParams.get('offer_code'), 'VERIFY');
-  assert.equal(url.searchParams.get('cta_id'), 'go_diagnostic');
-  assert.equal(url.searchParams.get('landing_path'), '/go/diagnostic');
-  assert.equal(url.searchParams.get('client_reference_id'), null);
+test('/services redirects to current pricing without offering a retired service', async () => {
+  for (const route of ['/services', '/services.html']) {
+    const res = await fetch(apiUrl(route), { redirect: 'manual' });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), '/pricing');
+    assert.equal(res.headers.get('cache-control'), 'no-store');
+  }
 });
 
-test('/go/diagnostic-pay requires POST plus a valid buyer email before Stripe', async () => {
-  const getRes = await fetch(apiUrl('/go/diagnostic-pay'), { redirect: 'manual' });
-  assert.equal(getRes.status, 405);
-
-  const missingEmail = await fetch(apiUrl('/go/diagnostic-pay'), {
-    method: 'POST',
-    redirect: 'manual',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ utm_source: 'audit' }),
-  });
-  assert.equal(missingEmail.status, 400);
-
-  const res = await fetch(apiUrl('/go/diagnostic-pay'), {
-    method: 'POST',
-    redirect: 'manual',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({
-      customer_email: 'buyer@example.com',
-      utm_source: 'audit',
-      utm_medium: 'codex',
-      utm_campaign: 'value_packaging_v1',
-      campaign_variant: 'regulated_team',
-      offer_code: 'VERIFY',
-    }),
-  });
-  assert.equal(res.status, 303);
-  assert.equal(res.headers.get('x-thumbgate-link-slug'), 'diagnostic-pay');
-  const url = new URL(res.headers.get('location'));
-  assert.equal(url.origin + url.pathname, 'https://buy.stripe.com/diagnostic-test');
-  assert.equal(url.searchParams.get('prefilled_email'), 'buyer@example.com');
-  assert.equal(url.searchParams.get('customer_email'), null);
-  assert.equal(url.searchParams.get('utm_source'), 'audit');
-  assert.equal(url.searchParams.get('utm_medium'), 'codex');
-  assert.equal(url.searchParams.get('utm_campaign'), 'value_packaging_v1');
-  assert.equal(url.searchParams.get('campaign_variant'), 'regulated_team');
-  assert.equal(url.searchParams.get('offer_code'), 'VERIFY');
-  assert.equal(url.searchParams.get('cta_id'), 'go_diagnostic_pay');
-  assert.equal(url.searchParams.get('landing_path'), '/go/diagnostic-pay');
-  const reference = parseCheckoutReference(url.searchParams.get('client_reference_id'));
-  assert.equal(reference.source, 'audit');
-  assert.equal(reference.planId, 'sprint_diagnostic');
-  assert.ok(reference.acquisitionId, 'carries the acquisition id into Stripe');
-
-  const telemetryEvents = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
-  const confirmed = telemetryEvents.find((entry) => (
-    entry.eventType === 'diagnostic_checkout_confirmed'
-    && entry.ctaId === 'go_diagnostic_pay'
-    && entry.source === 'audit'
-    && entry.utmMedium === 'codex'
-    && entry.utmCampaign === 'value_packaging_v1'
-  ));
-  assert.ok(confirmed, 'records the buyer-confirmed Payment Link redirect');
-  assert.equal(confirmed.planId, 'sprint_diagnostic');
-  assert.equal(confirmed.linkSlug, 'diagnostic-pay');
-  assert.equal(confirmed.clientType, 'web');
-  assert.equal(confirmed.segment, 'regulated_team');
-  assert.equal(confirmed.experimentId, 'value_packaging_v1');
-  assert.equal(confirmed.customerEmail, undefined, 'telemetry must not retain the receipt email');
-});
-
-test('/go/sprint opens the scoped sprint path without exposing a provider checkout', async () => {
-  const res = await fetch(apiUrl('/go/sprint'), { redirect: 'manual' });
-  assert.equal(res.status, 302);
-  assert.equal(res.headers.get('x-thumbgate-link-slug'), 'sprint');
-
-  const url = new URL(res.headers.get('location'));
-  assert.equal(url.origin + url.pathname, 'https://app.example.com/diagnostic');
-  assert.equal(url.searchParams.get('utm_source'), 'website');
-  assert.equal(url.searchParams.get('utm_medium'), 'link_router');
-  assert.equal(url.searchParams.get('utm_campaign'), 'workflow_sprint');
-  assert.equal(url.searchParams.get('plan_id'), 'workflow_sprint');
-  assert.equal(url.searchParams.get('cta_id'), 'go_sprint');
-  assert.equal(url.searchParams.get('landing_path'), '/go/sprint');
-  assert.equal(url.searchParams.get('client_reference_id'), null);
+test('retired service checkout routes fail closed before billing or intake dispatch', async () => {
+  const leadPath = path.join(tmpFeedbackDir, 'workflow-sprint-leads.jsonl');
+  const beforeLeads = fs.existsSync(leadPath) ? fs.readFileSync(leadPath, 'utf8') : '';
+  const originalFetch = global.fetch;
+  const outbound = [];
+  global.fetch = async (input, options) => {
+    const url = String(input);
+    if (!url.startsWith(apiUrl('/'))) {
+      outbound.push(url);
+      throw new Error('Retired checkout must not call a provider');
+    }
+    return originalFetch(input, options);
+  };
+  try {
+    // Upper-case and odd-character spellings too: /go/ dispatch normalizes the slug, so retirement must as well.
+    for (const route of ['/go/diagnostic', '/go/diagnostic-pay', '/go/DIAGNOSTIC-PAY', '/go/Diagnostic-499', '/go/diagnostic-pay/','/go/SPRINT', '/go/diagnostic-499', '/go/diagnostic-direct', '/go/sprint', '/go/operator-diagnostic', '/checkout/diagnostic', '/checkout/sprint', '/CHECKOUT/Sprint', '/checkout/workflow-sprint']) {
+      for (const method of ['GET', 'HEAD', 'POST', 'OPTIONS']) {
+        const res = await fetch(apiUrl(`${route}?utm_source=retirement_test`), {
+          method, redirect: 'manual',
+          ...(method === 'POST' ? { headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ customer_email: 'buyer@example.com' }) } : {}),
+        });
+        assert.equal(res.status, 410, `${method} ${route}`);
+        assert.equal(res.headers.get('location'), null);
+        assert.equal(res.headers.get('cache-control'), 'no-store');
+        assert.equal(res.headers.get('link'), '</pricing>; rel="alternate"');
+        const body = await res.text();
+        if (method === 'HEAD') assert.equal(body, '');
+        else assert.equal(JSON.parse(body).pricingUrl, '/pricing');
+        assert.doesNotMatch(body, /stripe\.com|buyer@example\.com/);
+      }
+    }
+    assert.deepEqual(outbound, []);
+    assert.equal(fs.existsSync(leadPath) ? fs.readFileSync(leadPath, 'utf8') : '', beforeLeads);
+  } finally {
+    global.fetch = originalFetch;
+  }
 });
 
 test('/go/:slug returns 404 JSON for slugs not registered in TRACKED_LINK_TARGETS', async () => {
@@ -1134,22 +1276,52 @@ test('terms of service route covers payment, refunds, acceptable use, and limita
   assert.match(body, /href="\/support"/);
 });
 
+test('pricing JSON-LD matches the default and configured monthly Pro offer', async () => {
+  const previousPrice = process.env.THUMBGATE_PRO_PRICE_DOLLARS;
+  try {
+    for (const configuredPrice of [undefined, '37']) {
+      if (configuredPrice === undefined) delete process.env.THUMBGATE_PRO_PRICE_DOLLARS;
+      else process.env.THUMBGATE_PRO_PRICE_DOLLARS = configuredPrice;
+      const res = await fetch(apiUrl('/pricing'), { headers: { 'sec-gpc': '1' } });
+      assert.equal(res.status, 200);
+      const body = await res.text();
+      const schemas = [...body.matchAll(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/g)]
+        .map((match) => JSON.parse(match[1]));
+      const app = schemas.find((schema) => schema['@type'] === 'SoftwareApplication');
+      assert.ok(app, 'pricing must expose its software offer as JSON-LD');
+      assert.equal(app.name, 'ThumbGate Pro');
+      assert.equal(app.url, 'https://app.example.com/pricing');
+      assert.deepEqual(app.offers.map((offer) => offer['@type']), ['Offer', 'Offer', 'Offer', 'Offer']);
+      const [monthly, yearly, team, free] = app.offers;
+      assert.equal(team.price, '24');
+      assert.equal(Number(monthly.price), configuredPrice === undefined ? 19 : 37);
+      assert.equal(monthly.priceCurrency, 'USD');
+      assert.equal(monthly.url, 'https://app.example.com/checkout/pro');
+      assert.match(monthly.description, /Monthly Pro subscription/);
+      assert.equal(yearly.price, '149');
+      assert.ok(body.includes('$149/year'), 'yearly offer matches the visible price');
+      assert.equal(free.price, '0');
+      assert.ok(body.includes(`data-value="${monthly.price}"`));
+      // The generated plans paragraph follows the monthly price even when only the dollars are configured.
+      assert.ok(body.includes(`Pro is $${monthly.price}/month for one developer.`), 'plans paragraph uses the configured monthly price');
+      assert.doesNotMatch(JSON.stringify(schemas), /__|499|Setup Sprint|diagnostic-pay/);
+    }
+  } finally {
+    if (previousPrice === undefined) delete process.env.THUMBGATE_PRO_PRICE_DOLLARS;
+    else process.env.THUMBGATE_PRO_PRICE_DOLLARS = previousPrice;
+  }
+});
+
 test('pricing page is the single source of truth for what ThumbGate sells', async () => {
   const res = await fetch(apiUrl('/pricing'));
   assert.equal(res.status, 200);
   assert.match(String(res.headers.get('content-type')), /text\/html/);
   const body = await res.text();
-  assert.match(body, /Managed Workflow Diagnostic/i);
-  assert.match(body, /\$499/);
-  assert.match(body, /\$19/);
-  assert.match(body, /\$149/);
-  assert.match(body, />Start Pro<\/a>/);
-  assert.match(body, /\/checkout\/pro/);
-  assert.match(body, /action="\/go\/diagnostic-pay" method="POST"/);
-  assert.match(body, /name="customer_email"[^>]*required/);
-  assert.match(body, /one configured local pre-action gate/i);
-  assert.match(body, /regression test/i);
-  assert.match(body, /rollout and rollback proof/i);
+  assert.match(body, /ThumbGate Pro/i);
+  assert.match(body, /href="\/checkout\/pro"/);
+  assert.match(body, /keeps every learned rule active and adds recall, lesson search and exports/);
+  assert.match(body, /Subscriber login/);
+  assert.doesNotMatch(body, /Setup Sprint|\$499|diagnostic-pay|__PRO_PRICE_DOLLARS__|__PRO_PRICE_LABEL__/);
   assert.doesNotMatch(body, /\$1,500|\$3,000|\$10,000|\$15,000/);
   assert.doesNotMatch(body, /buy\.stripe\.com/);
   assert.doesNotMatch(body, /mailto:igor\.ganapolsky@gmail\.com/);
@@ -1169,6 +1341,26 @@ test('support page exposes email, GitHub issues, status, and refund paths', asyn
   assert.match(body, /support@thumbgate\.ai/i);
   assert.match(body, /href="\/privacy"/);
   assert.match(body, /href="\/terms"/);
+});
+
+test('onboarding page serves universal multi-agent onboarding and 1-click install portal', async () => {
+  const res = await fetch(apiUrl('/onboarding'));
+  assert.equal(res.status, 200);
+  assert.match(String(res.headers.get('content-type')), /text\/html/);
+  const body = await res.text();
+  assert.match(body, /Universal Multi-Agent Onboarding/i);
+  assert.match(body, /1-Click Install/i);
+  assert.match(body, /cursor:\/\/anysphere\.cursor-deeplink/i);
+  assert.match(body, /vscode:mcp\/install/i);
+  assert.match(body, /PreToolUse/i);
+
+  // /onboarding.html alias
+  const htmlRes = await fetch(apiUrl('/onboarding.html'));
+  assert.equal(htmlRes.status, 200);
+
+  // HEAD request support
+  const headRes = await fetch(apiUrl('/onboarding'), { method: 'HEAD' });
+  assert.equal(headRes.status, 200);
 });
 
 test('case studies page surfaces verifiable signal', async () => {
@@ -1501,6 +1693,15 @@ test('root seeds journey cookies, injects server telemetry IDs, and records land
   assert.equal(landingEvent.source, 'website');
 });
 
+test('root sets no journey cookies for a visitor who sends a GPC or DNT signal', async () => {
+  for (const header of [{ 'Sec-GPC': '1' }, { DNT: '1' }]) {
+    const res = await fetch(apiUrl('/'), { headers: header });
+    assert.equal(res.status, 200);
+    const setCookies = typeof res.headers.getSetCookie === 'function' ? res.headers.getSetCookie() : [];
+    assert.equal(setCookies.filter((c) => /^thumbgate_(visitor|session|acquisition)_id=/.test(c)).length, 0, JSON.stringify(header));
+  }
+});
+
 test('root reuses journey cookies and records SEO landing telemetry from search referrers', async () => {
   const cookieHeader = [
     'thumbgate_visitor_id=visitor_seeded',
@@ -1542,63 +1743,20 @@ test('root reuses journey cookies and records SEO landing telemetry from search 
   assert.equal(seoEvent.seoQuery, 'workflow hardening sprint');
 });
 
-// /numbers is the primary destination for Zernio social CTAs as of 2026-04-21.
-// These two tests guard the full attribution chain: request → telemetry-pings
-// (landing_page_view with pageType=numbers) → funnel-events.jsonl
-// (discovery/landing_view with UTM metadata). Regressing either breaks the
-// "did anyone click the social post?" question that the CEO asks daily.
-test('/numbers route records landing_page_view telemetry with pageType=numbers', async () => {
-  const cookieHeader = [
-    'thumbgate_visitor_id=visitor_numbers',
-    'thumbgate_session_id=session_numbers',
-    'thumbgate_acquisition_id=acq_numbers',
-  ].join('; ');
+// /numbers used to be a stale zero snapshot. It now 301s to the live bench scorecard.
+test('/numbers redirects to /eval-scorecard and keeps the query string', async () => {
   const res = await fetch(
     apiUrl('/numbers?utm_source=zernio&utm_medium=social&utm_campaign=organic'),
-    { headers: { cookie: cookieHeader } }
+    { redirect: 'manual' }
   );
-  assert.equal(res.status, 200);
-
-  const telemetryEvents = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
-  const landingEvent = telemetryEvents.find((entry) => (
-    entry.eventType === 'landing_page_view' &&
-    entry.visitorId === 'visitor_numbers' &&
-    entry.pageType === 'numbers'
-  ));
-  assert.ok(landingEvent, 'expected landing_page_view with pageType=numbers in telemetry-pings.jsonl');
-  assert.equal(landingEvent.utmSource, 'zernio');
-  assert.equal(landingEvent.utmMedium, 'social');
-  assert.equal(landingEvent.utmCampaign, 'organic');
+  assert.equal(res.status, 301);
+  assert.equal(res.headers.get('location'), '/eval-scorecard?utm_source=zernio&utm_medium=social&utm_campaign=organic');
 });
 
-test('/numbers route writes a discovery/landing_view entry to funnel-events.jsonl with UTM metadata', async () => {
-  const cookieHeader = [
-    'thumbgate_visitor_id=visitor_funnel',
-    'thumbgate_session_id=session_funnel',
-    'thumbgate_acquisition_id=acq_funnel',
-  ].join('; ');
-  const res = await fetch(
-    apiUrl('/numbers?utm_source=zernio&utm_medium=social&utm_campaign=organic&utm_content=linkedin_post'),
-    { headers: { cookie: cookieHeader } }
-  );
-  assert.equal(res.status, 200);
-
-  const funnelPath = path.join(tmpFeedbackDir, 'funnel-events.jsonl');
-  const funnelEvents = readJsonl(funnelPath);
-  const discoveryEvent = funnelEvents.find((entry) => (
-    entry.stage === 'discovery' &&
-    entry.event === 'landing_view' &&
-    entry.installId === 'visitor_funnel'
-  ));
-  assert.ok(
-    discoveryEvent,
-    `expected discovery/landing_view entry for /numbers with installId=visitor_funnel in ${funnelPath}`
-  );
-  assert.equal(discoveryEvent.metadata.page, 'numbers');
-  assert.equal(discoveryEvent.metadata.utmSource, 'zernio');
-  assert.equal(discoveryEvent.metadata.utmMedium, 'social');
-  assert.equal(discoveryEvent.metadata.utmCampaign, 'organic');
-  assert.equal(discoveryEvent.metadata.utmContent, 'linkedin_post');
+test('/numbers.html alias redirects to /eval-scorecard', async () => {
+  const res = await fetch(apiUrl('/numbers.html'), { redirect: 'manual' });
+  assert.equal(res.status, 301);
+  assert.equal(res.headers.get('location'), '/eval-scorecard');
 });
 
 // Federal lead-gen surface — the /federal route family serves
@@ -1725,7 +1883,7 @@ test('tracked link router redirects allowlisted marketing slugs and records firs
   assert.equal(gptRes.status, 302);
   assert.equal(gptRes.headers.get('x-thumbgate-link-slug'), 'gpt');
   const gptLocation = new URL(gptRes.headers.get('location'));
-  assert.equal(gptLocation.host, 'chatgpt.com');
+  assert.equal(gptLocation.pathname, '/chatgpt-app');
   assert.equal(gptLocation.searchParams.get('utm_source'), 'linkedin');
   assert.equal(gptLocation.searchParams.get('utm_campaign'), 'founder_reply');
   assert.equal(gptLocation.searchParams.get('cta_id'), 'reply_open_gpt');
@@ -1756,7 +1914,7 @@ test('tracked link router redirects allowlisted marketing slugs and records firs
   assert.ok(gptClick);
   assert.equal(gptClick.source, 'linkedin');
   assert.equal(gptClick.linkSlug, 'gpt');
-  assert.equal(gptClick.destinationPath, 'chatgpt.com');
+  assert.equal(gptClick.destinationPath, '/chatgpt-app');
 
   const proClick = telemetryEvents.find((entry) => (
     entry.eventType === 'cta_click' &&
@@ -1785,7 +1943,7 @@ test('/go/github /go/npm /go/marketplace record YouTube CTA click telemetry', as
     },
     {
       slug: 'npm',
-      host: 'www.npmjs.com',
+      host: 'thumbgate.ai',
       eventType: 'cta_click',
       ctaId: 'yt_npm_hero',
     },
@@ -1841,6 +1999,27 @@ test('tracked link router rejects unknown slugs instead of acting as an open red
   assert.equal(body.error, 'Tracked link not found');
   assert.ok(body.allowed.includes('gpt'));
   assert.ok(body.allowed.includes('pro'));
+});
+
+test('tracked link router lowercases and strips characters outside the slug alphabet', async () => {
+  const gptRes = await fetch(apiUrl('/go/GPT'), { redirect: 'manual' });
+  assert.equal(gptRes.status, 302);
+  assert.equal(gptRes.headers.get('x-thumbgate-link-slug'), 'gpt');
+  assert.equal(new URL(gptRes.headers.get('location')).pathname, '/chatgpt-app');
+
+  const proRes = await fetch(apiUrl('/go/Pro!'), { redirect: 'manual' });
+  assert.equal(proRes.status, 302);
+  assert.equal(proRes.headers.get('x-thumbgate-link-slug'), 'pro');
+  assert.equal(new URL(proRes.headers.get('location')).pathname, '/checkout/pro');
+
+  const encodedSpace = await fetch(apiUrl('/go/%20GPT'), { redirect: 'manual' });
+  assert.equal(encodedSpace.status, 404);
+
+  const stripped = await fetch(apiUrl('/go/!!!?url=https://evil.example'), { redirect: 'manual' });
+  assert.equal(stripped.status, 404);
+  const body = await stripped.json();
+  assert.equal(body.error, 'Tracked link not found');
+  assert.equal(stripped.headers.get('location'), null);
 });
 
 test('SEO comparison pages serve HTML, reuse journey cookies, and record page-specific search telemetry', async () => {
@@ -1922,6 +2101,13 @@ test('robots and sitemap endpoints publish crawl metadata for the canonical app 
   assert.match(robotsBody, /User-agent: Claude-SearchBot/);
   assert.match(robotsBody, /User-agent: Claude-User/);
   assert.match(robotsBody, /User-agent: Perplexity-User/);
+  // Every named group must repeat the checkout Disallow: a crawler that matches
+  // its own group ignores the * group, and a crawled /checkout/ makes a Stripe session.
+  const groups = robotsBody.split(/\n\s*\n/).filter((g) => /^User-agent:/m.test(g));
+  assert.ok(groups.length >= 10);
+  for (const group of groups) {
+    assert.match(group, /^Disallow: \/checkout\/\s*$/m, `missing checkout Disallow in: ${group.split('\n')[0]}`);
+  }
   assert.match(robotsBody, /# https:\/\/app\.example\.com\/llms\.txt/);
   assert.match(robotsBody, /Sitemap: https:\/\/app\.example\.com\/sitemap\.xml/);
 
@@ -1934,10 +2120,68 @@ test('robots and sitemap endpoints publish crawl metadata for the canonical app 
   assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/compare\/mem0<\/loc>/);
   assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/guides\/pre-action-checks<\/loc>/);
   assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/guides\/claude-code-feedback<\/loc>/);
-  assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/guides\/autoresearch-agent-safety<\/loc>/);
+  // Pruned pages (config/seo-index-policy.json) stay online but leave the sitemap and carry noindex.
+  assert.doesNotMatch(sitemapBody, /<loc>https:\/\/app\.example\.com\/guides\/autoresearch-agent-safety<\/loc>/);
+  const prunedRes = await fetch(apiUrl('/guides/autoresearch-agent-safety'));
+  assert.equal(prunedRes.status, 200);
+  assert.equal(prunedRes.headers.get('x-robots-tag'), 'noindex, follow');
+  const keptRes = await fetch(apiUrl('/guides/claude-code-feedback'));
+  assert.equal(keptRes.status, 200);
+  assert.equal(keptRes.headers.get('x-robots-tag'), null);
+  assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/pricing<\/loc>/);
+  // The host enforcement matrix is the proof page for "which agents can it block";
+  // it must be discoverable and canonical (it is also served at /host-matrix.html).
+  assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/host-matrix<\/loc>/);
+  const hostMatrixBody = await (await fetch(apiUrl('/host-matrix.html'))).text();
+  assert.match(hostMatrixBody, /<link rel="canonical" href="https:\/\/thumbgate\.ai\/host-matrix">/);
+  assert.match(hostMatrixBody, /<meta name="description" content="[^"]{80,170}">/);
+  // Release notes page: discoverable, canonical, and shows the live version.
+  assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/changelog<\/loc>/);
+  const changelogBody = await (await fetch(apiUrl('/changelog'))).text();
+  assert.match(changelogBody, /<link rel="canonical" href="https:\/\/thumbgate\.ai\/changelog">/);
+  assert.match(changelogBody, /<meta name="description" content="[^"]{80,200}">/);
+  assert.ok(changelogBody.includes(require('../package.json').version), 'changelog shows the current version');
+  assert.ok(!changelogBody.includes('__PACKAGE_VERSION__'), 'template token is filled');
+  // The engineer-facing explainer (hooks, MCP, data, where it runs) is what a company's engineers are sent to.
+  assert.match(sitemapBody, /<loc>https:\/\/app\.example\.com\/how-it-works<\/loc>/);
+  const howItWorksBody = await (await fetch(apiUrl('/how-it-works'))).text();
+  assert.match(howItWorksBody, /<link rel="canonical" href="https:\/\/thumbgate\.ai\/how-it-works">/);
+  assert.match(howItWorksBody, /<meta name="description" content="[^"]{80,170}">/);
+  assert.match(howItWorksBody, /thumbgate serve/);
+  assert.doesNotMatch(howItWorksBody, /ThumbGate Desktop|desktop app/i);
+  assert.doesNotMatch(sitemapBody, /<loc>[^<]*\/(?:diagnostic|workflow-hardening-sprint)<\/loc>/);
   assert.match(sitemapBody, /<changefreq>weekly<\/changefreq>/);
   assert.match(sitemapBody, /<priority>0\.9<\/priority>/);
   assert.match(sitemapBody, /<priority>0\.8<\/priority>/);
+  // Freshness: pages that declare a JSON-LD dateModified expose it as <lastmod>.
+  assert.match(
+    sitemapBody,
+    /<loc>https:\/\/app\.example\.com\/compare\/speclock<\/loc>\n {4}<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>/,
+  );
+  for (const lastmod of sitemapBody.match(/<lastmod>[^<]*<\/lastmod>/g) || []) {
+    assert.match(lastmod, /^<lastmod>\d{4}-\d{2}-\d{2}<\/lastmod>$/);
+  }
+
+  const llmsFullRes = await fetch(apiUrl('/llms-full.txt'));
+  assert.equal(llmsFullRes.status, 200);
+  assert.match(String(llmsFullRes.headers.get('content-type')), /text\/plain/);
+  assert.match(String(llmsFullRes.headers.get('link')), /llm-context\.md>; rel="canonical"/);
+  const llmContextRes = await fetch(apiUrl('/llm-context.md'));
+  assert.equal(await llmsFullRes.text(), await llmContextRes.text());
+
+  for (const method of ['GET', 'HEAD']) {
+    for (const p of ['/llm-context', '/llm-context/']) {
+      const r = await fetch(apiUrl(p), { method, redirect: 'manual' });
+      assert.equal(r.status, 301, `${method} ${p}`);
+      assert.equal(r.headers.get('location'), '/llm-context.md', `${method} ${p} location`);
+      assert.equal(r.headers.get('x-robots-tag'), 'all', `${method} ${p} robots`);
+    }
+    for (const p of ['/docs/pricing?utm_source=test', '/docs/pricing/?utm_source=test']) {
+      const r = await fetch(apiUrl(p), { method, redirect: 'manual' });
+      assert.equal(r.status, 301, `${method} ${p}`);
+      assert.equal(r.headers.get('location'), '/pricing?utm_source=test', `${method} ${p} location`);
+    }
+  }
 });
 
 test('provisioning endpoint works', async () => {
@@ -2005,21 +2249,24 @@ test('journey cookies are marked secure on forwarded HTTPS requests', async () =
 });
 
 test('success page serves hosted onboarding shell and records first-party telemetry', async () => {
-  // session_id uses the Stripe `cs_test_` prefix so the post-2026-05-19
-  // /success noise gate counts this as a verified conversion. A
-  // synthetic placeholder like `test_checkout_success` would emit
-  // `checkout_success_page_view_unverified` and not satisfy the
-  // canonical-event assertion below. The cs_test_ prefix is exactly
-  // what Stripe appends on its post-payment redirect in test mode, so
-  // this fixture is also closer to production behavior.
-  const res = await fetch(apiUrl('/success?session_id=cs_test_checkout_success&trace_id=trace_success_page&acquisition_id=acq_success_page&visitor_id=visitor_success_page&visitor_session_id=session_success_page&install_id=inst_success_page&utm_source=reddit&utm_medium=organic_social&utm_campaign=success_launch&community=ClaudeCode&cta_id=pricing_pro&cta_placement=pricing&plan_id=pro&landing_path=%2Fpricing&referrer_host=www.reddit.com'));
+  // /success counts a page view only when the session_id belongs to a session
+  // Stripe reports as paid. Local mode reads the same shape from the local
+  // checkout session store, so seed one paid session for this visit.
+  const sessionsPath = process.env._TEST_LOCAL_CHECKOUT_SESSIONS_PATH;
+  const seededSessions = fs.existsSync(sessionsPath) ? JSON.parse(fs.readFileSync(sessionsPath, 'utf8')) : { sessions: {} };
+  seededSessions.sessions = {
+    ...(seededSessions.sessions || {}),
+    cs_test_checkoutsuccess1234: { id: 'cs_test_checkoutsuccess1234', payment_status: 'paid', status: 'complete', mode: 'payment' },
+  };
+  fs.writeFileSync(sessionsPath, JSON.stringify(seededSessions));
+  const res = await fetch(apiUrl('/success?session_id=cs_test_checkoutsuccess1234&trace_id=trace_success_page&acquisition_id=acq_success_page&visitor_id=visitor_success_page&visitor_session_id=session_success_page&install_id=inst_success_page&utm_source=reddit&utm_medium=organic_social&utm_campaign=success_launch&community=ClaudeCode&cta_id=pricing_pro&cta_placement=pricing&plan_id=pro&landing_path=%2Fpricing&referrer_host=www.reddit.com'));
   assert.equal(res.status, 200);
   assert.match(String(res.headers.get('content-type')), /text\/html/);
 
   const body = await res.text();
   assert.match(body, /Your local Pro dashboard is ready\./);
   assert.match(body, /Launch your personal dashboard/);
-  assert.match(body, /npx thumbgate pro --activate --key=/);
+  assert.match(body, /thumbgate pro --activate --key=/);
   // Hosted API section explains value in plain English, not jargon.
   assert.match(body, /Use ThumbGate from CI, teammates, and remote agents \(optional\)/);
   assert.match(body, /CI jobs, GitHub Actions/);
@@ -2048,6 +2295,115 @@ test('success page serves hosted onboarding shell and records first-party teleme
   assert.equal(successPageView.sessionId, 'session_success_page');
   assert.equal(successPageView.ctaId, 'pricing_pro');
   assert.equal(successPageView.landingPath, '/pricing');
+});
+
+test('success page does not count a bare or unpaid visit as a success', async () => {
+  const bare = await fetch(apiUrl('/success?trace_id=trace_success_bare'));
+  assert.equal(bare.status, 200);
+  const unknown = await fetch(apiUrl('/success?session_id=cs_live_notarealsession1&trace_id=trace_success_unknown'));
+  assert.equal(unknown.status, 200);
+
+  const telemetryEvents = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
+  for (const traceId of ['trace_success_bare', 'trace_success_unknown']) {
+    assert.ok(!telemetryEvents.some((entry) => entry.eventType === 'checkout_success_page_view' && entry.traceId === traceId), `${traceId} must not count as a success`);
+  }
+  const bareEvent = telemetryEvents.find((entry) => entry.eventType === 'checkout_success_unverified' && entry.traceId === 'trace_success_bare');
+  assert.ok(bareEvent);
+  assert.equal(bareEvent.reasonCode, 'missing_session_id');
+  const unknownEvent = telemetryEvents.find((entry) => entry.eventType === 'checkout_success_unverified' && entry.traceId === 'trace_success_unknown');
+  assert.ok(unknownEvent);
+  assert.equal(unknownEvent.reasonCode, 'unknown_session');
+});
+
+function assertNotCompletedPage(res, body) {
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get('cache-control'), 'no-store');
+  assert.match(String(res.headers.get('x-robots-tag')), /noindex/);
+  assert.match(body, /<title>Payment not completed<\/title>/);
+  assert.match(body, /We could not confirm a payment\./);
+  assert.match(body, /href="[^"]*\/pricing"/);
+  assert.match(body, /href="[^"]*\/support"/);
+  for (const forbidden of [/dashboard is ready/, /Activated/, /id="key-block"/, /checkout_paid_confirmed/, /thumbgate pro --activate/, /'purchase'/, /\$\d/]) {
+    assert.doesNotMatch(body, forbidden);
+  }
+}
+
+test('success page renders "Payment not completed" for a bare or unknown session', async () => {
+  const bare = await fetch(apiUrl('/success?trace_id=trace_notcompleted_bare'));
+  assertNotCompletedPage(bare, await bare.text());
+  const unknown = await fetch(apiUrl('/success?session_id=cs_live_notarealsession1&trace_id=trace_notcompleted_unknown'));
+  assertNotCompletedPage(unknown, await unknown.text());
+
+  const head = await fetch(apiUrl('/success?session_id=cs_live_notarealsession1'), { method: 'HEAD' });
+  assert.equal(head.status, 200);
+  assert.equal(head.headers.get('cache-control'), 'no-store');
+
+  const telemetryEvents = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
+  for (const [traceId, reasonCode] of [['trace_notcompleted_bare', 'missing_session_id'], ['trace_notcompleted_unknown', 'unknown_session']]) {
+    assert.ok(!telemetryEvents.some((entry) => entry.eventType === 'checkout_success_page_view' && entry.traceId === traceId));
+    const event = telemetryEvents.find((entry) => entry.eventType === 'checkout_success_unverified' && entry.traceId === traceId);
+    assert.ok(event, `${traceId} logs checkout_success_unverified`);
+    assert.equal(event.reasonCode, reasonCode);
+  }
+});
+
+test('success page fails closed when the Stripe lookup throws', async () => {
+  const original = billing.verifyPaidCheckoutSession;
+  billing.verifyPaidCheckoutSession = async () => { throw new Error('stripe unreachable'); };
+  try {
+    const res = await fetch(apiUrl('/success?session_id=cs_test_stripethrows12345&trace_id=trace_notcompleted_throw'));
+    const body = await res.text();
+    assertNotCompletedPage(res, body);
+    assert.match(body, /refresh this page in a minute/);
+  } finally {
+    billing.verifyPaidCheckoutSession = original;
+  }
+  const telemetryEvents = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
+  assert.ok(!telemetryEvents.some((entry) => entry.eventType === 'checkout_success_page_view' && entry.traceId === 'trace_notcompleted_throw'));
+  const event = telemetryEvents.find((entry) => entry.eventType === 'checkout_success_unverified' && entry.traceId === 'trace_notcompleted_throw');
+  assert.ok(event);
+  assert.equal(event.reasonCode, 'verification_error');
+});
+
+test('success page renders success with a GA purchase only for a Stripe-paid session', async () => {
+  const original = billing.verifyPaidCheckoutSession;
+  billing.verifyPaidCheckoutSession = async () => ({ verified: true, reason: 'paid' });
+  let res;
+  let body;
+  try {
+    res = await fetch(apiUrl('/success?session_id=cs_test_stubbedpaid12345&trace_id=trace_stubbed_paid'));
+    body = await res.text();
+  } finally {
+    billing.verifyPaidCheckoutSession = original;
+  }
+  assert.equal(res.status, 200);
+  assert.match(body, /<title>Context Gateway Activated<\/title>/);
+  assert.match(body, /Your local Pro dashboard is ready\./);
+  assert.match(body, /id="key-block"/);
+  assert.doesNotMatch(body, /Payment not completed/);
+  assert.match(body, /gtag\('event', 'purchase'/);
+  const telemetryEvents = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
+  assert.ok(telemetryEvents.some((entry) => entry.eventType === 'checkout_success_page_view' && entry.traceId === 'trace_stubbed_paid'));
+});
+
+test('success page for a $0 trial gives the key steps but records no sale', async () => {
+  const original = billing.verifyPaidCheckoutSession;
+  billing.verifyPaidCheckoutSession = async () => ({ verified: true, reason: 'paid', session: { amount_total: 0, metadata: { planId: 'team' } } });
+  let res;
+  let body;
+  try {
+    res = await fetch(apiUrl('/success?session_id=cs_test_zerotrial123456&trace_id=trace_zero_trial'));
+    body = await res.text();
+  } finally {
+    billing.verifyPaidCheckoutSession = original;
+  }
+  assert.equal(res.status, 200);
+  assert.match(body, /Your team trial is ready\./);
+  assert.doesNotMatch(body, /gtag\('event', 'purchase'/);
+  assert.match(body, /if \(!body\.noCharge\) sendTelemetryOnce\('checkout_paid_confirmed'\)/);
+  const events = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl')).filter((entry) => entry.traceId === 'trace_zero_trial');
+  assert.ok(events.some((entry) => entry.eventType === 'checkout_trial_page_view'));
+  assert.ok(!events.some((entry) => entry.eventType === 'checkout_success_page_view'));
 });
 
 test('dashboard auto-bootstraps local Pro auth only for localhost requests', async () => {
@@ -2099,14 +2455,17 @@ test('cancel page serves retry message and records first-party telemetry', async
   assert.match(body, /checkout_cancel_workflow_intake_clicked/);
   assert.match(body, /checkout_cancel_workflow_sprint_intake/);
   assert.match(body, /utm_medium', 'checkout_cancel_recovery'/);
-  assert.match(body, /href="https:\/\/app\.example\.com\/diagnostic"/);
-  assert.match(body, /href="https:\/\/app\.example\.com\/go\/sprint"/);
-  assert.match(body, /Review \$499 diagnostic/);
-  assert.match(body, /Scope \$1500 sprint/);
+  // The diagnostic and sprint offers are retired (410), so recovery must not point at them.
+  assert.doesNotMatch(body, /href="https:\/\/app\.example\.com\/diagnostic"/);
+  assert.doesNotMatch(body, /href="https:\/\/app\.example\.com\/go\/sprint"/);
+  assert.doesNotMatch(body, /Review \$\d+ diagnostic|Scope \$\d+ sprint/);
+  assert.doesNotMatch(body, /data-recovery-offer="(?:sprint_diagnostic|workflow_sprint)"/);
+  // Off-menu one-time offers are not on /pricing, so recovery must not sell them.
+  assert.doesNotMatch(body, /data-recovery-offer="(?:playbook_999|bundle_49)"/);
+  assert.doesNotMatch(body, /\$9\.99 Playbook|\$49 Production Bundle/);
+  assert.match(body, /href="https:\/\/app\.example\.com\/pricing" data-recovery-offer="compare_plans"[^>]*>Compare current plans</);
   assert.match(body, /Restart \$19 Pro checkout/);
   assert.match(body, /data-recovery-offer="pro_pay_now_retry"/);
-  assert.match(body, /data-recovery-offer="sprint_diagnostic"/);
-  assert.match(body, /data-recovery-offer="workflow_sprint"/);
   assert.doesNotMatch(body, /https:\/\/buy\.stripe\.com\//);
   assert.doesNotMatch(body, /https:\/\/www\.paypal\.com\/ncp\/payment\//);
   assert.doesNotMatch(body, /Pay \$(?:1|19|99) (?:first rule|quick read|teardown)/);
@@ -2149,7 +2508,7 @@ test('checkout fallback URLs preserve Stripe session placeholders while carrying
 });
 
 test('checkout bootstrap route preserves attribution and records first-party telemetry in local mode', async () => {
-  const res = await fetch(
+  const res = await confirmCheckoutPost(
     apiUrl('/checkout/pro?confirm=1&acquisition_id=acq_bootstrap&visitor_id=visitor_bootstrap&session_id=session_bootstrap&install_id=inst_bootstrap&customer_email=buyer%40example.com&utm_source=reddit&utm_medium=organic_social&utm_campaign=reddit_launch&utm_term=agentic+feedback&creator=reach_vb&community=ClaudeCode&post_id=1rsudq0&comment_id=oa9mqjf&campaign_variant=comment_problem_solution&offer_code=REDDIT-EARLY&cta_id=pricing_pro&cta_placement=pricing&plan_id=pro&landing_path=%2Fpricing'),
     {
       redirect: 'manual',
@@ -2225,13 +2584,20 @@ test('checkout interstitial: GET without confirm=1 requires email-backed confirm
   });
   assert.equal(res.status, 200, 'human GET without confirmation should render the intent form');
   const html = await res.text();
-  assert.match(html, /action="\/checkout\/pro" method="POST"/);
-  assert.match(html, /name="customer_email"[^>]*required/);
+  assert.match(html, /action="\/go\/pro-direct" method="POST"/);
+  assert.match(html, /data-i="pro_checkout_direct_stripe"/);
   assert.doesNotMatch(html, /<form action="https:\/\/buy\.stripe\.com\//);
 });
 
-test('checkout interstitial: GET with confirm=1 (human UA) bypasses interstitial and proceeds to Stripe redirect', async () => {
-  const res = await fetch(
+test('checkout interstitial: a GET with confirm=1 only shows the page, the confirming POST proceeds to the Stripe redirect', async () => {
+  const bareGet = await fetch(apiUrl('/checkout/pro?confirm=1&plan_id=pro&billing_cycle=monthly&customer_email=buyer%40example.com'), {
+    redirect: 'manual',
+    headers: {
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    },
+  });
+  assert.equal(bareGet.status, 200, 'a GET must never create a Stripe session');
+  const res = await confirmCheckoutPost(
     apiUrl('/checkout/pro?confirm=1&plan_id=pro&billing_cycle=monthly&customer_email=buyer%40example.com&utm_source=test_interstitial_bypass'),
     {
       redirect: 'manual',
@@ -2240,7 +2606,7 @@ test('checkout interstitial: GET with confirm=1 (human UA) bypasses interstitial
       },
     }
   );
-  assert.equal(res.status, 302, 'confirm=1 must still trigger Stripe-session creation + 302');
+  assert.equal(res.status, 302, 'the confirming POST must still trigger Stripe-session creation + 302');
   const location = res.headers.get('location');
   assert.ok(location, 'confirm=1 must return a Location header');
 });
@@ -2251,7 +2617,7 @@ test('checkout bootstrap falls back to seeded journey cookies when query IDs are
     'thumbgate_session_id=session_cookie_checkout',
     'thumbgate_acquisition_id=acq_cookie_checkout',
   ].join('; ');
-  const res = await fetch(
+  const res = await confirmCheckoutPost(
     apiUrl('/checkout/pro?confirm=1&customer_email=buyer%40example.com&utm_source=reddit&utm_medium=organic_social&utm_campaign=reddit_launch&cta_id=pricing_pro&cta_placement=pricing&plan_id=pro'),
     {
       redirect: 'manual',
@@ -2294,7 +2660,7 @@ test('feedback capture accepts valid payload', async () => {
   assert.equal(res.status, 200);
   const body = await res.json();
   assert.equal(body.accepted, true);
-  assert.equal(body.feedbackEvent.reviewOrigin, 'human');
+  assert.equal(body.feedbackEvent.reviewOrigin, 'agent_relayed');
   assert.ok(body.memoryRecord);
 });
 
@@ -2783,7 +3149,7 @@ test('project-scoped endpoints honor explicit project selection for stats, lesso
       timestamp: '2026-04-08T09:05:01.000Z',
     })}\n`);
 
-    const projectQuery = `project=${encodeURIComponent(projectDir)}`;
+    const projectQuery = `projectDir=${encodeURIComponent(projectDir)}`;
 
     const statsRes = await fetch(apiUrl(`/v1/feedback/stats?${projectQuery}`), { headers: authHeader });
     assert.equal(statsRes.status, 200);
@@ -2819,7 +3185,7 @@ test('project-scoped endpoints honor explicit project selection for stats, lesso
 test('project-scoped overrides are rejected for non-loopback requests', async () => {
   const projectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-project-remote-reject-'));
   try {
-    const projectQuery = `project=${encodeURIComponent(projectDir)}`;
+    const projectQuery = `projectDir=${encodeURIComponent(projectDir)}`;
     const res = await fetch(apiUrl(`/v1/feedback/stats?${projectQuery}`), {
       headers: {
         ...authHeader,
@@ -2923,6 +3289,24 @@ test('dpo export endpoint returns downloadable records when requested by the das
   assert.ok(Array.isArray(body.records));
   assert.equal(body.pairCount, body.records.length);
   assert.equal(body.pairs, body.records.length);
+  assert.ok(body.droppedByReason && typeof body.droppedByReason === 'object');
+});
+
+test('dpo export self-test exports the fixed fixture: one known pair, every other record dropped with a reason', async () => {
+  const res = await fetch(apiUrl('/v1/dpo/export'), {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', ...authHeader },
+    body: JSON.stringify({ includePairs: true, selfTest: true }),
+  });
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.selfTest, true);
+  assert.equal(body.pairs, 1);
+  assert.equal(body.records[0].rejected, body.expected.rejected);
+  assert.equal(body.records[0].chosen, body.expected.chosen);
+  const dropped = Object.values(body.droppedByReason).reduce((a, b) => a + b, 0);
+  assert.equal(body.pairs + dropped, body.errors + body.learnings);
+  assert.equal(body.outputPath, null);
 });
 
 test('databricks export endpoint writes analytics bundle', async () => {
@@ -3061,8 +3445,9 @@ test('unauthorized without bearer token', async () => {
 test('billing checkout endpoint is public', async () => {
   const res = await fetch(apiUrl('/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify({
+      customerEmail: 'buyer@example.com',
       installId: 'inst_public_checkout_test',
     }),
   });
@@ -3079,11 +3464,25 @@ test('billing checkout endpoint is public', async () => {
   assert.equal(res.headers.get('x-thumbgate-trace-id'), body.traceId);
 });
 
+test('billing checkout refuses requests without a valid customer email', async () => {
+  for (const body of [{}, { customerEmail: '' }, { customerEmail: 'not-an-email' }, { installId: 'inst_no_email' }]) {
+    const res = await fetch(apiUrl('/v1/billing/checkout'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+    assert.equal(res.status, 400, JSON.stringify(body));
+    const problem = await res.json();
+    assert.match(problem.detail, /customerEmail/);
+  }
+});
+
 test('public billing checkout cannot choose Stripe trial duration through metadata', async () => {
   const res = await fetch(apiUrl('/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify({
+      customerEmail: 'buyer@example.com',
       installId: 'inst_public_trial_injection',
       metadata: {
         trial: 'true',
@@ -3124,6 +3523,63 @@ test('product feedback endpoint logs local issue reports without auth', async ()
     assert.match(latest.title, /^\[Feature\]/);
     assert.equal(latest.category, 'feature');
     assert.equal(latest.source, 'dashboard feedback widget');
+  } finally {
+    if (originalGithubToken === undefined) delete process.env.GITHUB_TOKEN;
+    else process.env.GITHUB_TOKEN = originalGithubToken;
+    if (originalGhToken === undefined) delete process.env.GH_TOKEN;
+    else process.env.GH_TOKEN = originalGhToken;
+  }
+});
+
+test('product feedback reason chips require a reason and keep the detail on the same note', async () => {
+  const originalGithubToken = process.env.GITHUB_TOKEN;
+  const originalGhToken = process.env.GH_TOKEN;
+  delete process.env.GITHUB_TOKEN;
+  delete process.env.GH_TOKEN;
+  try {
+    const badDetail = await fetch(apiUrl('/api/feedback/submit'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasons: ['solved-the-task'], details: { toString: null } }),
+    });
+    assert.equal(badDetail.status, 400);
+    assert.equal((await badDetail.json()).error, 'details must be a string');
+
+    const empty = await fetch(apiUrl('/api/feedback/submit'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasons: [], details: 'this detail has no reason' }),
+    });
+    assert.equal(empty.status, 400);
+    assert.equal((await empty.json()).error, 'pick a reason');
+
+    const otherOnly = await fetch(apiUrl('/api/feedback/submit'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ reasons: ['other'], details: 'no' }),
+    });
+    assert.equal(otherOnly.status, 400);
+    assert.equal((await otherOnly.json()).error, 'add a short detail for Other');
+
+    const filed = await fetch(apiUrl('/api/feedback/submit'), {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        reasons: ['blocked-the-wrong-thing', 'solved-the-task'],
+        details: 'it stopped a safe test command',
+      }),
+    });
+    assert.equal(filed.status, 200);
+    const body = await filed.json();
+    assert.equal(body.success, true);
+    assert.equal(body.issueNumber, null);
+
+    const entries = readJsonl(path.join(tmpFeedbackDir, 'user-feedback.jsonl'));
+    const latest = entries.at(-1);
+    assert.match(latest.title, /^\[Bug\]/);
+    assert.equal(latest.category, 'bug');
+    assert.match(latest.body, /Blocked the wrong thing/);
+    assert.match(latest.body, /it stopped a safe test command/);
   } finally {
     if (originalGithubToken === undefined) delete process.env.GITHUB_TOKEN;
     else process.env.GITHUB_TOKEN = originalGithubToken;
@@ -3349,71 +3805,26 @@ test('workflow sprint intake validation failure records failure telemetry and wr
   assert.doesNotMatch(JSON.stringify(failure), /sk_test_1234567890abcdef/);
 });
 
-test('broker audit intake captures form leads first-party and records telemetry', async () => {
-  const body = new URLSearchParams({
-    name: 'Ava Broker',
-    brokerage: 'Northside Realty',
-    website: 'https://northside.example/leads',
-    email: 'Ava@Example.com',
-    suspected_leak: 'Zillow leads are getting a slow first response.',
-  }).toString();
+test('removed real-estate /broker-audit and /v1/intake/broker-audit routes return 404', async () => {
+  const pageRes = await fetch(apiUrl('/broker-audit'));
+  assert.equal(pageRes.status, 404);
 
-  const res = await fetch(apiUrl('/v1/intake/broker-audit'), {
+  const unauthIntakeRes = await fetch(apiUrl('/v1/intake/broker-audit'), {
     method: 'POST',
-    headers: {
-      'content-type': 'application/x-www-form-urlencoded',
-      referer: 'https://thumbgate.ai/broker-audit?utm_source=linkedin&utm_medium=organic_social&utm_campaign=broker_audit_launch',
-    },
-    body,
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ email: 'test@example.com' }),
   });
+  assert.equal(unauthIntakeRes.status, 401);
 
-  assert.equal(res.status, 201);
-  assert.match(String(res.headers.get('content-type')), /text\/html/);
-  const html = await res.text();
-  assert.match(html, /Broker audit request received/);
-  assert.match(html, /Lead ID:/);
-
-  const leads = readJsonl(path.join(tmpFeedbackDir, 'broker-audit-leads.jsonl'));
-  const lead = leads.find((entry) => entry.contact.email === 'ava@example.com');
-  assert.ok(lead);
-  assert.match(lead.leadId, /^broker_audit_lead_/);
-  assert.equal(lead.contact.name, 'Ava Broker');
-  assert.equal(lead.contact.brokerage, 'Northside Realty');
-  assert.equal(lead.contact.website, 'https://northside.example/leads');
-  assert.equal(lead.qualification.suspectedLeak, 'Zillow leads are getting a slow first response.');
-  assert.equal(lead.attribution.utmSource, 'linkedin');
-  assert.equal(lead.attribution.utmCampaign, 'broker_audit_launch');
-
-  const telemetry = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
-  assert.ok(telemetry.some((entry) => (
-    entry.eventType === 'broker_audit_lead_submitted' &&
-    entry.ctaId === 'broker_audit_form' &&
-    entry.utmSource === 'linkedin'
-  )));
-});
-
-test('broker audit intake rejects invalid leads and writes no broker lead', async () => {
-  const before = readJsonl(path.join(tmpFeedbackDir, 'broker-audit-leads.jsonl')).length;
-  const res = await fetch(apiUrl('/v1/intake/broker-audit'), {
+  const authIntakeRes = await fetch(apiUrl('/v1/intake/broker-audit'), {
     method: 'POST',
     headers: {
       'content-type': 'application/json',
-      referer: 'https://thumbgate.ai/broker-audit?utm_source=direct',
+      authorization: 'Bearer test-api-key',
     },
-    body: JSON.stringify({
-      name: 'Missing Email',
-      brokerage: 'Example Realty',
-      website: 'javascript:alert(1)',
-      email: 'not-an-email',
-    }),
+    body: JSON.stringify({ email: 'test@example.com' }),
   });
-
-  assert.equal(res.status, 400);
-  const after = readJsonl(path.join(tmpFeedbackDir, 'broker-audit-leads.jsonl')).length;
-  assert.equal(after, before);
-
-  const telemetry = readJsonl(path.join(tmpFeedbackDir, 'telemetry-pings.jsonl'));
-  assert.ok(telemetry.some((entry) => entry.eventType === 'broker_audit_lead_failed'));
+  assert.equal(authIntakeRes.status, 404);
 });
 
 test('workflow sprint advance endpoint requires the static admin key', async () => {
@@ -3486,7 +3897,7 @@ test('workflow sprint advance endpoint appends pipeline snapshots and workflow r
         urgencyAndTrigger: 'The failure recurred this week and blocks rollout.',
         decisionAuthority: 'The workflow owner can approve the next scoped step.',
         budgetMechanism: 'The fixed price will be reviewed before checkout.',
-        offerFit: 'One bounded workflow fits the Workflow Hardening Sprint.',
+        offerFit: 'One bounded workflow fits the Setup Sprint.',
         proofRequired: 'The buyer requires regression proof and an approval runbook.',
         nextStep: 'Review a fixed one-workflow scope.',
         evidenceReferences: ['intake:api-server-test'],
@@ -3646,12 +4057,15 @@ test('private-core API endpoints return 503 when hosted/private modules are abse
       headers: { ...authHeader, 'content-type': 'application/json' },
       body: JSON.stringify({ inline: false }),
     });
-    assert.equal(exportRes.status, 503);
-    assert.match(await exportRes.text(), /private core|hosted runtime/i);
+    // Project-safe JSONL export now belongs to the public read model and has no private synthesis dependency.
+    assert.equal(exportRes.status, 200);
+    const exported = await exportRes.json();
+    assert.equal(typeof exported.exported, 'number');
+    assert.equal(exported.bundle, undefined);
 
     const checkoutRes = await fetch(apiUrl('/v1/billing/checkout'), {
       method: 'POST',
-      headers: { 'content-type': 'application/json' },
+      headers: await checkoutHeaders(),
       body: JSON.stringify({
         customerEmail: 'buyer@example.com',
         installId: 'inst_private_offer_boundary',
@@ -3665,7 +4079,7 @@ test('private-core API endpoints return 503 when hosted/private modules are abse
 test('billing session endpoint returns provisioned local checkout details', async () => {
   const checkoutRes = await fetch(apiUrl('/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify({
       customerEmail: 'buyer@example.com',
       installId: 'inst_public_checkout_lookup',
@@ -3738,8 +4152,9 @@ test('billing session endpoint returns diagnostic fulfillment without a Pro key'
 test('billing checkout supports annual Pro and Team seat selection', async () => {
   const annualRes = await fetch(apiUrl('/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify({
+      customerEmail: 'buyer@example.com',
       planId: 'pro',
       billingCycle: 'annual',
     }),
@@ -3753,8 +4168,9 @@ test('billing checkout supports annual Pro and Team seat selection', async () =>
 
   const teamRes = await fetch(apiUrl('/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json' },
+    headers: await checkoutHeaders(),
     body: JSON.stringify({
+      customerEmail: 'buyer@example.com',
       planId: 'team',
       seatCount: 2,
     }),
@@ -3763,8 +4179,8 @@ test('billing checkout supports annual Pro and Team seat selection', async () =>
   const teamBody = await teamRes.json();
   assert.equal(teamBody.planId, 'team');
   assert.equal(teamBody.billingCycle, 'monthly');
-  assert.equal(teamBody.seatCount, 3);
-  assert.equal(teamBody.price, 147);
+  assert.equal(teamBody.seatCount, 2);
+  assert.equal(teamBody.price, 48);
   assert.equal(teamBody.type, 'subscription');
 });
 
@@ -4513,6 +4929,74 @@ test('dashboard render-spec endpoint rejects unsupported views', async () => {
   assert.match(body.detail, /Unsupported dashboard render view/);
 });
 
+test('dashboard API uses human feedback consistently across stats, dashboard and review checkpoints', async () => {
+  const previousCacheTtl = process.env.THUMBGATE_DASHBOARD_CACHE_TTL_MS;
+  process.env.THUMBGATE_DASHBOARD_CACHE_TTL_MS = '0';
+  const feedbackPath = path.join(tmpFeedbackDir, 'feedback-log.jsonl');
+  const memoryPath = path.join(tmpFeedbackDir, 'memory-log.jsonl');
+  const reviewPath = path.join(tmpFeedbackDir, 'dashboard-review-state.json');
+  const originalFiles = [feedbackPath, memoryPath, reviewPath].map((file) => [file, fs.existsSync(file) ? fs.readFileSync(file) : null]);
+  try {
+    fs.writeFileSync(feedbackPath, [
+      { id: 'automated-only', signal: 'positive', reviewOrigin: 'automated' },
+      { id: 'unknown-human', signal: 'unknown', reviewOrigin: 'human' },
+      { id: 'missing-human', reviewOrigin: 'human' },
+      { id: 'malformed-human', signal: { invalid: true }, reviewOrigin: 'human' },
+    ].map((entry) => JSON.stringify({ ...entry, timestamp: '2026-11-13T11:00:00.000Z' })).join('\n') + '\n');
+    fs.writeFileSync(memoryPath, Array.from({ length: 8 }, (_, index) => JSON.stringify({ id: 'independent-' + index, title: 'Independent lesson', timestamp: '2026-11-13T11:00:00.000Z' })).join('\n') + '\n');
+    fs.rmSync(reviewPath, { force: true });
+
+    for (const endpoint of ['/v1/feedback/stats', '/v1/dashboard', '/v1/dashboard/review-state']) {
+      const response = await fetch(apiUrl(endpoint), { headers: authHeader });
+      assert.equal(response.status, 200);
+      const body = await response.json();
+      if (endpoint === '/v1/feedback/stats') {
+        assert.equal(body.total, 0);
+      } else {
+        assert.equal(body.reviewDelta.feedbackAdded, 0);
+        assert.equal(body.reviewDelta.lessonsAdded, 8);
+        if (body.approval) assert.equal(body.approval.total, 0);
+      }
+    }
+    const marked = await fetch(apiUrl('/v1/dashboard/review-state'), { method: 'POST', headers: authHeader });
+    assert.equal(marked.status, 200);
+    const checkpoint = await marked.json();
+    assert.equal(checkpoint.reviewState.feedbackCount, 0);
+    assert.equal(checkpoint.reviewDelta.feedbackAdded, 0);
+    assert.equal(checkpoint.reviewDelta.lessonsAdded, 0);
+    const afterReview = new Date(Date.parse(checkpoint.reviewState.reviewedAt) + 1000).toISOString();
+    fs.appendFileSync(feedbackPath, JSON.stringify({ id: 'human-after', signal: 'down', reviewOrigin: 'human', tags: ['user-prompt-thumbs'], context: 'Human feedback after review', timestamp: afterReview }) + '\n');
+    const refreshed = await fetch(apiUrl('/v1/dashboard/review-state'), { headers: authHeader });
+    assert.equal(refreshed.status, 200);
+    const after = await refreshed.json();
+    assert.equal(after.reviewDelta.feedbackAdded, 1);
+    assert.equal(after.reviewDelta.negativeAdded, 1);
+    const statsResponse = await fetch(apiUrl('/v1/feedback/stats'), { headers: authHeader });
+    assert.equal(statsResponse.status, 200);
+    const stats = await statsResponse.json();
+    assert.equal(stats.total, 1);
+    assert.equal(stats.totalNegative, 1);
+    const dashboardResponse = await fetch(apiUrl('/v1/dashboard'), { headers: authHeader });
+    assert.equal(dashboardResponse.status, 200);
+    const dashboard = await dashboardResponse.json();
+    assert.equal(dashboard.approval.total, 1);
+    assert.equal(dashboard.approval.negative, 1);
+    assert.equal(dashboard.reviewDelta.feedbackAdded, 1);
+    const remarked = await fetch(apiUrl('/v1/dashboard/review-state'), { method: 'POST', headers: authHeader });
+    assert.equal(remarked.status, 200);
+    const aliasCheckpoint = await remarked.json();
+    assert.equal(aliasCheckpoint.reviewState.feedbackCount, 1);
+    assert.equal(aliasCheckpoint.reviewState.negativeCount, 1);
+  } finally {
+    if (previousCacheTtl === undefined) delete process.env.THUMBGATE_DASHBOARD_CACHE_TTL_MS;
+    else process.env.THUMBGATE_DASHBOARD_CACHE_TTL_MS = previousCacheTtl;
+    for (const [file, contents] of originalFiles) {
+      if (contents === null) fs.rmSync(file, { force: true });
+      else fs.writeFileSync(file, contents);
+    }
+  }
+});
+
 test('dashboard review-state endpoint persists a checkpoint and returns zero deltas immediately after marking reviewed', async () => {
   const feedbackLogPath = path.join(tmpFeedbackDir, 'feedback-log.jsonl');
   const reviewStatePath = path.join(tmpFeedbackDir, 'dashboard-review-state.json');
@@ -4521,6 +5005,7 @@ test('dashboard review-state endpoint persists a checkpoint and returns zero del
     JSON.stringify({
       id: 'fb_review_state_1',
       signal: 'negative',
+      reviewOrigin: 'human',
       context: 'Fresh issue before review checkpoint',
       timestamp: '2026-04-15T12:00:00.000Z',
     }),
@@ -4545,12 +5030,14 @@ test('dashboard review-state endpoint persists a checkpoint and returns zero del
     JSON.stringify({
       id: 'fb_review_state_1',
       signal: 'negative',
+      reviewOrigin: 'human',
       context: 'Fresh issue before review checkpoint',
       timestamp: '2026-04-15T12:00:00.000Z',
     }),
     JSON.stringify({
       id: 'fb_review_state_2',
       signal: 'negative',
+      reviewOrigin: 'human',
       context: 'New issue after review checkpoint',
       timestamp: afterCheckpointTime,
     }),
@@ -4588,7 +5075,7 @@ test('dashboard chat endpoint degrades cleanly when Gemini is not configured', a
     // project-scoped key reader in the chat handler doesn't accidentally pick up a
     // real key from the repo cwd .env. This preserves the "no key configured" test.
     const testProject = tmpFeedbackDir;
-    const res = await fetch(apiUrl(`/v1/chat?project=${encodeURIComponent(testProject)}`), {
+    const res = await fetch(apiUrl(`/v1/chat?projectDir=${encodeURIComponent(testProject)}`), {
       method: 'POST',
       headers: { ...authHeader, 'x-thumbgate-project-dir': testProject },
       body: JSON.stringify({ question: 'What dashboard mistakes should we avoid?' }),
@@ -4936,7 +5423,7 @@ test('dashboard /v1/chat answers data questions LOCALLY with no cloud/LLM/API ke
 
   try {
     // Factual question → deterministic local answer from this install's own data.
-    const res = await fetch(apiUrl(`/v1/chat?project=${encodeURIComponent(tmpFeedbackDir)}`), {
+    const res = await fetch(apiUrl(`/v1/chat?projectDir=${encodeURIComponent(tmpFeedbackDir)}`), {
       method: 'POST',
       headers: { ...authHeader, 'x-thumbgate-project-dir': tmpFeedbackDir },
       body: JSON.stringify({ question: 'how many mistakes were blocked today?' }),
@@ -4950,7 +5437,7 @@ test('dashboard /v1/chat answers data questions LOCALLY with no cloud/LLM/API ke
     assert.match(body.answer, /feedback|mistake|negative|positive/i);
 
     // Intent-aware: a GATES question must reach the gates topic with a clean count.
-    const gatesQ = await fetch(apiUrl(`/v1/chat?project=${encodeURIComponent(tmpFeedbackDir)}`), {
+    const gatesQ = await fetch(apiUrl(`/v1/chat?projectDir=${encodeURIComponent(tmpFeedbackDir)}`), {
       method: 'POST',
       headers: { ...authHeader, 'x-thumbgate-project-dir': tmpFeedbackDir },
       body: JSON.stringify({ question: 'how many gates are active?' }),
@@ -4963,7 +5450,7 @@ test('dashboard /v1/chat answers data questions LOCALLY with no cloud/LLM/API ke
 
     // Open-ended question with no model configured must STILL return a local
     // answer, never a hard "no_api_key" failure and never a forced cloud call.
-    const open = await fetch(apiUrl(`/v1/chat?project=${encodeURIComponent(tmpFeedbackDir)}`), {
+    const open = await fetch(apiUrl(`/v1/chat?projectDir=${encodeURIComponent(tmpFeedbackDir)}`), {
       method: 'POST',
       headers: { ...authHeader, 'x-thumbgate-project-dir': tmpFeedbackDir },
       body: JSON.stringify({ question: 'what is our philosophy of work?' }),
@@ -4993,7 +5480,7 @@ test('dashboard /v1/chat is intent-aware: "what" returns a LIST, "how many" retu
   fs.mkdirSync(path.join(tmpFeedbackDir, '.thumbgate'), { recursive: true });
   fs.appendFileSync(path.join(tmpFeedbackDir, '.thumbgate', 'feedback-log.jsonl'), content);
 
-  const listRes = await fetch(apiUrl(`/v1/chat?project=${encodeURIComponent(tmpFeedbackDir)}`), {
+  const listRes = await fetch(apiUrl(`/v1/chat?projectDir=${encodeURIComponent(tmpFeedbackDir)}`), {
     method: 'POST',
     headers: { ...authHeader, 'x-thumbgate-project-dir': tmpFeedbackDir },
     body: JSON.stringify({ question: 'what mistakes were blocked today?' }),
@@ -5005,7 +5492,7 @@ test('dashboard /v1/chat is intent-aware: "what" returns a LIST, "how many" retu
   assert.match(listBody.answer, /recent mistakes/i);
   assert.match(listBody.answer, /•/);
 
-  const countRes = await fetch(apiUrl(`/v1/chat?project=${encodeURIComponent(tmpFeedbackDir)}`), {
+  const countRes = await fetch(apiUrl(`/v1/chat?projectDir=${encodeURIComponent(tmpFeedbackDir)}`), {
     method: 'POST',
     headers: { ...authHeader, 'x-thumbgate-project-dir': tmpFeedbackDir },
     body: JSON.stringify({ question: 'how many mistakes today?' }),
@@ -5084,8 +5571,9 @@ test('rejects external output path by default', async () => {
 test('funnel analytics returns counts and conversion rates', async () => {
   const checkoutRes = await fetch(apiUrl('/v1/billing/checkout'), {
     method: 'POST',
-    headers: { 'content-type': 'application/json', ...authHeader },
+    headers: await checkoutHeaders(authHeader),
     body: JSON.stringify({
+      customerEmail: 'buyer@example.com',
       installId: 'inst_api_server_test',
       metadata: {
         source: 'reddit',
@@ -5193,50 +5681,6 @@ test('loss analytics endpoint returns ranked causes and behavioral signals', asy
   assert.equal(body.telemetry.behavior.topExitSection.key, 'hero');
 });
 
-
-test('/broker-audit serves the public landing page with telemetry script', async () => {
-  const res = await fetch(apiUrl('/broker-audit'));
-  assert.equal(res.status, 200);
-  assert.match(String(res.headers.get('content-type')), /text\/html/);
-
-  const body = await res.text();
-  // Title + framing: free-audit primary, $49 fast-lane secondary.
-  assert.match(body, /Free 20-Minute Broker Lead-Flow Audit/);
-  assert.match(body, /action="https:\/\/site-gamma-one-15\.vercel\.app\/api\/audit-form"/);
-  assert.doesNotMatch(body, /REPLACE_ME/);
-  assert.doesNotMatch(body, /phc_[A-Za-z0-9]+/);
-  assert.match(body, /api_host:'\/ingest'/);
-  assert.match(body, /Request free audit/);
-  assert.match(body, /\$49 fast-lane/);
-  // Stripe link wired to the verified plink
-  assert.match(body, /buy\.stripe\.com\/9B600jaiE7Dg6tPayn3sI2L/);
-  // Inline telemetry script wires the three events
-  assert.match(body, /broker_audit_page_view/);
-  assert.match(body, /broker_audit_cta_clicked/);
-  assert.match(body, /broker_audit_unload/);
-  // CSP-safe randomness (no Math.random in the telemetry block)
-  assert.match(body, /crypto\.randomUUID/);
-  // HEAD request should also succeed (route handles isHeadRequest)
-  const head = await fetch(apiUrl('/broker-audit'), { method: 'HEAD' });
-  assert.equal(head.status, 200);
-});
-
-test('/broker-audit returns 500 problem-json when static asset is missing', async () => {
-  // Exercises the catch branch of the /broker-audit handler so the read
-  // failure path is covered (Sonar new_coverage gate).
-  const assetPath = path.resolve(__dirname, '..', 'assets', 'static', 'broker-audit.html');
-  const backupPath = `${assetPath}.swap-${process.pid}`;
-  fs.renameSync(assetPath, backupPath);
-  try {
-    const res = await fetch(apiUrl('/broker-audit'));
-    assert.equal(res.status, 500);
-    const body = await res.json();
-    assert.equal(body.error, 'broker-audit page unavailable');
-  } finally {
-    fs.renameSync(backupPath, assetPath);
-  }
-});
-
 test('/leash-beta serves the Hermes founding beta landing page', async () => {
   const res = await fetch(apiUrl('/leash-beta'));
   assert.equal(res.status, 200);
@@ -5252,7 +5696,7 @@ test('/leash-beta serves the Hermes founding beta landing page', async () => {
 });
 
 test('/leash-beta returns 500 problem-json when static asset is missing', async () => {
-  const assetPath = path.resolve(__dirname, '..', 'assets', 'static', 'leash-beta.html');
+  const assetPath = path.resolve(__dirname, '..', 'src', 'static', 'leash-beta.html');
   const backupPath = `${assetPath}.swap-${process.pid}`;
   fs.renameSync(assetPath, backupPath);
   try {
@@ -5265,4 +5709,4 @@ test('/leash-beta returns 500 problem-json when static asset is missing', async 
   }
 });
 
-}
+               }

@@ -8,27 +8,27 @@
 2. Start a Claude Desktop session
 3. When the agent does something wrong, type: **thumbs down**
 4. ThumbGate captures the mistake, distills a lesson, and creates a prevention rule
-5. Next session: the agent physically cannot repeat that mistake
+5. Next session: a matching tool call is checked against that rule before it runs
 
-That's it. One thumbs-down, never again.
+That is it. One thumbs-down becomes a rule that checks the next matching command. Where a check only warns, the agent can still proceed.
 
 ## If a gate over-fires
 
-ThumbGate should protect the operator, not trap the operator. If a noisy rule blocks the hook/settings change you need to recover a Claude session, use the short-lived break-glass command:
+ThumbGate should protect the operator, not trap the operator. If a noisy rule blocks the hook/settings change you need to recover a Claude session, use the short-lived break-glass command (requires the `thumbgate` CLI on `PATH` from the release installer below; native plugin-only installs run hooks directly from `${CLAUDE_PLUGIN_ROOT}/bin/cli.js`):
 
 ```bash
-npx thumbgate break-glass --reason="ThumbGate over-fired and blocked operator recovery"
+thumbgate break-glass --reason="ThumbGate over-fired and blocked operator recovery"
 ```
 
 That grants up to 5 minutes for recovery edits to `.claude/settings.local.json`, `.claude/settings.json`, `.codex/config.toml`, and matching nested workspace files. It also satisfies the temporary `pr_create_allowed` and `pr_threads_checked` gates used to recover a stuck PR flow.
 
 It does not disable the destructive-action protections: force pushes, protected-branch pushes, broad `rm -rf`, unsafe `chmod`, package publishes/releases, local-only remote side effects, arbitrary protected docs, and credentials stay gated.
 
-Verify the state before continuing:
+Verify the state before continuing (also requires the installed `thumbgate` CLI):
 
 ```bash
-npx thumbgate break-glass --reason="verify recovery path" --json
-npx thumbgate doctor
+thumbgate break-glass --reason="verify recovery path" --json
+thumbgate doctor
 ```
 
 After changing MCP or hook settings, restart Claude Desktop or Claude Code so it reloads `.mcp.json` and local settings.
@@ -41,23 +41,42 @@ After changing MCP or hook settings, restart Claude Desktop or Claude Code so it
 - **Budget enforcement** → action count + time limits prevent runaway sessions
 - **Self-protection** → agent cannot disable its own governance
 - **Compliance tags** → NIST, SOC2, OWASP, CWE on prevention rules for enterprise teams
-- **Shared team enforcement** → one engineer's thumbs-down protects the whole team
+- **Team use** → rules are per repo and per machine today. Shared team rules are not shipped; request a 14-day pilot at https://thumbgate.ai/pilot
 - **60-second follow-up** → feedback can link to a prior mistake with `relatedFeedbackId` so delayed corrections still become useful prevention rules
 
 ## Installation
 
 ### Local install today
 
-Use the portable npm launcher:
+Install the native Claude Code plugin directly from GitHub:
 
 ```bash
-claude mcp add thumbgate -- npx --yes --package thumbgate thumbgate serve
+claude plugin install thumbgate --marketplace IgorGanapolsky/ThumbGate
 ```
 
-Or use the project bootstrap:
+Or install the SHA-256-verified GitHub release tarball (macOS/Linux/WSL) and run `thumbgate init`:
 
 ```bash
-npx thumbgate init
+curl -fsSL -o thumbgate-install.sh https://thumbgate.ai/install.sh && sh thumbgate-install.sh && thumbgate init
+```
+
+On native Windows PowerShell:
+
+```powershell
+irm https://thumbgate.ai/install.ps1 | iex
+thumbgate init
+```
+
+Or, after installing the CLI above, register the local `thumbgate` binary directly as a Claude MCP server:
+
+```bash
+claude mcp add thumbgate -- thumbgate serve
+```
+
+Or use the project bootstrap from the install above:
+
+```bash
+thumbgate init
 ```
 
 Full setup guide: https://thumbgate-production.up.railway.app/guide
@@ -120,10 +139,10 @@ Optional hosted path:
 {
   "mcpServers": {
     "thumbgate": {
-      "command": "npx",
-      "args": ["--yes", "--package", "thumbgate", "thumbgate", "serve"],
+      "command": "thumbgate",
+      "args": ["serve"],
       "env": {
-        "THUMBGATE_BASE_URL": "https://thumbgate-production.up.railway.app",
+        "THUMBGATE_BASE_URL": "https://thumbgate.ai",
         "THUMBGATE_API_KEY": "tg_YOUR_KEY_HERE"
       }
     }

@@ -12,6 +12,8 @@
 <meta property="og:description" content="Compare pre-action check tools that prevent AI coding agents from making costly mistakes. ThumbGate vs manual review vs post-hoc fixes.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://thumbgate.ai/compare">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <link rel="canonical" href="https://thumbgate.ai/compare">
 
 <script type="application/ld+json">
@@ -46,7 +48,15 @@
       "name": "What is a pre-action check for AI coding agents?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "A pre-action check is an enforcement layer that intercepts AI agent tool calls before they execute. Unlike prompt rules that agents can ignore, pre-action checks flag and log risky actions, and hard-block the most dangerous classes by default (secret exfiltration, supply-chain installs, and rm -rf-class deletes). Actions such as force-pushing to main, off-scope edits, or skipping tests warn by default and hard-block under strict enforcement mode (THUMBGATE_STRICT_ENFORCEMENT=1). ThumbGate implements pre-action checks via PreToolUse hooks that fire before every tool call."
+        "text": "A pre-action check is an enforcement layer that intercepts AI agent tool calls before they execute. Unlike prompt rules that agents can ignore, pre-action checks flag and log risky actions, and hard-block the most dangerous classes by default (catastrophic commands (force-push, git reset --hard, rm -rf on home or root, DROP TABLE, cloud wipes), secret exfiltration). Actions such as pushing to main, off-scope edits, supply-chain installs, or skipping tests warn by default and hard-block under strict enforcement mode (THUMBGATE_STRICT_ENFORCEMENT=1). ThumbGate implements pre-action checks via PreToolUse hooks that run before tool calls in supported integrations."
+      }
+    },
+    {
+      "@type": "Question",
+      "name": "How is ThumbGate different from NVIDIA NeMo Guardrails?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "NeMo Guardrails v0.25.0 release notes add a hooks server for pre-tool-use checks through Claude Code and Codex hooks, with tool policies you configure. ThumbGate also checks tool calls at the PreToolUse hook, and adds rules learned from thumbs-down feedback, installed with thumbgate init. The two can be compared on the same hook point; NeMo is a broader Python guardrails framework for LLM apps."
       }
     },
     {
@@ -54,7 +64,7 @@
       "name": "Does ThumbGate work with Claude Code?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. ThumbGate works with Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, OpenCode, and any MCP-compatible agent. Run npx thumbgate init --agent claude-code to auto-configure PreToolUse hooks in your .claude/settings.json."
+        "text": "Yes. ThumbGate works with Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, OpenCode, and any MCP-compatible agent. Run thumbgate init --agent claude-code to auto-configure PreToolUse hooks in your .claude/settings.json."
       }
     },
     {
@@ -62,7 +72,7 @@
       "name": "Is ThumbGate free?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "ThumbGate's free CLI includes bounded local feedback capture, prevention rules, and pre-action blocking. The public managed offer is a $499 one-time implementation: one supported workflow review, one configured gate, a regression test, and written rollout and rollback proof."
+        "text": "ThumbGate's free CLI includes bounded local feedback capture, prevention rules, and pre-action blocking. The managed offer is a request-only team pilot (14 days, one workflow, accepted result agreed first; no price listed, no checkout): one supported workflow, one configured gate, and a regression test."
       }
     },
     {
@@ -78,7 +88,7 @@
       "name": "Can ThumbGate learn from mistakes automatically?",
       "acceptedAnswer": {
         "@type": "Answer",
-        "text": "Yes. When your AI agent makes a mistake, you give a thumbs-down with context. After repeated failures with the same pattern, ThumbGate auto-generates a prevention rule and wires it as a pre-action check. Checks adapt their sensitivity over time using Thompson Sampling, a Bayesian multi-armed bandit algorithm."
+        "text": "Yes. When your AI agent makes a mistake, you give a thumbs-down with context. After repeated failures with the same pattern, ThumbGate promotes the pattern into a pre-action check, and an automatically learned check that stops matching expires. thumbgate improve shows which checks you keep overriding or never override and proposes loosening or tightening them; nothing changes until you run it with --apply."
       }
     }
   ]
@@ -186,7 +196,7 @@
   </tr>
   <tr>
     <td>Zero config setup</td>
-    <td class="yes">Yes -- <code>npx thumbgate init</code></td>
+    <td class="yes">Yes -- <code>thumbgate init</code></td>
     <td class="no">No -- requires process + people</td>
     <td class="no">No -- manual intervention each time</td>
     <td class="partial">Partial -- requires writing rules</td>
@@ -210,7 +220,7 @@
   </tr>
   <tr>
     <td>Real-time pre-action checks</td>
-    <td class="yes">Yes -- fires before every tool call</td>
+    <td class="yes">Yes -- runs before tool calls (Claude Code)</td>
     <td class="no">No -- asynchronous review</td>
     <td class="no">No -- reactive only</td>
     <td class="no">No -- prompt-time only</td>
@@ -218,7 +228,7 @@
   </tr>
   <tr>
     <td>Cost</td>
-    <td>Free CLI + $499 one-time managed gate</td>
+    <td>Free CLI; Pro $19/month or $149/year; team pilot by request</td>
     <td>Engineer time per review</td>
     <td>Time lost + recovery cost</td>
     <td>Free</td>
@@ -235,10 +245,27 @@
 </table>
 </div>
 
+<h2>Against other pre-action guardrails</h2>
+<p style="color:var(--muted);">Most guardrails are static policy: someone writes the rule. ThumbGate's difference is narrow: it turns your thumbs-down into a check and shows whether it stuck. Rows below were checked against each project's own public pages on 12 Dec 2026; where a tool is stronger, we say so. Tools we could not find an official page for are left out.</p>
+<div style="overflow-x:auto;">
+<table class="comparison-table">
+  <tr><th>Tool</th><th>Turns your corrections into checks?</th><th>Shows whether a correction stuck?</th><th>Where it is stronger than ThumbGate</th></tr>
+  <tr><td>ThumbGate</td><td class="yes">Yes -- a thumbs-down becomes a lesson; repeats become checks (warn by default)</td><td class="yes">Yes -- <code>effect</code>, <code>effect --receipts</code>, <code>stats</code>; <code>improve</code> proposes, you apply</td><td>--</td></tr>
+  <tr><td>HOL Guard (<a href="https://hol.org/guard" rel="noopener">hol.org/guard</a>)</td><td class="no">No -- you choose allow once, always or block; rules and extensions are written or approved by people</td><td class="partial">Receipts for each decision</td><td>Large vetted extension catalog, package-install and MCP-server checks across several agents, a paid team policy tier. Local runtime is Apache-2.0.</td></tr>
+  <tr><td>SpecLock</td><td class="partial">Not from feedback. It extracts constraints from your docs and suggests missing ones with an LLM</td><td class="no">Not a feedback measure</td><td>Semantic matching of paraphrased violations, spec-to-lock extraction, CI merge blocking. Claude Code integration is a plugin and MCP server, plus a git pre-commit hook.</td></tr>
+  <tr><td>Pillar Security</td><td class="no">No -- policy detections; it also learns a per-agent behavioral baseline, not from your thumbs</td><td class="partial">Enterprise audit</td><td>Shadow-AI discovery, configuration posture, enterprise coverage across Claude Code, Cursor, Codex and Copilot. Commercial, demo only.</td></tr>
+  <tr><td>NVIDIA NeMo Guardrails hooks server</td><td class="no">No -- policy you write</td><td class="no">No</td><td>Policy as config with regex, CEL or an LLM-judged check per tool. It puts a model in the path when you choose that; ThumbGate's gate is deterministic.</td></tr>
+  <tr><td>Hand-written hooks and rules (Claude Code, Cursor)</td><td class="no">No -- hand-written</td><td class="no">No</td><td>Total control and no dependency; prompt-only rules can still be ignored.</td></tr>
+  <tr><td>Mem0</td><td class="partial">Remembers facts; does not enforce</td><td class="no">No</td><td>Cross-session memory and an SDK and framework ecosystem. It does not block tool calls.</td></tr>
+</table>
+</div>
+<p style="color:var(--muted);">Measured limits of ThumbGate's loop are on <a href="/learn/how-we-test-whether-learned-rules-help">the benchmark page</a>: in a scripted replay, the lesson noticed 3 of 20 blind rewordings on the free plan and 10 of 20 with Pro limits (test license), with 3 of 19 near misses falsely flagged on the free plan and 4 of 19 with Pro limits.</p>
+
 <h2>Why ThumbGate Wins</h2>
 <ul>
+  <li><strong>The rules are yours, and they grow with use.</strong> Built-in permission prompts, endpoint security and policy engines ship one rule set for everyone. ThumbGate adds a layer they do not have: the checks come from your own thumbs-downs, you can preview a rule's pattern against your past calls before you trust it, and a check that holds up is promoted from a warning to a deny. It does not retrain a model and it is not a replacement for those tools. Keep them; ThumbGate covers what is specific to your repos and habits. The measured limits are on the benchmark page above.</li>
   <li><strong>Enforcement, not suggestions.</strong> Prompt rules in CLAUDE.md or .cursorrules are instructions the agent can ignore. ThumbGate intercepts tool calls at the PreToolUse hook level, flags and logs risky actions, and hard-blocks the most dangerous classes (secret exfiltration, supply-chain installs, rm -rf-class deletes) before they execute — with force-push, off-scope edits, and skip-tests escalated to hard blocks under strict enforcement mode.</li>
-  <li><strong>Learns and adapts automatically.</strong> Every thumbs-down becomes a data point. After repeated failures with the same pattern, ThumbGate auto-generates a prevention rule. Checks adapt their sensitivity over time using Thompson Sampling -- aggressive checks that over-block get tuned down, effective checks get reinforced.</li>
+  <li><strong>Learns from your corrections.</strong> Every thumbs-down is saved as a lesson. After repeated failures with the same pattern, ThumbGate promotes the pattern into a check, and stale automatically learned checks expire. <code>thumbgate stats</code> and <code>thumbgate effect</code> show whether corrections stuck; <code>thumbgate improve</code> proposes loosening or tightening checks and changes nothing until you run it with <code>--apply</code>. It learns from your feedback and does not retrain the model.</li>
   <li><strong>Works across all major AI coding agents.</strong> One install command covers Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, and OpenCode. No per-agent configuration needed.</li>
   <li><strong>Prevention is cheaper than recovery.</strong> Manual code review catches mistakes after the PR. Git revert catches them after the push. ThumbGate catches them before the tool call executes -- saving the time, context switches, and cleanup cost of undoing damage.</li>
 </ul>
@@ -289,6 +316,12 @@
 </div>
 
 <div class="card">
+  <h3>Sharing agent context with Delta?</h3>
+  <p>Delta shares context across agents and workflows. ThumbGate is the pre-action gate on the tool calls those agents emit: shared context informs the agent, enforcement stops the known-bad call.</p>
+  <p><a href="/compare/delta" class="cta">Read ThumbGate vs Delta</a></p>
+</div>
+
+<div class="card">
   <h3>Running OpenMono’s local agent?</h3>
   <p>OpenMono already has a Docker sandbox, a 12-step pipeline, and a fixed 3× doom-loop abort. Those controls are static and per-run. ThumbGate is the learning layer so Monday’s failure becomes Tuesday’s block — complementary, not a substitute.</p>
   <p><a href="/compare/openmono" class="cta">Read ThumbGate vs OpenMono</a></p>
@@ -297,6 +330,7 @@
 <h2>All ThumbGate comparisons</h2>
 <p style="color:var(--muted);">Every head-to-head in one place. ThumbGate is the local-first, learning enforcement layer at the tool-call boundary — most of these tools sit at a different layer and are complementary.</p>
 <ul class="compare-index">
+  <li><a href="/compare/claude-code-correction-tools">Claude Code correction tools, compared</a> — native memory and hooks, Dippy, claude-smart, Claude Toolkit, Pushary, withHuman and ThumbGate side by side</li>
   <li><a href="/compare/sigmashake">ThumbGate vs SigmaShake</a> — learns the rule from your thumbs-down vs a hand-picked ruleset hub</li>
   <li><a href="/compare/claude-code-hooks">ThumbGate vs claude-code-hooks</a> — personal recall, exports, and managed adapters on top of local shell-script hooks</li>
   <li><a href="/compare/ent">ThumbGate vs Ent (ent.ai)</a> — coding-agent PreToolUse gate vs endpoint pre-breach security</li>
@@ -307,6 +341,9 @@
   <li><a href="/compare/cloudflare-writeguard">ThumbGate vs Cloudflare WriteGuard</a> — runtime tool-call gate pairs with a portal MCP gate</li>
   <li><a href="/compare/fallow">ThumbGate vs Fallow</a> — static analysis vs agent-action enforcement</li>
   <li><a href="/compare/heidi">ThumbGate vs HEIDI</a> — behavior enforcement vs supply-chain scanning</li>
+  <li><a href="/compare/stacktrace">ThumbGate vs Stacktrace</a> — local hook that learns from thumbs-down vs fleet console and gateway</li>
+  <li><a href="/compare/dejavu-gates">ThumbGate vs dejavu-gates</a> — learns from your thumbs-down vs learns from tool calls that fail</li>
+  <li><a href="/compare/fencio">ThumbGate vs Fencio</a> — open-source hook that learns from thumbs-down vs plain-English rules plus a model proxy</li>
   <li><a href="/compare/rein">ThumbGate vs Rein</a> — coding-agent governance vs generic decorator governance</li>
   <li><a href="/compare/openmono">ThumbGate vs OpenMono</a> — learning firewall vs static local-agent sandbox</li>
   <li><a href="/compare/agoragentic">ThumbGate vs Agoragentic</a> — coding-agent PreToolUse gate vs agent OS + marketplace</li>
@@ -332,12 +369,12 @@
   <div class="step-card">
     <div class="step-number">1</div>
     <h3>Install</h3>
-    <p>Run <code>npx thumbgate init</code>. ThumbGate auto-detects your AI coding agent and configures PreToolUse hooks. No manual setup needed.</p>
+    <p>Run <code>thumbgate init</code>. ThumbGate auto-detects your AI coding agent and configures PreToolUse hooks. No manual setup needed.</p>
   </div>
   <div class="step-card">
     <div class="step-number">2</div>
     <h3>Check</h3>
-    <p>Every tool call your agent makes passes through a pre-action check. Known-bad patterns are blocked before execution. Good actions pass through instantly.</p>
+    <p>In Claude Code, tool calls pass through a pre-action check. Known-bad patterns are blocked before execution. Good actions pass through instantly.</p>
   </div>
   <div class="step-card">
     <div class="step-number">3</div>
@@ -347,32 +384,46 @@
 </div>
 
 <h2>Get Started</h2>
-<p><strong>Availability boundary:</strong> hosted Enterprise capabilities are not generally available. The public paid offer is the $499 one-time managed workflow gate described below.</p>
+<p><strong>Availability boundary:</strong> hosted Enterprise capabilities are not generally available. The team pilot is request-only: no price is listed and no checkout is live.</p>
 <div class="card">
   <p>Install ThumbGate in one command:</p>
-  <pre><code>npx thumbgate init</code></pre>
+  <pre><code>thumbgate init</code></pre>
   <p>Then start giving feedback. ThumbGate handles the rest.</p>
   <p>
-    <a href="https://www.npmjs.com/package/thumbgate" class="cta">View on npm</a>
+    <a href="https://thumbgate.ai/install" class="cta">Install ThumbGate</a>
     <a href="https://github.com/IgorGanapolsky/ThumbGate" style="color:var(--cyan); margin-left:1.5rem; text-decoration:underline;">View on GitHub</a>
   </p>
+</div>
+
+<h2>Deep-Dive Comparisons &amp; Migration</h2>
+<div class="card">
+  <ul>
+    <li><a href="/compare/claude-md">ThumbGate vs <code>CLAUDE.md</code> &amp; <code>AGENTS.md</code></a> — advisory markdown prose vs fail-closed PreToolUse hooks (with local privacy box &amp; incident ROI math).</li>
+    <li><a href="/compare/dangerously-skip-permissions">ThumbGate vs <code>--dangerously-skip-permissions</code></a> — autonomous speed with deterministic catastrophic-command &amp; secret-leak blocks.</li>
+    <li><a href="/guides/import-claude-md-rules">60-Second Guide: Import <code>CLAUDE.md</code> &amp; <code>AGENTS.md</code> Rules Into Hard Gates</a> — enforce rules across Claude Code, Codex, Grok Build, Kiro, and MCP agents.</li>
+  </ul>
 </div>
 
 <h2>Frequently Asked Questions</h2>
 
 <div class="card">
   <h3>What is a pre-action check?</h3>
-  <p>A pre-action check is an enforcement layer that intercepts AI agent tool calls before they execute. Unlike prompt rules that agents can ignore, pre-action checks flag and log risky actions and hard-block the most dangerous classes by default (secret exfiltration, supply-chain installs, rm -rf-class deletes). Actions such as force-pushing to main, off-scope edits, or skipping tests warn by default and hard-block under strict enforcement mode.</p>
+  <p>A pre-action check is an enforcement layer that intercepts AI agent tool calls before they execute. Unlike prompt rules that agents can ignore, pre-action checks flag and log risky actions and hard-block the most dangerous classes by default (catastrophic commands (force-push, git reset --hard, rm -rf on home or root, DROP TABLE, cloud wipes), secret exfiltration). Actions such as pushing to main, off-scope edits, supply-chain installs, or skipping tests warn by default and hard-block under strict enforcement mode.</p>
+</div>
+
+<div class="card">
+  <h3>How is ThumbGate different from NVIDIA NeMo Guardrails?</h3>
+  <p>The <a href="https://github.com/NVIDIA-NeMo/Guardrails/releases/tag/v0.25.0" rel="noopener">NeMo Guardrails v0.25.0 release notes</a> add a hooks server for pre-tool-use checks through Claude Code and Codex hooks, with tool policies you configure. ThumbGate checks at the same PreToolUse hook and adds rules learned from your thumbs-down, installed with <code>thumbgate init</code>. NeMo is a broader Python guardrails framework for LLM apps; ThumbGate is focused on coding agents.</p>
 </div>
 
 <div class="card">
   <h3>Does ThumbGate work with Claude Code?</h3>
-  <p>Yes. ThumbGate works with Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, OpenCode, and any MCP-compatible agent. Run <code>npx thumbgate init --agent claude-code</code> to auto-configure PreToolUse hooks.</p>
+  <p>Yes. ThumbGate works with Claude Code, Cursor, Codex, Gemini CLI, Amp, Cline, OpenCode, and any MCP-compatible agent. Run <code>thumbgate init --agent claude-code</code> to auto-configure PreToolUse hooks.</p>
 </div>
 
 <div class="card">
   <h3>Is ThumbGate free?</h3>
-  <p>ThumbGate's free CLI includes bounded local feedback capture, prevention rules, and pre-action blocking. The public managed offer is a $499 one-time implementation: one supported workflow review, one configured gate, a regression test, and written rollout and rollback proof.</p>
+  <p>ThumbGate's free CLI includes bounded local feedback capture, prevention rules, and pre-action blocking. The managed offer is a request-only team pilot (14 days, one workflow, accepted result agreed first; no price listed, no checkout): one supported workflow, one configured gate, and a regression test.</p>
 </div>
 
 <div class="card">
@@ -382,14 +433,14 @@
 
 <div class="card">
   <h3>Can ThumbGate learn from mistakes automatically?</h3>
-  <p>Yes. When your AI agent makes a mistake, give a thumbs-down with context. In the current Claude auto-capture path, vague negative signals can reuse up to 8 prior recorded entries plus the failed tool call, then stay linked to a 60-second follow-up session. After repeated failures with the same pattern, ThumbGate auto-generates a prevention rule and wires it as a pre-action check. Checks adapt over time using Thompson Sampling, a Bayesian multi-armed bandit algorithm.</p>
+  <p>Yes. When your AI agent makes a mistake, give a thumbs-down with context. In the current Claude auto-capture path, vague negative signals can reuse up to 8 prior recorded entries plus the failed tool call, then stay linked to a 60-second follow-up session. One thumbs-down becomes a learned check that warns before the next matching command, even in a new session. <code>thumbgate improve</code> proposes loosening or tightening checks from your overrides, and nothing changes until you run it with --apply.</p>
 </div>
 
 </div>
 
 <footer>
   <p>ThumbGate -- Pre-action checks for AI coding agents</p>
-  <p><a href="https://github.com/IgorGanapolsky/ThumbGate">GitHub</a> | <a href="https://www.npmjs.com/package/thumbgate">npm</a> | <a href="/guide">Guide</a> | <a href="/dashboard">Dashboard</a></p>
+  <p><a href="https://github.com/IgorGanapolsky/ThumbGate">GitHub</a> | <a href="/guide">Guide</a> | <a href="/dashboard">Dashboard</a></p>
 </footer>
 </body>
 </html>

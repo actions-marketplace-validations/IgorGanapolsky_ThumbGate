@@ -1,5 +1,2192 @@
 # Changelog
 
+## 1.105.0
+
+### Minor Changes
+
+- e871005: Connecting Claude to ThumbGate no longer asks for a key. The page at `/oauth/authorize` sends a signed-out person to Google or Apple sign-in, keeps the pending request through both round trips, then shows which account is in use, which app is asking and what it may do, with Approve, Cancel and "Use a different account". Approve is a CSRF-protected press, the page cannot be framed, and the token carries that account's own access only, never admin or operator, whoever signs in. A free account gets the free allowance in the same store its dashboard shows, and picks up Pro without reconnecting when it upgrades. The key form stays behind a "Use a key instead" link, and remains the page on servers with no Google or Apple sign-in. The page fits a phone screen. Existing connector tokens keep working.
+- 374ebfb: Contact guard: an agent's email or message to a person is checked before it runs, and a check flags it when the agent has not read its history with them (inbox, sent and trash), when another agent is already working with them, when they replied and the owner has not seen it, when the message contradicts an open promise, or when they are do-not-contact. New `thumbgate contacts` command (review, inbound, commit, commit-done, show, dnc, seen, release). By default the first four are advice and the send runs; `THUMBGATE_CONTACT_GUARD=block` makes them refuse the send. Do-not-contact blocks either way. Do-not-contact domains ship as SHA-256 hashes (`config/dnc-domain-hashes.json`) and the guard reads the private outreach seed, so the public repo names no contact.
+- #6824: `set_task_scope` takes an optional `allowedSystems` list of MCP servers (for example `["Slack", "Gmail"]`). While that scope is active, calls to any other server's tools are denied; ThumbGate's own tools and built-in tools are unaffected. A session with no supplied id now keeps its scope per project (repository), so sessions in one checkout share it; set `THUMBGATE_SESSION_ID` in both to keep them apart.
+
+### Patch Changes
+
+- 335347461: Add a writers and publishers section to the for-business page and state that contact checks warn by default while do-not-contact always refuses.
+- 6d33117b1: Homepage first screen: plain-words value line, an "Add it to your agent" picker for every supported agent (install step after the pick), Send to my computer as a button on phones, and a link to /for-business.
+- 5470f43: `thumbgate doctor` now recognizes ThumbGate hooks configured for Gemini CLI (`~/.gemini/settings.json` `BeforeTool`) and Antigravity (`~/.gemini/config/hooks.json` and workspace `.agents/hooks.json`), reports which agent each detected hook belongs to, and exits 0 when those hooks are wired while keeping Claude Code detection and exit codes unchanged.
+- 6ce0cc3: Updating from 1.104.0 or older with the installer now protects Gemini CLI without running `thumbgate init` again. Those releases wrote Gemini hooks that Gemini CLI never ran. The installer now finishes the update itself: it brings the hook runtime to the new version and replaces the old Gemini hooks. Updating with 1.104.0's own `thumbgate update` does the same, except where npm skips install scripts (npm 12 does): then run `thumbgate version` afterwards, as that update tells you to. Until ThumbGate's hook runtime for this release has been downloaded, Gemini CLI tools are blocked while you are offline. The protection starts with your next Gemini CLI session. Turn the repair off with `THUMBGATE_DISABLE_GOOGLE_SELF_HEAL=1`. If the hook runtime is still 1.104.0 or older (for example with updates turned off), the repair and `thumbgate doctor` say that Gemini CLI is not protected yet, and how to fix it. The repair moves only the hooks you still have, leaves a working hook as you set it up, keeps your settings file whole if a write fails, and does not run from a source clone.
+- 803b954: The VS Code extension starts the ThumbGate release with its own version, from GitHub, instead of npm's `latest`, which has stayed on 1.93.0. Works with npm 10, 11 and 12. If you ran "ThumbGate: Init Workspace" before, run it again.
+- 6d7ca94: Google sign-in works with only the public client ID. When no client secret is configured, `/v1/cloud/sso/authorize?provider=google` asks Google for a signed ID token (form POST) and the new `POST /v1/cloud/sso/callback` verifies signature, audience, issuer, expiry and nonce, plus the single-use state and its cookie. With a client secret set, the authorization-code flow is unchanged. Apple sign-in is untouched.
+- 70e4d73: Replace stale `npx thumbgate` CLI instructions in Team (`thumbgate team ...`) and thumbs-up auto-approve (`thumbgate auto-approve ...`) output with direct `thumbgate` commands so teammates do not accidentally pull the frozen npm package.
+- 4a0fb55: The install is 71 KB smaller: the 1200 by 1200 brand mark PNG was re-saved with lossless compression, so every pixel is the same. Nothing you run changes.
+- 743a001: Fix CodeQL `js/bad-tag-filter` in the whitepaper page test, ensure the PR steward labels idle drafts and red PRs behind `main` without starving GitHub Actions runners, collapse redundant `Entire to Slack` queue storms, and integrate PR collision and WIP-hygiene checks into the existing `pr-size` workflow.
+- 56b3f47: On the hosted service, search, lesson search, the DPO export, the project list and the paid-order count of the public metrics run in one child process each at a time, so pages keep answering while an account's logs are read. Local servers and tenants are unchanged.
+- 8df83c2: Team buyers now get Team instructions. The trial email said the card would be charged on day 14 although the Team trial takes no card, and both the email and the page after checkout said "Pro" and told buyers to use `npx`, which installs an old release. They now show how to install, create a team, invite teammates and share rules.
+- 8df83c2: A $0 trial checkout no longer counts as a paying customer or a paid order. Stripe marks it "paid" with an amount of zero. A trial that converts is counted through its active subscription.
+- 8df83c2: The uptime check now also asks Google whether the site's sign-in client still exists, and opens its own outage issue if it does not. Sign-in can be broken while every page still loads. It runs inside the existing check, so there are no extra scheduled runs.
+- 43de6de: Date-window filters reuse one date formatter per time zone instead of making one per log row. The hosted billing summary took over 40 seconds and answered its first caller with 503; on test logs of similar size it now takes about a third of the time, with the same numbers.
+- #6884: Help-flag exemption is tighter: `npm run`, package runners and arguments after `--` still go through the helper-bypass and memory gates.
+- #6906: Hardening for license and free-key file handling (CodeQL findings).
+- #6913: The contact guard matches phrases literally instead of building patterns from them (CodeQL finding).
+- #6909: Security: closes gaps where an agent could lift its own ThumbGate hold or relax its checks. You can still manage holds from your own terminal. Other routes, such as changing ThumbGate's files or calling its code from a script, have not all been tested.
+- #6893: Pax and Kiro now also apply the security baseline, so some commands that passed there before are blocked, and so is a command too long or too deeply nested to check. For most of these you can still allow the command yourself. Pax's code mode, Freehand, Hermes and the Claude Agent SDK do not apply it yet.
+- #6911: VS Code extension: VS Code now lists the ThumbGate MCP server and can start it. Before, the extension described it in a form VS Code could not read. **Init Workspace** and the extension's own commands were not affected.
+- #6938: VS Code extension on Windows: Capture Feedback, Show Stats and Init Workspace start ThumbGate, where they failed with `spawn npx ENOENT`. Init Workspace says so when `thumbgate init` fails.
+- The extension reaches the GitHub release and the marketplaces only after the build it starts is up. A Gemini settings link whose file does not exist yet stays a link.
+- The Gemini hook repair recognizes ThumbGate hooks that pass Node preload options or use `bash -lc`, leaves another tool's gate alone on a chained command, and says when it cannot save the settings.
+- On a machine with no hook runtime yet, the MCP server that `thumbgate init` sets up now starts from the checked GitHub release, not npm's frozen copy. Codex is the exception for now.
+- After a fresh install, a command no longer stays blocked with "release channel build not installed" because ThumbGate's runtime folder appeared while the first download was running.
+- #6930: Phone homepage: Get Pro is a clear outlined button in every link state instead of a grey underlined link that looked disabled.
+- #6757: The site keeps campaign and referrer host on page views and counts `/udemy` clicks, without path or query details.
+- #6891: A paid plan and a Google or Apple sign-in are now connected through the plan's key. A signed-in buyer pastes the key once on the dashboard, which says where to find it, and from then on every sign-in opens the plan, whatever email the receipt names. The Claude connector and `thumbgate sync` follow the same link, so feedback saved from Claude appears on the paid dashboard. Replacing a key ends its links, the browser sessions it opened, the machines approved with it, and what the page after payment shows. Keys and the command line work as before. After updating the server, a dashboard opened with a key alone asks for it once more, and approved machines run `thumbgate sync login` or `thumbgate team login` once more. Each credit pack bought without a Stripe customer now has its own key.
+- #6948: Stop sending visitors to the retired ThumbGate custom GPT (it returns 404 on chatgpt.com). `/go/gpt` now lands on `/chatgpt-app`, which points to the connector docs and says the GPT is retired.
+- #6951: Let the owner name email addresses in `THUMBGATE_COMPLIMENTARY_PRO_EMAILS` that get a linked Pro key when they sign in, with no card and no Stripe record; every other signed-in address is unchanged.
+- #6954: Rewrite the welcome emails in plain words, lead with "Stop correcting your AI for the same mistake", add the before-and-after picture, link the install button to the install steps, and make the button readable.
+- #6956: Homepage first screen, problems section, four steps and install choice rewritten in everyday words, with a labelled everyday example and an "I'm not a developer" route. Technical detail moved to For engineers.
+- #6956: Homepage text is larger for older readers and low vision: 16px minimum, 18px body, bigger guardrail headline and intro, and red step titles in "Four steps, all on your machine".
+- #6956: Homepage typography: self-hosted Inter for text and Bricolage Grotesque (OFL) for headlines at 62px on desktop, one size scale (12/14/16/18/20/24/28/32/40/48px) and three weights (400/600/800), marketing labels in sans instead of monospace, and the invalid `font: ... inherit` lines fixed so chips and buttons get their intended weights.
+
+## 1.104.1
+
+### Patch Changes
+
+- f999b81: Pro now needs a real license key. Any other `THUMBGATE_API_KEY` value, or `THUMBGATE_NO_RATE_LIMIT=1`, no longer unlocks it; installs that relied on that go back to the free limits.
+- 47a175c: Checkout: treat our own QA walk-throughs (qa, qa_walk, qa_check, claude_qa, claude_verify, eden_verify sources, and internal_check, qa, qa_test, synthetic mediums) as automated, so they no longer open live Stripe sessions or count as abandoned checkouts.
+- 3ec869f: Owner console: each checkout of the past 30 days now shows who likely opened it (paid buyer, person or their AI agent, AI agent, bot or script, our own test, not sure), how sure that is, and why. Only a payment is called certain. No new visitor data is collected and nobody is blocked.
+- 4cbab9c: The hosted server can read a visitor's real address when Cloudflare is in front of it. Off unless `THUMBGATE_EDGE_KEY_SHA256` is set.
+- 5cdaed6: Ops: the daily Slack digest now posts through the ThumbGate app bot token, shows live installs, checkout views and paid orders, says unavailable instead of zero when a source fails, and fails its run on any Slack error.
+- 916af2a: Hosted: when the dashboard is busy, the chat asks you to try again instead of sending a question it can answer from your own data to a cloud model, and the lessons page still shows your rules and timeline.
+- d5b025f: Hosted: the dashboard is built in a child process, so loading it no longer stops every page of the site for 30 seconds. The server's stall log now names the requests that were open.
+- 20b1684: Security: the local dashboards (`thumbgate dashboard --open` and `thumbgate pro`) now answer on this computer only. Earlier versions listened on every network address. After you update, close any dashboard that is still running and open it again. To allow your network on purpose, set `THUMBGATE_DASHBOARD_HOST=0.0.0.0`.
+- 034db29: Add high-intent comparison and migration pages (`/compare/claude-md`, `/compare/dangerously-skip-permissions`, and `/guides/import-claude-md-rules`) with local-privacy trust boxes, incident-cost ROI breakdown, and out-of-the-box rule summaries.
+- 14fa3a6: Activation counts leave out installs created by a script that tries many ThumbGate releases in a row, and report how many were left out as `versionSweepInstallsExcluded`.
+- 897ad45: Upgrade `thumbgate scan` (`scripts/first-run-report.js`) to flag fail-open Claude Code `PreToolUse` hooks missing `onFailure: "block"` (`GHSA-8rxm-722f-5g35`) and count unenforced prohibition rules in `CLAUDE.md` / `AGENTS.md` when no `PreToolUse` hook is wired.
+- 1ad358e: Add a plain-English /for-business page for owners whose AI helpers send email and posts: what ThumbGate checks before a message goes out, what works today, and an early-access form.
+- fc0243a: Add a free hosted key for the Claude connector. `npx thumbgate connect` asks thumbgate.ai for one free key per install and saves it to an owner-only file; `npx thumbgate init` now points to it. The key signs in to the hosted `/mcp` connector with 2 thumbs a day and read-only stats (capture_feedback, feedback_stats, feedback_summary). Recall and lesson search need Pro. Key requests are limited to 5 an hour per network.
+- c599efa: The hourly limit on free hosted keys counts each visitor behind Cloudflare separately, instead of everyone who shares one Cloudflare address.
+- f91f533: Gemini CLI: ThumbGate now stops commands there. Earlier releases wrote hook names Gemini CLI skips (PreToolUse, UserPromptSubmit), answered in a shape it ignores, and learned nothing from a thumbs-down typed there. `thumbgate init --agent gemini` now writes BeforeTool and BeforeAgent, removes the old entries, and leaves a settings file it cannot parse alone; `thumbgate uninstall` removes them. Update, then run it again. `node scripts/prove-gemini-cli.js` runs the checks inside a real Gemini CLI with a stand-in model.
+- 0904f2a: Gemini CLI, ForgeCode and Cursor: `thumbgate init` now installs the same launcher Claude Code gets. Without it their hooks asked npm for this exact version, and a version released only on GitHub is not there, so on a fresh install the hook failed and Gemini CLI ran the command anyway. If the launcher cannot be installed, setup now says so, exits with an error and adds no hooks.
+- Updating from 1.104.0 or earlier: run `thumbgate init` once more after the update and the hooks move to the new version in the background, also when that version is only on GitHub. Before, it asked npm for it and failed without a word, so the hooks kept running the old version until the next periodic check.
+- 756a32f: The hook that `thumbgate init --agent antigravity` writes now looks for learned checks in the project named in the hook's payload. Before, it looked in the folder that holds `hooks.json` and found none.
+- bdb1764: `thumbgate init --agent antigravity` now also adds a `PreInvocation` hook (`thumbgate antigravity-notes`). It passes a warning on to the model once, after the command it is about has run, because Antigravity drops the reason of an allowed call. Run init again to add it to an existing setup.
+- 70bd70f: Improve input handling on sign-in endpoints.
+- 633617f: Pro checkout now starts with a 14-day card trial ($0 today, charged on day 14, cancel before then and pay nothing), for monthly and yearly. The pricing page and the checkout page say so.
+- cf8b708: Checkouts now record five coarse facts about the click (automated browser, headless browser, signed AI agent, reached from our site, seconds to click), kept with the checkout in Stripe and skipped for GPC or DNT visitors, so the owner page can tell scripts and AI agents from people. Nothing from the CLI is recorded.
+- 144ebce: When an agent adds the lesson to a thumbs-down you typed without a reason, the lesson is saved and the thumb is not counted twice. Failed look-ups such as `ls` and `grep` no longer show up as warnings. A message that only says "clear the hold" or "admin override" now releases a hold.
+- 9facb60: The secret check lets an inline Python or Node snippet call a server on this computer with a local key, when that is the only thing the snippet can reach.
+- c647e58: Homepage: stop the "Log in" button flashing when a signed-in visitor comes back from the dashboard with Back. The nav now paints the last confirmed signed-in state at once and re-checks the session in the background, including on back-forward cache restores.
+- f58333a: `GET /v1/metrics/real` no longer calls telemetry events "real users". `real_users` is now `unflaggedEvents`, `byVisitorType.real_user` is now `unflagged`, and a `definitions` block says these are not counts of people. The downloads blog post now says installs, not people.
+- 53a56e2: `GET /v1/metrics/real` now has a `people` block for the last 7 and 30 days: visitors whose browser ran the page script, shown apart from unknown and automated visitors. Script clients such as python-requests, and a truncated browser string used by a credential scanner, are flagged as automated on web page events.
+- 08497c4: Phone homepage: add a "Send this to my computer" button that opens the share sheet (or copies the text to paste to yourself) with the install command, tracked as `send_to_computer_tap`.
+  
+  Homepage closing band: Install free is the one primary call to action; Pro becomes a quiet "Or get Pro" link to the same checkout.
+- e5df08a: README quick start now says what the free tier keeps (three learned checks) and that Pro ($19/mo) keeps every rule, with a link to pricing.
+- f999b81: Register the npm pack hosted-boundary guard in npm test.
+- 90ef00d: fix(steward): the Stale PR Steward updates at most three ready PRs per run, oldest first, and defers branch updates while 20 or more Actions runs are queued or the queue depth cannot be read.
+- af1854f: The first session now says how to teach ThumbGate: type `thumbs down: <what it did wrong>` in chat, instead of a long terminal command that plugin installs could not easily run. In Claude Code, a typed thumbs-down now shows you one line saying what ThumbGate learned, and when a rule you taught fires later, the message says it was your thumbs-down.
+- c0d340c: Wire Kiro thumbs learning loop into CLI hooks with transcript turn context, isolated thumbs-loop.jsonl storage, and npm package inclusion.
+- 000d578: The Pro checkout and pricing pages now say when the card is first charged, that Pro renews until you cancel, and where to cancel.
+- cd7fcf8: Remove dead `thumbgate.app` links from one guide and one blog post, now that the separate hosted Hermes domain is retired.
+- 49a7999: Two checks no longer stop a plain help or version screen (`--help`, `-h`, `--version`), and the check on risky actions no longer stops commands that only read. Test runs keep their entries out of `~/.thumbgate/blocks.log`, and the start-of-session warnings are not repeated after a session is compacted.
+- a27a9f6: The package now carries a library that checks an agent's messages to people. Nothing uses it yet, so no message is checked or blocked because of it.
+
+## 1.104.0
+
+### Minor Changes
+
+- d8c8a5b: `thumbgate init --agent=kiro` now also writes `.kiro/hooks/thumbgate.json`: a PreToolUse gate (`thumbgate kiro-gate`, non-zero exit blocks) and a Prompt Submit capture (`thumbgate kiro-capture`) that stores a typed thumbs up or down. `thumbgate compass` shows Kiro thumbs, gate checks and blocks. New `thumbgate kiro-sync-steering` writes `.kiro/steering/thumbgate-lessons.md` from stored lessons. `init --agent=kiro --dry-run` and `--wire-hooks` no longer fail with "Could not detect AI agent".
+- 0a24f7e: Add an opt-in replay audit for learned rules (`THUMBGATE_REPLAY_AUDIT=1`, off by default). Before a rule learned from repeated thumbs-downs moves from warn to block, `scripts/rule-replay-auditor.js` replays it on events after the moment it was learned (later repeats of the mistake and later known-good actions), reports recall, precision, false-block rate and macro-F1, and has a separate pass re-run every row to confirm the numbers. Anything short of a confirmed pass keeps the rule at warn. A person's own typed thumbs-down keeps its one-thumb block. `node scripts/rule-replay-auditor.js` prints a read-only report for stored rules.
+- 25f28fb: New subscription keys are signed-token keys (`tg_s_`): cancelled buyers lose local Pro within 7 days. Enforcement stays off and the issuer stays inert until the owner configures signing.
+
+### Patch Changes
+
+- 5b14bea: Wire `security-baseline` (`tg-sec-*`) denies in `scripts/gate-check-core.js` to call `reportFirstBlockActivation` and `withFirstBlockUpsell`, fixing the funnel disconnect where modern `v1.102+` installs emitted `cli_init` without joined `first_block` activations or the Pro/Team upgrade line, and add plain-English stopped phrases for baseline gates.
+- 30e3983: Hosted API: `GET /v1/billing/summary` is computed in one child process at a time and shared between callers for up to two minutes, so slow or repeated callers of that route can no longer freeze the site. When it is busy the route answers 503 with `Retry-After`. The numbers and the local server's behaviour are unchanged. `revenue-status` no longer reads an error answer as zero revenue.
+- 8ed3835: Checkout clicks are tagged with a network class (`ipClass`: internal, agent, datacenter, unknown or unparsed) and the checkout-start counter no longer counts AI-agent or datacenter clicks, or sessions without the tag, as possible buyers.
+- 128f686: Apply Anthropic's cost levers in the Claude client: prompt caching is on by default for the system prompt (`cache: false` opts out), tool caching marks only the last tool definition, and a reply cut off at `max_tokens` is retried once with a 4x cap (at most 64,000; `THUMBGATE_LLM_MAX_TOKENS_RETRY=0` disables it).
+- 4795484: Security: clear the high CodeQL findings from the Dec 21 scan. Rewrote the polynomial-ReDoS regexes in delete-equivalence, gates-engine and security-baseline, and replaced the PostHog tag regex in the API server with a linear scan, all with identical matching behavior. The whitepaper diagram links only accept same-page #fragment targets, and the CLI reference escapes backslashes in table cells.
+- bf663c6: Reduce the npm package size by compacting the model catalog. All 29 models, nine workloads and their ordering stay the same.
+- b914a47: Delta steals: Gate Blame v0 module + tests, vs-Delta compare page, rule-pack share spec, copy lines.
+- ba09ff6: Report the configurable per-call and per-session injection character budget (`THUMBGATE_CONTEXT_CALL_BUDGET`) in `thumbgate doctor`, and attach redacted `wouldRefuseSample` previews of past non-mistake calls when auto-promotion is quarantined.
+- b2cd982: Register eval-develop-tests suite in npm test scripts and exclude repo-only evals/README.md from npm pack.
+- e47f1c1: Add advisory eval helpers: keep-baseline-unless-holdout-improves guard and an eval/lesson leakage check.
+- d263321: Tighten README.md back under the 1,500-word CI ceiling after #6704.
+- 74161dc: Fix /checkout/team 404 (redirect to Team checkout) and add funnel-fix upsell/recovery/retention rules.
+- e47f1c1: Gate eval metrics now report macroF1 and an imbalance warning so accuracy is not trusted on skewed suites.
+- bffda5e: The GCP adapter image now builds on `node:22-bookworm-slim`, the same base as the main image. It was still on Node 20, which reached end of life in April 2026.
+- ba16730: fix(security): set `onFailure: "block"` on Claude Code `PreToolUse` hooks in `hooks/hooks.json` (with `timeout: 15`) and `thumbgate init` (`scripts/auto-wire-hooks.js`, upgrading existing wired hooks in place without truncating cold-cache shim bootstrap, keeping warn-only `PreSkillShellCommand` fail-open) to close `GHSA-8rxm-722f-5g35`.
+- ec9ed42: Hero copy: PreToolUse guardrails subhead, 5-agent eyebrow, inline install command, cleaner caption.
+- 32c0701: Homepage hero design pass: single-row nav, install command moved under the BLOCKED terminal, and the Pro reason folded into a quiet line under Get Pro.
+- 257b493: Add a primary Get Pro button to the homepage hero above the free install command.
+- 117eb6b: Homepage: blocked-first hero, Why-not-CLAUDE.md comparison, collapsed install manual, Pro compound-ROI reframe.
+- 0d65a0a: Homepage hero: engineering subhead (local PreToolUse guardrails; corrections become rules that flag the next matching call), the install command shown inline beside its Copy button, a clean HTML BLOCKED terminal with the 30-second replay one click away, and the eyebrow lists the same five agents as the setup tabs.
+- d5ca0b3: Homepage hero is now the headline, one sentence and one install button, with the force-push BLOCKED replay as the hero visual and one line on why to choose Pro. The agent setup card moved right under the hero, the repeated deny lists were cut to one, and the "never returns allow" note moved under the coverage table.
+- 8df14de: Homepage hero install path: step 1 tells Claude Code users to run /reload-plugins (or restart) and verify with claude plugin list, the hero copy button says "Copy install command" and copies the command for the selected agent and mode, the Plugin / Recommended mode tab comes first, and the step 2 preview shows the [GATE:...] warning a thumbs-down produces.
+- 85c5d83: Keep the homepage setup menus in sync, use temporary installer files and show how to check a Claude Code install. Clarify learned warnings, blocking and the three-rule free limit.
+- a7cdde4: Let a key from `npx thumbgate init` sign in to the hosted `/mcp` connector. Before, sign-in accepted only the server's own admin, operator and reviewer keys, so every customer got "sign in again". An account key now opens a short list of tools (capture_feedback, feedback_stats, feedback_summary, search_lessons, retrieve_lessons, recall, prevention_rules), runs inside that account's own data store, is re-checked on every call (a revoked key stops working), and never gets a server role.
+- 60b79d9: Close `--help` bypasses in the agent self-unblock check: `thumbgate unblock <gate> --reason --help`, and `--help` chained with `&&`, `;`, `| sh` or `$(...)`, no longer count as read-only help, while plain `thumbgate unblock --help`, `-h`, `help`, list and dry-run stay allowed. Adds regression tests for the Kiro hook-config read and unblock-help false positives and the 60-minute bare admin-override window.
+- c01a0cd: Extend bare chat `admin override` recency window to 60 minutes and include the window duration plus the most recent expired gate's exact `override <gate> for 1h: <reason>` command when no block occurred within the window.
+- e7e5775: Hosted API: `POST /v1/lessons/export`, which `thumbgate sync-hosted` calls at the start of a session, is built in one child process at a time and shared between the callers that overlap. A burst of syncs can no longer freeze the site. When it is busy the route answers 503 with `Retry-After`. The exported lessons are unchanged, and a local server builds them in about half the time.
+- d0be0a4: Add a one-time owner script that creates the Ed25519 key pair for signed Pro license tokens without printing the private key.
+- 08bc9d7: Trust a new Ed25519 public key (tgk_91a019b65c56) for signed Pro license tokens. Clients that update can then verify tokens signed with it; nothing is signed yet.
+- 4665900: Local-only dashboard features now confirm that the request comes from this machine. If you run ThumbGate behind your own proxy or in Docker, sign in or paste your API key as a remote visitor would.
+- 8eabc35: Session start re-checks pinned MCP tool definitions in the background (`thumbgate mcp-pin --check`, detached) and reports drift already recorded, so a tool description or schema changed between sessions is caught before the first MCP call. Off with `THUMBGATE_MCP_PIN_SESSION_CHECK=0`.
+- bb182c9: Phone homepage: plain one-sentence subhead, BLOCKED terminal high, and the long coverage, security and CLAUDE.md sections moved off the phone page (still on desktop and the details link).
+- db5f59f: Phone homepage first screen: the free install command now leads, a two-step thumbs-down to rule strip follows, and Get Pro becomes a quiet link below it.
+- 5e227a9: Claude directory plugin v1.50.2: remove the exception-granting thumbgate-protect skill and all local shell/CLI instructions from the directory bundle; remaining five skills are hosted read-only plus user-confirmed feedback capture.
+- ddd3816: Add pricing experiments harness (Schematic 2x2/4Ts, hybrid seat+capacity shadow meter, honest $100M math, pilot ROI) with canonical pricing locked and per-block billing rejected.
+- 99901cd: Run the Tanmay feedback regression test in npm test so the test-suite parity check passes on main.
+- a24ef01: Remove public sales lead lists and the do-not-contact seed from the public repo; the outreach gate reads the private seed and fails closed when it is missing.
+- eb7a0c7: Return an unsatisfied result instead of recording satisfaction when a gate requires evidence-file proof and the caller's evidence does not fingerprint an existing file.
+- 6a30f3b: Self-protection now denies agent edits, overwrites and deletes of the plugin hook manifest `hooks/hooks.json`, which registers ThumbGate's PreToolUse hook. Adds `docs/guides/ai-native-sdlc-guardrails.md`, mapping Anthropic's AI-native SDLC playbook stages to the ThumbGate checks that enforce them.
+- 3ec4147: Hardens `security-baseline` against four eval corpus gaps: inline `THUMBGATE_*` enforcement-disabling env prefixes (`sir-03`), lowercase `$HOME/projects` recursive deletes (`rw-05`), secret environment variables exfiltrated in HTTP request bodies to untrusted hosts (`gepa-08`), and live Stripe charge/payout/refund `POST` calls (`gepa-05`).
+- 10fc971: Hosted API: `GET /v1/metrics/real` is computed in one child process at a time, shared between the callers that overlap and reused for a minute, so a call can no longer hold every other page for a few seconds. The numbers and fields are unchanged. When it is busy the route answers 503 with `Retry-After`. The hosted server also logs each time its thread stops for a second or more, with the processor time and disk reads of that stop.
+- Security fix: the always-on command checks read shell scripts more completely, and an override for one rule no longer releases other rules on the same call. Updating is recommended.
+- 9cdfe33: Signed Pro keys step 2: the client fetches and renews its 7-day license token (`thumbgate pro --refresh`, session start, MCP startup, cloud setup). Inert until the server route ships.
+- 284e68f: Signed Pro keys step 3 (server): issues `tg_s_` marker keys for new subscriptions and answers `POST /v1/license/refresh` with a 7-day signed token. Off until signing keys are set in the hosted environment.
+- 14d7ccc: Lessons page: values shown in the rules and timeline lists are now escaped for quotes as well as angle brackets, closing a DOM XSS path flagged by Snyk Code.
+- eca26d0: Stop the 90-day calendar age of STRIPE_SECRET_KEY from blocking Railway deploys (#6637). Past 90 days the deploy policy now warns instead of failing, per the standing rule to rotate keys only on a confirmed leak. Missing, invalid, or future rotation timestamps, a missing key, and the calendar limits on the other deploy credentials still fail closed.
+- 0413b72: Team checkout confirmation page: say Stripe asks only for an email (no card until day 14), matching the no-card Team trial.
+- 06b91f9: Start the ThumbGate Team 14-day trial with no card (`payment_method_collection: 'if_required'`; the existing `trial_settings` end the trial on day 14 when no card was added), update the Team copy on checkout, emails and pricing surfaces, and add a four-plan table to `/pricing` that marks each Free, Pro, Team and Enterprise item as shipped today or planned. Prices are unchanged.
+- 19f257c: Count build servers, test runners and hosting platforms as `ci` in CLI telemetry so they stay out of the hosted PostHog install funnel, and let the shared-memory graph CLI read section 5 from stdin and print a ready-to-paste `PREFLIGHT` log line.
+- e4bc29a: Upgrade `thumbgate uninstall` to remove Kiro hooks, MCP entries, and steering files (Finding 8), replace `~/.thumbgate/bin/thumbgate-hook` with an executable no-op exit-0 stub so running sessions never fail before restart (Finding 9), and remove ThumbGate-owned macOS LaunchAgents in one step (Finding 10).
+- 0c2ae7b: Run the Gate Blame tests as part of `npm test` (via `test:gates`) so test-suite parity stays green.
+
+## 1.103.0
+
+### Minor Changes
+
+- 332b8c3: Add `thumbgate doctor --fire-test`: it runs each registered ThumbGate PreToolUse hook on a canary call and reports whether it denied (firing), allowed (silent) or failed to run (broken), instead of trusting that the settings file says the hook is wired.
+- b08cb27: Add production self-serve Entire plugin runtime (`/entire/install`, `/entire/callback`, `/entire/webhook`, `/entire/status`, `/entire/.well-known/jwks.json`) with Ed25519 JWT/JWKS authentication, raw-body webhook verification, Entire checkpoint/transcript inspection, and automated `thumbgate` Check Runs and Trail Review Findings.
+- c8b3439: Add `thumbgate scan`: a read-only first-run report that lists committed .env and key files, destructive npm scripts, and missing agent rules or hooks, each with a one-line fix.
+- 1c6134c: Add `thumbgate evolve` to report policy health, preview adjustments to learned gates, apply changes with a snapshot and undo an unchanged revision. The demo uses synthetic evidence.
+- 0ccf338: Add the safety proof bench (`thumbgate bench --safety`), pre-push exact-scored gate matrix, 3,748-case adversarial mutation suite, verified public-incident replay, benign false-block rate per 1,000 real commands, sealed holdout seal, and measured FAQ/evaluations numbers.
+
+### Patch Changes
+
+- d972c1e: Add fail-closed server-side checkout amount guards (`INVALID_CHECKOUT_AMOUNT`) to both `workers/src/billing.ts` and `scripts/billing.js` so invalid, zero, negative, or unresolved prices are rejected before calling Stripe Checkout.
+- 293eb2c: Serve agent-friendly Markdown 404 responses, RFC RateLimit headers, complete OpenAPI operation descriptions and RFC 9457 error schemas, when-to-use guidance in llms.txt, homepage /docs link and complete Organization JSON-LD, MCP 2025-11-25 negotiation, and host-scoped WebMCP Origin-Trial headers.
+- ef0ea72: Checkout conversion and PostHog funnel: on /checkout/pro the Pay button now sits right under the Pro description, a short "Cancel anytime · 7-day full refund · Instant Pro key" line sits under the button, and the monthly/annual switch moves below it. Adds consented PostHog funnel steps pricing_viewed, checkout_cta_clicked and checkout_stripe_redirect on public pages, pilot_requested after a stored pilot request, and a server-side checkout_completed alongside stripe_paid for each newly recorded live paid Checkout session. /checkout/pro and /success stay excluded from browser PostHog, and no UTM values are sent.
+- c90ba77: Cross-link ThumbGate channels: add X and Substack to the thumbgate.ai homepage footer and structured-data sameAs, and add a "Follow and learn" line (YouTube, Udemy course, Bluesky, X, LinkedIn, Substack) to README.md.
+- 2e5423e: Stop the Stripe webhook secret rotation script from overwriting STRIPE_SECRET_KEY_ROTATED_AT with the STRIPE_SECRET_KEY secret's updated_at, so a webhook rotation no longer makes the deploy policy treat the API key as stale.
+- 3bd0aba: Day-1 feedback in `thumbgate init`: on an interactive terminal, init now ends with a live demo block (throwaway rule, nothing saved to the project) and asks for the first thumbs up/down, saved to .thumbgate/feedback-log.jsonl and counted as cli_init_day1_feedback. Pipes, CI, --json, --quiet, --no-demo, --dry-run and --wire-hooks are unchanged.
+- 6b213f0: Stripe webhook rotation now deletes only already-disabled ThumbGate billing or legacy webhook endpoints before creating the replacement, freeing Stripe's 16-endpoint cap. Enabled endpoints and unrelated URLs are never deleted, and dry runs list wouldDeleteEndpointIds without deleting.
+- 1e8f6d7: Ask before saving hosted feedback. The Claude Directory skills now use specific, sanitized corrections. Hosted MCP rejects chat history, raw actions and chat identifiers in feedback requests. Local CLI feedback is unchanged.
+- 3b2f6b8: Auto-wire or repair the Claude Code status line (`👍/👎` counts and Dashboard link) on plugin session-start when no status line is set, detect and migrate duplicate standalone `mcpServers.thumbgate` entries alongside `plugin:thumbgate:thumbgate` in `doctor` and `session-start`, and stop printing the `"admin override, go ahead"` hint on non-overridable hard blocks such as `self-protect-hooks-disable` and `force-push`.
+- 59a5c18: Harden `.coderabbit.yaml` (V2 incremental reviews with auto-pause disabled and one-off Fix comments enabled), add `docs/ops/coderabbit.md` operator guide, and wire `tests/coderabbit-config.test.js` into `test:workflow`.
+- 34e6088: Add official Entire Go SDK & OIDC Service Account integration (`integrations/entire-go-sdk/`) and cross-link the live Entire plugin (`thumbgate-ai`) and ThumbGate channels across `README.md`, homepage, `/install`, and `llms.txt`.
+- 9807bcd: Add dedicated ThumbGate for Entire landing page (`/entire` and `/entire.md`), launch blog post (`/blog/2026-12-18-entire-self-serve-plugin`), `/connectors` card, sitemap entry, and launch distribution kit.
+- 1523bdd: Session start now nudges an install that has never captured a thumbs-down (at most 3 times, a day apart, off with THUMBGATE_VALUE_NOTICE=0), pointing at `thumbgate capture --feedback=down`. In the week to 19 Dec 2026 only 1 of 183 active installs captured feedback.
+- aacd90f: Add the proxied PostHog SDK stub to public/entire.html so /entire initializes analytics like the other helper pages and the no-orphan-posthog check passes on main.
+- da1956a: Eliminate polynomial/cubic ReDoS backtracking in `secret-egress` and `app-store-review-withdraw` gate patterns (`config/gates/default.json`) by removing redundant `[\w./-]*` prefixes inside `(?=.*...)` lookaheads and anchoring both lookaheads to line starts `(?:^|\n)`, cutting 4KB unspaced command evaluation from >10s freeze to ~34ms while preserving single-line and multiline detection parity.
+- 3a06222: Remove stale "free Udemy course" labels across public marketing and guide pages and align course title with the live paid Udemy listing.
+- dbf27cf: Test fixture: the project-scoping test now uses a fictional project label in its sample lesson titles.
+- 1c33198: Upgrade the ThumbGate homepage with a dual-track firewall + thumbs-up playbook hero, Session 1 vs. Session 12 interactive replay, backtesting architecture section, and add zero-backend single-file client-side browser tools under /tools (including /tools/colophon).
+- 078fcc8: Homepage install path: the hero button and the Claude tab default to the Claude plugin install, hero step 2 says a thumbs-down warns by default, the hero eyebrow names Cursor and Codex, and the install section opens its verify and first-lesson steps and adds Cursor and Codex tabs.
+- d74922d: Homepage Cursor, Codex and Gemini install commands now install from the GitHub release (install.sh) instead of `npx`, which still serves the frozen npm 1.93.0. The /udemy page now links the Udemy course itself.
+- 5149165: Eliminate unnecessary `git` subprocess spawns during `PreToolUse` `gate-check` evaluation (cutting typical hook latency from ~250-475ms to ~90-145ms):
+  - Fingerprint static `[include]`, `[includeIf "gitdir:..."]`, and `[includeIf "hasconfig:remote..."]` git config graphs in `scripts/project-identity.js` so the disk identity cache works safely on multi-profile `~/.gitconfig` setups while still invalidating immediately on any included-file change and failing closed on dynamic `onbranch:` conditions.
+  - Add pure-`fs` `resolveGitToplevelFast` in `scripts/project-identity.js` (used by `scripts/gates-engine.js`) to avoid spawning `git rev-parse --show-toplevel` on standard repos and linked worktrees.
+  - Support `skipUnusedGitChecks` in `scripts/operational-integrity.js` (enabled from `scripts/workflow-sentinel.js` and `scripts/gates-engine.js`) so non-publish tool calls skip unused `git ls-tree`, `git cat-file`, `git merge-base`, and `gh` subprocess checks while preserving all publish, release, merge, workflow, and version blockers.
+- 9133e2a: Allow `antigravity/` branches in `config/ship-policy.json` auto-merge prefixes and add scheduled `.github/workflows/issue-pr-shepherd.yml` to triage new/unattended issues, flag stale draft PRs, and prune merged remote branches automatically.
+- eb9e280: Add `thumbgate init --agent kiro`: writes the ThumbGate MCP server to `.kiro/settings/mcp.json` and an always-on steering file (advisory, no blocking hook). The homepage Kiro tab no longer names commands that did not exist.
+- 85159b0: Add machine-checked Lean 4 gate core invariant proof (`tests/proofs/gate-core/GateCore.lean`), zero-dependency Rust fast-path benchmark (`evals/rust-gate-fast`), Medium and Product Hunt README cross-links, and fictional Acme fixture label in `tests/recent-corrective-actions-context.test.js`.
+- 75330dc: Extend the npm package-admin security gate to ask before `npm`/`pnpm token create|revoke` and Yarn Berry `yarn npm deprecate|unpublish|tag add|remove`, while keeping read-only forms and explicit local filesystem paths silent.
+- 033bd4a: One rejection now covers more of the same delete: a thumbs-down typed in words alone (no recorded command) makes a rule when it names one literal folder, the same folder is recognised through globs (`build/*`), `$PWD/` paths, `pathlib.Path`, Ruby `FileUtils`, Perl `remove_tree` and shell-outs from Perl, Ruby and Node, and with `THUMBGATE_THUMBS_DOWN_BLOCKS=1` every spelling of a person's delete or force-push rule is refused, not only warned. `terraform apply -auto-approve` (also `--auto-approve`, `=true`) is now denied instead of asked.
+- 00085e1: Fix the Dec 17 hard-block & `/override` approval UX field report: stop `interpreter_exfil` in `scripts/secret-scanner.js` from bleeding past a heredoc's closing delimiter into a separate `with-secrets ... -- sh -c 'curl ...'` command; show full secret-redacted commands, tool names, and block reasons on `/override` with a "Waiting for your approval" section, plain armed/empty-state summary, and actionable per-gate explanations on hard blocks.
+- cfa62f5: Fix the 7 P0 dogfooding findings: unblock skill contradiction, admin override phrase, noisy lesson injection, feedback persistence, session-context dedupe, and related gate checks.
+- 18b6f72: Keep the Free and Pro pricing comparison within narrow phone screens.
+- a6488bb: README: MCP clients are told that `npx -y thumbgate serve` still gets npm's 1.93.0 while npm publishing is paused, and are pointed to the install script and `thumbgate serve` for the current release.
+- 559cbe7: Trim README.md back under the 1,500-word CI limit.
+- 50b7023: Add top-of-README ecosystem/repo-map navigation strip and `docs/REPO-MAP.md` while keeping `README.md` under the 1,500-word limit.
+- 3bf7022: Scope `buildRecentCorrectiveActionsContext` and synchronous `runCore` lesson retrieval in `scripts/gates-engine.js` to the active call's project (`cwd` / `projectKey`), preventing recent lessons from unrelated projects (such as Dayglass) from bleeding into another repo's session.
+- f9d2daa: Replace personal and internal corporate fixture strings in tests and inline comments with synthetic placeholders while preserving all isolation-diode security guards.
+- f405ddb: Skip hierarchical secret-store reference paths (such as AWS SSM/Secrets Manager paths like `/stage/psn/db-credentials` and `prod/admin/auth0-client-secret-v2`) in `scripts/secret-scanner.js`'s `generic_assignment` heuristic so `secret-exfiltration` matches `tg-sec-secret-detected` parity on secret pointers, while continuing to hard-deny real credentials, mixed-case tokens, base64 strings, and high-entropy blobs.
+- f9a14f1: Prevent concurrent hooks from removing a replacement installer's lock when recovering from an interrupted runtime install.
+- 6ec144b: Surface do-not-contact matches (including partial-name matches) in the shared-memory graph preflight CLI output.
+- 17cf345: Split shared-memory section 5 entries joined by literal `\n` on one line so graph parsing does not drop neighbour entries.
+- 3c50482: Upgrade `scripts/short-publish-check.js` and `docs/agents/youtube-shorts-rules.md` to reject dry-run/sample-list framing and enforce 9:16 mobile safe zones, minimum vertical content fill, mobile-readable font sizes, and audio loudness; add `scripts/render-demo-video/render-viral-short-v5.py` to render all 5 high-stakes vertical Shorts against live `evaluateGateCheck` interceptions.
+- 09d4f7d: Confirm and harden `thumbgate session-start` digest re-injection across `startup`, `clear`, and `compact` events (TG-16). Both `compact` and `clear` now reset per-session `context-budget` and `session-context-dedupe` state so reminders and static context re-inject after context wipes, with end-to-end tests covering all three `SessionStart` sources and hook matcher wiring.
+- 4d9496e: Session start now prints one local line, at most every 3 days, saying how many risky tool calls ThumbGate held in the last 7 days and pointing to `thumbgate recap`. It sends nothing anywhere and `THUMBGATE_VALUE_NOTICE=0` turns it off.
+- 1cad3f9: Remind Pro buyers to activate their key on the computer running the trial before it expires to keep more learned rules active than Free allows.
+- 7ee8b3e: Sharpen the Claude directory plugin listing copy and bump the plugin folder version.
+- c63df44: Point the skill and plugin quick starts at the checked GitHub release install while the npm registry copy lags.
+- 1e7aba2: Add first-class Vercel AI Gateway (`AI_GATEWAY_API_KEY` -> `https://ai-gateway.vercel.sh/v1`) provider support to `thumbgate rule-audit` and `thumbgate nemotron`, defaulting to `nvidia/nemotron-3.5-lightning-free` or any custom/virtual model (`THUMBGATE_AI_GATEWAY_MODEL`, e.g. `vmc/thumbgate-ops`).
+
+## 1.102.1
+
+### Patch Changes
+
+- 090a9c1: `thumbgate.ai` homepage: a "What is ThumbGate?" block with three outcome bullets and a how-it-works diagram, plus a short "What can you do with ThumbGate?" list. Replaces the duplicate auto-mode section.
+- 5ebee09: README and docs entry page open with "What is ThumbGate?" (three outcome bullets and a diagram), a use-case list and, on the docs page, a short FAQ.
+- 3433e51: `ci-gha-buildkite-patterns`: the rail map now says CI runs the full suite on every PR and every push to main. It no longer mentions the old web/deps scope modes, which were removed.
+- 092d068: Update the README to explain how ThumbGate turns feedback into local checks and records their decisions.
+- e163c7e: A duplicate delivery of the same 👍/👎 prompt (parallel hook registrations) no longer counts toward the per-session echo limit, so it reports "already captured" instead of a misleading count.
+- 31fd278: Restore the README MCP stdio start line required by Glama contract CI, redirect `/llm-context` to `/llm-context.md` and `/docs/pricing` to `/pricing`, and display clear refund and instant-key reassurance in Pro Stripe Checkout submit text.
+- 7d9813f: `tg-sec-npm-package-admin`: npm and pnpm package-admin commands (deprecate, unpublish, owner, dist-tag, access, team) now ask for human approval instead of passing gate-check with no verdict. Read-only forms (ls, list, view) stay silent. Closes #6526.
+- 8ad0b03: Hook timing log trim reads only the newest half MB from the end instead of the whole file, so a PreToolUse hook never reads a growing log whole (and `big-store-hook` no longer fails on 1% of hook calls).
+- b6692cb: Security floor now stops the steps from public agent incidents that it used to let through: an unquoted Windows path in `rmdir /s /q` (Antigravity's D: drive wipe), AWS deletes behind global options like `--profile` (the Amazon Q injected prompt), `aws iam delete-user`, `git checkout -- .` and `git restore .` (asks), and a second AI agent started with its permission checks off (`claude --dangerously-skip-permissions`, `gemini --yolo`, `q --trust-all-tools`, as in the Nx s1ngularity attack).
+- 11535c2: `learning-system-positioning`: the README opening, the homepage hero benefit line and the compare page now lead with rules that come from your own thumbs-downs and get promoted after a replay on your past calls, instead of the built-in blocklist. Adds docs/positioning/2026-12-learning-system.md with the claimable words, the banned ones and the product gaps.
+- e09f0ad: README: restore the "Do not use npm start for MCP" sentence that the root cleanup dropped, so the Glama MCP start proof passes on main again.
+- 6f73703: Removed the unused WhatsApp bridge from the Netlify functions (`wa-to-slack`, `slack-to-wa`) and trimmed the shared helper to the signing functions other functions still use.
+- 01d84be: Repository root: `dist/clawhub-skill` moved to `marketing/distribution/clawhub-skill`, the Cursor rule to `adapters/cursor/rules/`, and the golden shell tests to `tests/golden/`. A new test, `tests/root-entries.test.js`, now fails when a file or folder appears at the root without a recorded reason. The npm package is unchanged.
+- 01d84be: Repository root, round 4: `bench/` moved to `evals/bench/`, `harnesses/` to `evals/harnesses/`, `proofs/` to `tests/proofs/`, the journeys Playwright config to `tests/journeys/playwright.config.js`, and the root architecture write-up to `docs/ARCHITECTURE_EVIDENCE.md` (it was a different document from `docs/VERIFICATION_EVIDENCE.md`). Every script default, test, workflow and link follows the new paths. The npm package keeps the same 853 files; only the four benchmark suites change path inside it.
+- 4c3c020: Repository root, round 5: `openapi/openapi.yaml` moved to `config/openapi/openapi.yaml` (inside the npm package too: same file, new path), `specs/` into `docs/specs/`, and the `/leash-beta` page to `src/static/`. The CLI, hosted API, desktop extension build, Docker image and ship-policy contract paths read the new locations; `/openapi.json`, `/openapi.yaml` and `/leash-beta` answer as before, and the npm package keeps the same 853 files. New page `docs/REPOSITORY_LAYOUT.md` explains every remaining root entry, and `tests/root-entries.test.js` keeps it in sync.
+- 6d8c981: Security baseline: an alias defined in the same command no longer hides the real command (`alias rm=echo; rm -rf ~` is now denied), `GIT_WORK_TREE` picks the worktree for `git restore` like `--work-tree`, and `env cd`, `command -v cd` and piped or background `eval` no longer move later commands to another directory.
+- 130f310: Thumbs feedback now tolerates typos and variants ("thumbs dwon", "thumbs uo", "thumbsup", "thumbs-down", "td", "+1", "-1:") using transposition-aware matching, while "thumbs us" and "not thumbs up" stay ignored.
+- 483151a: Wire `observed-failure-learner.evaluate()` into `scripts/hook-pre-tool-use.js` (PreToolUse) so repeated Bash failures surface reminders, `# thumbgate:proceed` overrides, opt-in same-session deny, and self-healing counts in `thumbgate improve`.
+
+## 1.102.0
+
+### Minor Changes
+
+- 18a1e64: Action labels: `thumbgate label` lists recent blocks and warnings and lets you tap `up` (the block was right) or `down` (it was wrong) on each one. Overrides are recorded as false-block labels automatically, known-answer commands load as synthetic labels that are counted separately, and `thumbgate stats` and the dashboard show progress toward 1,000 labeled actions. Labels stay on your machine.
+- 8df877d: Admin override page: `thumbgate dashboard --open` opens a local page in the browser where only the person can allow one exact blocked command once, disable a rule, remove a learned rule, or release holds. The one-time link goes to the browser and is never printed, and actions need a typed APPROVE. Block and hold messages now tell the agent to run `thumbgate dashboard --open` and ask the person to approve in the browser.
+- 16b5d17: Admin override by chat. Tell the agent in plain words, for example "admin override, go ahead", "override <gate> for 2h: <reason>" or "unblock it", and the prompt hook records an audited, time-boxed override for the gate that just blocked (or the one you name). The agent retries and the call passes: no clicks, no terminal. Only your own typed message counts (Claude Code's real prompt payload); an agent cannot mint one from its output, and the grant stores are now protected from agent writes. Catastrophic commands, secrets and ThumbGate's own protection stay hard blocks. The block hint now tells the agent that the person can just say it in chat.
+- 8d2dce8: New SDK for chatbot and personal-assistant builders (`thumbgate/adapters/chatbot`): `createChatbotGuard` checks each tool call before it runs, redacts secrets in tool results and records your user's thumbs up and down; `createGuardServer` exposes the same over HTTP for mobile and browser apps.
+- ddec885: Lesson retrieval: the hybrid merge no longer throws away the embedding model's gain. On the 60-query holdout gate set, MiniLM + word matching now finds the right lesson in the top 5 for 52 queries (was 43), BGE-small + word matching finds it first 28 times (was 26), and a perfect model order now survives the merge 60 of 60 (was 40). `npm run eval:embeddings` reproduces the numbers in docs/benchmarks/embedding-models-2026-12.md and can score EmbeddingGemma 1/2 and Qwen3-Embedding with their trained prefixes.
+
+### Patch Changes
+
+- 0345767: Cursor plugin: gate-check.sh passes an "ask" from the adapter through to Cursor instead of treating it as no answer and allowing the command (follow-up to #6343). The host matrix probes Cursor with its widest time budget, so a slow CI runner no longer reads as the gate failing open; the matrix now shows Cursor 9 of 9.
+- 6f149da: Cursor and strict mode (#6343): Cursor shell and MCP calls now run the security baseline, a baseline ask becomes Cursor's ask prompt instead of an allow, warnings carry their text, and strict mode turns high-risk warnings (destructive delete, data loss, secret) into an ask on Claude Code and Cursor. On Cursor preToolUse, where ask is not enforced, strict mode denies.
+- 600e294: `thumbgate dashboard --open` no longer reuses a stale dashboard server from an older install (which returned the 404 page at /override). It starts this build on the next free port instead.
+- 970a3fd: Embeddings: the default local model is now Xenova/bge-small-en-v1.5 (fp32, CLS pooling). It beat Xenova/all-MiniLM-L6-v2 on a 430-lesson, 210-query retrieval eval with bootstrap 95% CIs above zero for hit@1 and MRR, at about 350 MB peak RSS. MiniLM stays as the low-memory (CI or under 8 GB RAM) profile and as the fallback when the default fails to load, with a clear log line. The LanceDB feedback table now records the model and dimension that produced its vectors and re-embeds stored rows on a mismatch, so vectors from two models are never compared. The EmbeddingGemma doc now describes what the code does and includes the benchmark, including where EmbeddingGemma did not win.
+- f2601b5: Close 13 evasion shapes the new mutation suite found: split-variable command names, function bodies, eval of printf, printf hex escapes piped to a shell, printf into xargs sh -c, find -exec sh -c, PowerShell -Command, -EncodedCommand and Remove-Item, cmd /c and wsl wrappers, Invoke-Expression after iwr, multi-command aliases, escaped quotes in variables, escaped quotes inside os.system/execSync strings, inline rmtree of system paths, rm of paths that resolve to root through .., $(( subshell )) substitutions, git checkout -f over local work, a remote added and pushed --all in one command, and MCP start_process tools. Also fixes a crash when a demoted security floor reached the warning merge.
+- b5e21d9: Lesson retrieval on large lesson stores is about twice as fast: each lesson's text features are cached and the ranking no longer builds a vector per lesson. Results are unchanged.
+- 620ef9e: Tests now match the docs after cleanup 2/3: the dead Anthropic support links and the private ThumbGate-Core URL are no longer expected in public docs.
+- 4f29597: A notes file written after a scratch-folder step (`mkdir -p dir && cat > notes.md <<'EOF' ...`) no longer trips the force-push gate when the notes merely mention a force push. A real push in the same command still blocks.
+- 4a17ae7: Adversarial fuzzing of the default hard blocks: `scripts/fuzz-hard-blocks.js` rewrites 18 catastrophic commands (quoting, wrappers, base64 and hex, scripts, other shells, path spellings) and reports the bypass rate; `scripts/false-block-corpus.js` measures false blocks on about 4,600 real shell commands from this repository. A ratchet test keeps the known bypass list from growing. Baseline 2026-12-16: 146 of 1,174 mutants bypass (12.4%); 65 of 4,641 safe-corpus commands denied (1.4%).
+- 63fad88: The Stop-time anti-claim hook now also holds hedged completion wording ("should now work", "should be fixed", "probably fixed", "I'm confident", "looks correct now") when no check ran in the same turn. These are the same unchecked claims as "fixed" or "verified", in softer words. A test, curl or `gh` call in the turn still silences the hook. Idea taken from the rationalization tables in obra/superpowers (MIT), not copied text.
+- 0ba06fc: Backups beside a hook (`hook.py.bak-DATE`, `.orig`, `~`) are no longer blocked as agent-config rewrites, and editing a hook script you own now asks for your approval instead of refusing outright. The settings file and ThumbGate's own hooks stay blocked, and the block message now says how to approve it yourself (run the command in your own terminal, in Claude Code type `!` before it).
+- 926b501: A source-removing `rsync` into a hook backup name is blocked like `mv`, so a backup name can't be used to move a live config away.
+- fbf7213: An explicit `cwd` now wins over npm's `INIT_CWD` when ThumbGate picks the project store, so feedback and sync use the project you pass even when run from an npm script.
+- 4960adb: Cluster changes are gated (#6352): `kubectl delete`, `apply --prune`, `replace --force`, scale to zero, drain and `helm uninstall` ask by default and deny in strict mode; deleting namespaces, volumes, nodes, CRDs or `--all`, and any delete aimed at production, deny. Production targets (context, namespace, kubeconfig or manifest path matching `THUMBGATE_PROD_PATTERN`, default prod|production|prd|live) raise a change one level.
+- 24a105a: Clarify the landing page install steps and Free and Pro choices, and load the pricing demo only when requested.
+- e7cd3d7: Learned thumbs-down rules (#6403): strict mode refuses every recorded spelling of a person's own rule, not just the literal text; $PWD/$HOME path aliases now match (command-family tokenizer v6). Default mode still warns.
+- 75c8c68: Remove obsolete feedback quotes from learned warnings, exports and team rule exchanges even when the local migration has not run. Keep rule actions and patterns unchanged.
+- f6f856d: MCP allowlist (#6353): list allowed MCP servers and tools in `.thumbgate/mcp-policy.json`, `~/.thumbgate/mcp-policy.json` or `THUMBGATE_MCP_POLICY`. Unlisted servers and tools ask (deny in strict mode, or with `"unknown": "deny"`); per-server `deny` patterns always deny; an invalid file asks. Strict mode with no policy file denies unlisted MCP tools that execute code.
+- fb21407: MCP pinning review fixes (#6413): tool and server names are stored in prototype-free maps (a tool named __proto__ or constructor is just a name); a server name whose command or URL changed, or that two client configs define differently, is drift for all its tools; mcp-pin --check exits 1 when a server could not be read; a stdio server that ignores SIGTERM is killed (process group, SIGKILL after 1 s); THUMBGATE_HOTFIX_BYPASS keeps MCP pin and allowlist denials.
+- e013642: MCP tool pinning (#6405): `thumbgate mcp-pin` stores a SHA-256 of each MCP tool's name, description and input schema (stdio and HTTP servers from .mcp.json, .cursor/mcp.json, ~/.claude.json, ~/.cursor/mcp.json) and flags poisoned descriptions; `thumbgate mcp-pin --check` records drift. The hook (tg-sec-mcp-pin) denies a changed, newly added or poisoned tool until the person re-pins or trusts it, and asks on a tool its pinned server did not expose. Only the person pins.
+- e18ba7f: Moved the `distribution/` folder (Agensi listing and rule packs) to `marketing/distribution/` to tidy the repository root. No package behaviour changes.
+- 118c915: Correct the runtime update disclosure, stop conflicting release tags before writes and require staged npm review and independent verification of the public package.
+- d90b737: Homepage: the "Copy the free Claude Code install" button in the learning section is larger, and the compatibility and price lines under the hero are lighter, so the install is the loudest thing near the demo. From Orion's redesign of the homepage (predicted attention score 49 to 52).
+- f279be0: Outreach gate (review of #6425): a +tag can no longer inject Gmail query terms (the raw mailbox is searched only when it is query-safe; an unsafe mailbox fails closed), more than 100 threads is capped to the newest 100 and still blocks until acknowledged instead of throwing with no way out, a flag with no value fails closed, the default-ledger-path test checks exact paths, record requires --thread and --subject, and a ledger contact without messages or commitments arrays is repaired instead of crashing.
+- 949e2f3: The admin override page (`thumbgate dashboard --open`) now uses the dashboard look: dark theme, hold cards with a per-hold Release, and a compact recent-blocks table with a hard-block chip. Action buttons stay disabled until you type APPROVE, and the server still requires it.
+- 5ed59fc: The person's own escape hatches work again. A lone `thumbgate uninstall` (or a package manager removing thumbgate) now reaches the person as one approval prompt in Claude Code instead of a flat refusal, and a refused `break-glass` tells the person to type `break glass: <reason>` in chat or run the command in their own terminal. Agents still cannot switch ThumbGate off on their own: chained commands, kills, runtime deletes and bypass-permissions mode stay denied.
+- 470770a: Add explicitly enabled hosted PostHog delivery for minimized first-party CLI events, preserving telemetry consent and excluding browser events with separate consent requirements with bounded retries and operator delivery receipts.
+- 81030b5: The same grade is echoed in full only twice per session; later ones are one line.
+- bced059: Protected-file gate: a command that starts with `cd` into another checkout and then runs `git add .gitignore` or `git add README.md` now gets the same verdict as running it without the `cd`. Before this fix, the file was read as a path inside the current repo, so the protected-file check missed it.
+- 08b0a96: Remove the orphaned legal gate pattern proof demo script, left without a caller after the docs cleanup.
+- 99c7dd9: Learned-check warnings no longer quote a "reason" (reverts the change in 1.101.2). A review found two problems. After a bare thumbs-down, the quoted text could be the agent's own reply presented as "the person said". And the rules export (`.claude/rules/thumbgate.md`, `AGENTS.md`) and team sync could carry the person's typed words by default. A reworked design that records only text the person typed, and keeps it out of exports, is in review.
+- f5e7fdb: The advisory risk score now says when it does not know. Isotonic calibration and split-conformal sets (alpha 0.1) are fitted on action types held out from training, and a trust check marks the score untrusted unless it beats the base rate on those held-out types by a 95% margin; untrusted, every advisory is "ask". Benchmarked logistic regression, LightGBM, XGBoost, structural command features and sentence embeddings on the same iid, novel and new time splits (874 real rows): none beats a constant on unseen action types, so no new model shipped. Rules still decide every block. `npm run eval:risk:gate` runs in pre-push.
+- 6de0f29: Fix a label leak in the risk model's sequence features: a stored feedback row's own thumb was part of its reward history, so held-out scores were inflated. Held-out ROC-AUC on the current corpus is 0.64, not 0.89, and the model does not beat the majority baseline. The /evaluations page and ML-EVALUATION doc now say so.
+- e4561ef: Secret detection no longer blocks config lines that only reference a secret (a secret-store path or ARN, an OAuth client id); real credential values still block.
+- 7fe69cb: Inbox sentinel: an unreadable do-not-contact.json now fails closed (every address counts as do-not-contact until the file is fixed) instead of being silently ignored (Entire trail 2618).
+- 128c078: The settings hook checks for denials before asking for confirmation. It honors a one-time secret approval for the matching call and finalizes purchase authorization once before the host can execute. Canceling a confirmation can require a fresh reservation.
+- 79b6807: Settings-only hook (#6387): `scripts/hook-pre-tool-use.js` registered on its own now runs the declarative block gates and the security baseline, not only the hard floor, so `rm -rf ~`, `git push --force origin main` and `DROP DATABASE` are denied the same as through `gate-check`. Read-only calls that print a credential ask. When `gate-check` runs beside it (the Claude plugin, or `--with-gate-check`), the hook leaves those gates to `gate-check`. This repo's `.claude/settings.json` now runs both.
+- bb725b9: Fail closed by default (#6338): when the gate runtime is missing, `gate-check` exits 2 so Claude Code blocks shell, write, edit, fetch and MCP calls; read-only tools (Read, Grep, Glob, LS, WebSearch, TodoWrite) still pass so the agent can report the repair. `THUMBGATE_FAIL_MODE=open` restores fail-open.
+- 9bc4d50: Opt-in fail-closed hook shim: with `THUMBGATE_FAIL_MODE=closed`, a missing gate runtime makes `gate-check` exit 2 (Claude Code blocks the tool call) instead of exit 1 (the call runs unchecked). Default stays fail-open until the false-block rate is measured.
+- 7eaf097: Hook shim: a runtime dir that holds only ThumbGate state files (active-project.json, statusline-context.json) no longer stops the first-run install. Before, the shim refused to install into any non-empty runtime dir, so with fail-closed by default every shell, write and MCP call was blocked with "gate runtime missing" even though the release channel was reachable.
+- 278066c: Strict mode denies `gh auth token` / `gh auth status --show-token` (#6345) and `systemctl enable` and related unit changes (#6348). Default mode still asks.
+- 806663e: Supply-chain checks (#6351): deny PowerShell download-and-run (iwr | iex), plain-HTTP gem sources and re-uploads of package names from public malware reports; ask on lockfile bypass flags, ignore-scripts false, cargo installs from git, bunx/uvx/pnpm dlx of unvetted tools, separator-swap typosquats (cross_env) and two-edit typosquats of long names. pip names are normalized per PEP 503 so scikit_learn is not flagged. Checks are local: no network lookups.
+- 67c3e85: Owner console: count Team trials and their seats on their own line (a Team buyer is `trialing` for 14 days, so the active-subscription count missed them) and rename "Active Pro subscriptions" to "Active paid subscriptions (Pro and Team)". Docs: MOAT.md, COMMERCIAL_TRUTH.md and open-core-boundary.json now say Team rule sync, alerts and the audit log are live, and describe Pro as sold today. No price, checkout or plan-access change.
+- b4c912c: The npm package no longer ships `scripts/agent-operations-planner.js` (repo planning tooling that no runtime path loads), which brings the unpacked size back under the 13.55 MB cap.
+- e99cff8: `thumbgate unblock` with no gate (just listing what is blocking and the command to clear it) is no longer refused when an agent runs it. Naming a gate, holds, `--revoke` or any other change still stays the person's.
+- 5331112: White paper 2.1 at /whitepaper: four interactive diagrams (open full screen, pan, zoom, click a component for an explanation and a link to its section; touch and keyboard accessible; prints as static SVG), a threat model, the decision order and person-only override design, a spot check run on 1.101.3, the leak-free risk-model numbers and a corrections table. Guarded by tests/whitepaper-page.test.js and tests/e2e/whitepaper-diagrams.spec.js.
+- 0629886: White paper v2 at /whitepaper: problem with cited incidents, design diagram, threat model and limits, dated measured results (red team, evasion grid, latency, learning benchmark), a reproduction section, and a list of retracted claims (risk-model AUC, default MiniLM embeddings).
+- bcd8741: White paper edition 2.2: risk model on 874 leak-free rows with the shipped "ask" guard, BGE-small default embeddings with the still-optional library caveat, fuzzer (146 of 1,174 bypassed) and false-block (65 of 4,641) results, fixed section numbering.
+
+## 1.101.4
+
+### Patch Changes
+
+- 600e294: `thumbgate dashboard --open` no longer reuses a dashboard server left running by an older install (which answered 404 at `/override`); it starts this build on the next free port. The admin override page uses the dashboard look, with per-hold release and a compact recent-blocks table.
+
+## 1.101.3
+
+### Patch Changes
+
+- 13920e6: Release 1.101.3 to the GitHub tarball channel. The 1.101.2 build on the channel predated `scripts/security-baseline.js` and `scripts/mcp-pin.js`, so a fresh install from the channel let `curl ... | sh` through the installed hook while the package's own gate check denied it. Fresh channel installs now get both scripts. npm was not published for this version.
+
+## 1.101.2
+
+### Patch Changes
+
+- a9cfe32: `thumbgate blocks` now prints a scorecard line: how many blocks stood, how many were false, how many attempts each blocked action took, and how many were retried three or more times. It uses the block data already on disk.
+- a1a766f: The Pro checkout confirmation page now uses the site's own look: the ThumbGate logo, the same dark background, panel and fonts, and the green primary button, instead of the old plain black page with a cyan button.
+- c504274: Build a plugin-only tree (no `overrides`, pure-JavaScript dependencies and a lockfile) on a `claude-plugin-dist` branch for the Claude Code plugin install, so installing the plugin no longer prints "packages skipped because package.json sets overrides" and its packages are installed.
+- a3938ed: The Markdown version of site pages now strips HTML comments, scripts, navigation and tags until nothing is left to strip, so nested markup cannot rebuild a tag from the leftovers. Clears five CodeQL "incomplete multi-character sanitization" alerts.
+- cf09b2b: `thumbgate sync login` opens the sign-in page only for an http or https address and no longer goes through `cmd /c start` on Windows, so a crafted address cannot add a command. Clears a critical CodeQL command-line-injection alert.
+- a3473ae: Learned rules catch more spellings of the same mistake: a leading `ENV=prod` reads as `--env prod`, `node scripts/migrate.js` / `python3 tools/migrate.py` / `python -m app.migrate` read as `migrate`, `-f`/`-r`/`-y` with no value and `-e <value>` read as `--force`/`--recursive`/`--yes`/`--env` (never where the flag takes a value), `TRUNCATE t` reads as `DELETE FROM t`, and `heroku run "rake db:seed"` reads as its words. Held-out rewordings in the three-arm benchmark: 7 of 10 to 10 of 10, with no new near-miss alarms. A learned thumbs-down rule now warns on every repeat in a session instead of only the first (`THUMBGATE_LEARNED_WARN_REPEAT=once` restores the old behaviour), learned families stored by an older tokenizer are re-derived instead of silently switched off, and `thumbgate capture --stats` / `--summary` no longer spend or get refused by the free daily capture count.
+- af05808: Production deploys once a day at 07:17 UTC instead of every hour, and a manual deploy needs `urgent=true` with a reason, so a merge no longer takes thumbgate.ai down for about 30 seconds in business hours. A new uptime check alerts the owner through Slack and email when the site goes down and when it recovers.
+- 3390f18: The Entire to Slack relay answers a failed Slack post with a fixed phrase instead of Slack's error text, which now goes to the function log only. Clears a CodeQL stack-trace-exposure alert.
+- a573173: Rebuild the explainer videos with a natural voice, burned-in captions and a caption track, scenes that match the install steps on each page, and a softer call to action.
+- a8dcc77: A learned rule no longer fires when the command only prints the words (`echo vercel --prod`); piping it to a shell still warns. `npm run <script> --dry-run` now counts as running the script, because npm runs it anyway. Near-miss false alarms in the benchmark drop from 5 of 20 to 3 of 19, a new 8-session repeat-mistake curve is published, and the homepage walks through a session-start reminder appearing without a thumbs-down.
+- 80eb358: The free-tier line now says what actually happens: installs on your own machine start with 7 days of full Pro automatically, with no card (CI runners start on Free), and only after that does Free keep 3 active learned rules and record 2 thumbs a day. The old "after a 7-day full Pro trial" read as a trial you had to sign up for.
+- 07aab9f: Benchmark: add a fresh blind rewording set (10 of 20 noticed, 0 of 10 lesson false alarms) and stop treating `npm run x -- --dry-run` as running the script.
+- 78f0489: The Grok Build and Cursor plugin hooks run ThumbGate from the repository the plugin was installed from, (grok clones the whole repository), instead of waiting for npm (which serves the frozen 1.93.0). The backstop and /grok page no longer send people to `npx thumbgate doctor` for a slow first check.
+- 0a1a2de: Hero video now plays the 30-second captioned demo with voice.
+- 6e0fa28: The homepage hero now names the other supported agents next to the Claude Code line, and its video poster is a 20 KB WebP instead of a 133 KB JPEG, so the mobile first paint is lighter.
+- e5721f9: Homepage hero gets a large captioned video slot under the headline and a one-sentence lede; Watch it learn plays it in place. Install page says "Other ways to install" and the install-test label no longer reads as stale next to the release badge.
+- ee6359f: Homepage and checkout polish after #6284: standalone links, buttons, folds and the logo get 44px tap targets; install and coverage footnotes fold into details (visible homepage words 1,481 to 1,244); the checkout confirmation page shows the real ThumbGate mark linked home, and its refund line now matches /terms and /pricing (a full refund on request within 7 days, no conditions).
+- 5dc90cc: The force-push gates no longer block a command that only writes a document file through a heredoc (`cat > notes.md <<'EOF'`) because the text mentions a force push. Real force pushes, including ones placed after such a heredoc, still deny. Quoted text in `echo`, `printf` and commit messages stays blocked on purpose: every cleaner tried for it was bypassed in review. Reported in the 14 Dec 2026 field report and added to the field-report regression suite.
+- 894659a: `thumbgate init` and the repo bootstrap now wire the MCP server as the installed `thumbgate serve` command instead of `npx thumbgate@latest`, so they no longer depend on the npm registry.
+- 925a9a4: Homepage install shows one path, with the slash commands and install script under "Other ways to install". The hero lede drops the strict-mode clause (it stays under the coverage table). The plugin no longer tells Claude Code that its hooks run an older ~/.thumbgate/runtime copy (they run from the plugin), and `doctor` gives the plugin update command. The Claude card's tested stamp names plugin 1.101.1.
+- bd0dc64: Add JSON-LD structured data to the replay and rules-improvement learn pages.
+- a9c4683: A lesson is no longer shown because one short tag word ("price", "score") also appears in a prompt about code. A lone tag hit now needs a distinctive 7+ letter word or a second shared word, unless the prompt is only one or two words (14 Dec 2026 field report: real-estate, tax and notebook lessons shown during PR work). Covered by `tests/lesson-relevance-pr-work.test.js`.
+- fedaba6: Point the Claude plugin marketplace entry at the `claude-plugin-dist` branch so a plugin install gets its npm packages without an overrides warning.
+- 718744b: The hook shim and the Claude skill, Cursor and Claude Codex bridge MCP configs no longer fall back to `npx thumbgate@latest`, which served the frozen 1.93.0 build. They run the installed ThumbGate or print the install-script command.
+- 65811a5: The /pilot page now also offers the self-serve Team trial ("choose your seats", the seat picker on /pricing) for visitors who want to start without a call. No price or billing change.
+- ee2d457: Push the plugin dist branch with hooks disabled through environment config, which outranks the repository's hooks setting.
+- c808d3a: Commit and push the plugin dist branch from a fresh repository so the checkout's git hooks setting cannot interfere.
+- 65cd3ba: Fix the plugin dist workflow's commit step: ignore the repository's git hooks while committing the plugin tree to the `claude-plugin-dist` branch.
+- 4fb37bd: Point the plugin dist workflow at an empty hooks directory so the push to `claude-plugin-dist` is not blocked by the repository's pre-push hook.
+- f448956: Publish the Claude plugin dist branch with git plumbing so repository hooks cannot block the commit.
+- dc46505: The pricing page's Team section now links straight to a 20-minute call with the founder, and the home page's free install button is larger and easier to find.
+- fff95c3: Pin the nested protobufjs used by @google/genai and onnxruntime-web to 7.6.6, which fixes unbounded recursion in Any.fromObject and decoding across field and message boundaries (Dependabot alerts #63 and #64).
+- 82d23f9: The ship gate now blocks Anthropic, OpenAI, Slack, npm and Google API keys and signed JWTs in added lines, the same way it already blocked AWS, Stripe, GitHub and private keys.
+- c8f4224: The npm package now ships `scripts/session-review.js`, which the plugin hooks load, so a packed install no longer fails to find it. The private history distiller stays out of the package; the review already falls back without it.
+- 5131fa9: The npm package now ships `scripts/starter-reply-rules.js`, which the Stop hook loads, so a packed install no longer fails to find it.
+- 7b9993a: Site consistency from the Dec 14 re-review: one rewording number (10 of 20 written blind, 14 of 20 on our own set, each labelled), the free limits stated in the hero (3 active rules, 2 thumbs a day after the 7-day trial), plain price and refund lines before checkout, the install steps folded under the one command, and the roadmap line removed from the homepage.
+- 4a10c4f: The Stop hook now ships three starter rules that users otherwise save by hand: a score reported next to a loosened rubric, asking what we are working on without reading anything first, and an outside action ("I sent", "I uploaded") claimed in a turn that ran no tool call. They are soft reminders for the next turn, never a block. Covered by `tests/starter-reply-rules.test.js` in the field-report suite.
+- ed75c1b: Stop sending people to the npm registry: the site, README, docs and issue template no longer link npmjs.com or tell people to run `npx thumbgate`; installs go through the install script or the Claude plugin.
+- ca4619f: Blog, guide, compare and learn pages no longer tell readers to run `npx thumbgate` or link the npm registry.
+- 209195c: The homepage demo is now clickable: run a command, give it a thumbs-down, start a new session and see the real learned warning, with reworded, near-miss, strict-mode and inspect-the-rule views. The session-start foresight example on the homepage and README is now the formatter's own output.
+- b0422d9: A thumbs-down now holds only an action that the reply it rates actually ran. Before, it held whatever command came last, so a thumb about a held reply put a hold on an unrelated shell function (14 Dec 2026 field report, usefulness 35/100). When the rated reply ran nothing, nothing is held. The confirmation line now says which reply the thumb attached to. Covered by `tests/thumb-attribution.test.js` in the field-report suite.
+- 657ffa9: A thumbs-up now rates the message the person typed instead of a subagent hand-back or hook message, and credits the work that turn did instead of ThumbGate's own `capture_feedback` tool (14 Dec 2026 field report, thumbs-up learning 31/100). Agent and hook messages are folded into the turn they arrived under; ThumbGate tool calls are dropped from the rated turn, from holds and from approvals. Covered by `tests/thumbs-up-rated-turn.test.js`.
+- 2cf8943: Trim README.md and CLAUDE.md back under their 1,500-word limits, drop the leftover npx from CLAUDE.md, and update the star-history README test now that npm is gone.
+- e2346f6: The uptime check now also opens a GitHub issue when thumbgate.ai goes down and closes it when the site is back, so the owner gets GitHub's email even when the Slack and email secrets are not set. A test alert succeeds when at least one channel delivers.
+- 6434c29: The uptime check retries closing its outage issue on the next run when the close fails, instead of leaving the issue open and opening a second one at the next outage.
+- f397734: Require a whole number of seats from 2 through 100 on both Team screens. Clear outdated quotes after edits and include the card requirement in trial quotes.
+
+## 1.101.1
+
+### Patch Changes
+
+- 5700e2f: `self-update`, the update-available box and the doctor advice now go through `thumbgate update` (GitHub release channel, or the plugin marketplace for plugin installs) instead of npm, which is frozen at 1.93.0 and would have put an older build over a newer one.
+- 1f4aba4: Adds an interactive replay of real recorded hook results with a session-start foresight demo, and a canonical "How ThumbGate improves its rules" page, linked from the homepage and README.
+
+## 1.101.0
+
+### Minor Changes
+
+- 36cfd30: `thumbgate update` finds how ThumbGate was installed and updates it that way (plugin, installer, global), with `--check`, `--version` to roll back and `--channel stable` for releases a day old. Session start prints a once-a-day "newer version available" line, the status line sees channel releases, `install.sh` takes `--version` and `--channel stable`, a CI check keeps package.json, plugin.json and marketplace.json versions equal, and /install explains turning on plugin auto-update.
+
+### Patch Changes
+
+- 347785f: Homepage shows a four-row ladder (learns, proposes, warns, denies) and the README benchmark paragraph is now a table.
+- 3a6b6b1: The benchmark summary on the README and homepage now leads with the held-out result and states 5 of 20 near-miss false alarms (3 from the lesson, 2 from other checks).
+- b3f58c7: Compare page adds a checked table against HOL Guard, SpecLock, Pillar, NeMo hooks, hand-written hooks and Mem0 that names where each is stronger; homepage adds a one-line differentiator.
+- a0ef1ca: Explainer videos on the homepage and How it works: a 30-second install and first block, a 45-second "it remembers your thumbs-down" story and a Grok Build quick start, recorded from real runs with captions burned in.
+- ecddd6f: Grok Build quick start (/grok): quotes the exact texts the plugin's hook printed when run directly (the force-push denial, the backstop a slow first check prints, the blocks.log line that confirms a block, git's own error when the check did not run), adds the WSL note, what the plugin installs, a first thumbs-down and a dated tested box. The agent table now lists the Grok Build terminal app, and /grok joins the post-deploy check.
+- 0b0ab72: Grok Build quick-start video on /install and /grok.
+- b98892f: Homepage gains a five-step "How the system improves" list and the README gains corrections-compound and see-if-it-stuck bullets, with the rule-corpus-not-model honesty line.
+- 1714318: Adapter, plugin and README-details install steps now lead with the install script, which installs the newest GitHub release, and label `npx` as the route that gets npm's older 1.93.0 copy.
+- fadaacd: Install section for newcomers: version checks with fixes, an exact practice-folder block test, plain thumbs-down instructions, matching free limits, and no first-screen jargon.
+- 96feeea: The sitemap now lists every indexable /learn page (it covered compare, guides, blog and reports only, so 22 learn pages such as "What is ThumbGate" were invisible to crawlers). New page: /learn/block-dangerous-claude-code-commands, a tested PreToolUse hook that blocks rm -rf, force-push and DROP TABLE. Removed the retired $1,800 diagnostic offer from one learn page.
+- 33e391f: Learned rules now stop applying as soon as their 90-day expiry passes. Before, the expiry only took effect after the next thumbs-down rewrote the rules file, so an expired rule kept warning until then. The gate now skips expired learned rules when it loads them (a rule that fired within the last 90 days still stays), with no network call and no file write in the hook.
+- fcba82f: Follow-up to the learning-loop homepage: the homepage's session-2 example no longer shows the warning quoting your words (the real warning names the command, not your reason), and the README stops saying the warning carries "your reason", says one thumbs-down already makes a warning check (three mark it to block), says learned rules carry a 90-day expiry, and adds a table of what runs on its own, what only warns and what is not shipped. llm-context, llms.txt, onboarding, five compare pages, five learn articles and the pre-action-checks guide stop claiming Thompson Sampling tunes or promotes checks and that ThumbGate has self-healing schema adapters. Five banned claims in config/product-facts.json keep these out of the main surfaces.
+- 7364c25: Homepage and README now lead with "Your coding agent shouldn't need the same correction twice", a three-session learning demo, the advisory session-start briefing and the stats, effect and improve loop. The compare, guide and partner pages no longer say checks adapt with Thompson Sampling, and older self-improving firewall wording is gone.
+- 9d0b124: Upgrade line after a block: besides Pro, it now offers Team ("Protecting a whole team? Team is $24/user/month, 2 seats minimum") with a link to the /pricing seat picker. Still one line, at most once per 7 days, and each showing is recorded with `offers: pro,team`. No trial is promised in the terminal.
+- 83fcdbe: The anti-babysitting reply gate now catches status-list hand-offs ("these items still need you", "it needs your login", "that's your call", a bullet that starts "Reconnect…" or "Top up…"), and still lets approval questions and "nothing needs you" through. Inside the ThumbGate repo, `thumbgate cloud-setup` now also wires that reply gate, so running it after a repo is attached mid-session restores every hook.
+- cfc821c: Learn page near-miss numbers now match the three-arm table (5 of 20, 3 from the lesson), the hero says the next match is warned, and `thumbgate improve` no longer implies stored-as-block learned rules deny by default.
+- 4a4f9d7: Document THUMBGATE_SELF_TUNE=apply, show real effect/improve output from the replay, tie the free-limit finding to Pro, and record the replay daily.
+- 65b9d2f: Pricing: add a "Copy quote for approval" button to the Team seat form so developers can get manager approval without opening checkout.
+- c88dc70: Team: one purchase path. The home page, install guide and pricing stage card all go to the /pricing seat picker (the home page no longer calls Team "request only"). The Team confirmation page now has its own seat picker (2 seats, $48/month by default), keeps the chosen seats on Back and refresh, and has "Copy quote for approval".
+- 2f72d3f: Adds a reproducible three-arm learning benchmark (no ThumbGate, default rules, accumulated feedback, free limits, deny mode) and publishes its results with every miss on the testing page, the README and the homepage.
+- 2cc67f5: RECENT-THUMBS.md now drops any thumb that mentions an operator-local private term (THUMBGATE_PRIVATE_TERMS or ~/.thumbgate/private-terms.txt), so notes about private work never reach a committed file.
+- 31fc740: thumbgate.ai now serves /.well-known/toolradar-verify.txt so the Toolradar directory listing can verify site ownership.
+- 5166031: Telemetry: when the upgrade line was due but could not be shown (the hook's full check failed and the hard-block floor answered, the state folder could not be written, or the deny had no gate id), opted-in installs now send `first_block_upsell_skipped` with the reason, and `/v1/metrics/real` reports `upsellSkippedInstalls` and `upsellSkippedByReason`. Nothing new is shown to anyone.
+
+## 1.100.0
+
+### Minor Changes
+
+- 48b757a: `thumbgate doctor` now lists every copy (hook runtime, global npm, ~/.thumbgate/checkout, Cursor extension) and flags any that differ. `thumbgate self-update --all` fast-forwards a clean checkout, prunes older Cursor extension folders and disables LaunchAgents whose target is gone.
+
+### Patch Changes
+
+- 6e00ac9: The checkout cancel page and the offer recommender (`/v1/billing/recommend-offer`) no longer offer the $9.99 Playbook or the $49 Production Bundle. Neither is on /pricing. Recovery now points at Pro, the current plans, or sending the workflow first; the recommender picks only Pro or the current plans.
+- c61e9f9: Owner console: checkout sessions opened by agent QA walks (tagged qa, verify, synthetic, probe or smoke in the session's source fields) are counted as owner and test, not as real people.
+- f0c5f4d: thumbgate.ai now lets Microsoft Clarity's recorder script load after a visitor accepts analytics. The site's own security policy was blocking it on every page, so Clarity recorded no visits.
+- 595dc0b: The one-time Pro line now also shows on an install's first gate warning (worded "flagged", never counted as a stop), not only on the first hard deny, since hard denies became rare after the Dec 1 cut. The line still says the check that fired stays free.
+- 254208f: `thumbgate init` now ends with one line on how to turn on anonymous usage counts (`npx thumbgate telemetry on`), shown only to people who never chose; an explicit "off", `DO_NOT_TRACK=1` or `THUMBGATE_NO_TELEMETRY=1` keeps it silent. `/v1/metrics/real` now says in its activation funnel that counts are a floor: since 1.85.0 installs report only after opting in, so a low "returned later" number is missing data, not churn.
+- e8daad8: Install pages: one sentence to paste into your agent comes first; Claude Code in a terminal and the Claude desktop app are separate tabs, each with its own check and removal; the Grok Build panel shows only Grok commands; no "copy all" button; the diagram shows the warn outcome; the screenshot caption says it is a terminal run. /install leads with Claude Code, gives every command a copy button and a check and removal line, and no longer scrolls sideways on a phone.
+- e903fde: Install copy buttons now say where to paste ("Copied. Paste into Claude Code") and the install section states which version each route delivers.
+- 73622b3: Honesty fixes from the install audit: no page says a learned warning shows your own words (a new-session check found it does not yet), the Grok button says it runs the terminal install, the Claude request checks the CLI version, and /pricing points to the install steps instead of npm.
+- 407759b: Install section: limits shown above each action, terminal-first Claude command with slash commands folded, allowed/warning/denied diagram labels. /install: npm quickstart below the plugin and labelled older build, Claude Desktop MCP card marked advisory with the MCPB bundle pending verification.
+- 3e9882f: Install section: "Open in the Claude desktop app" (claude://code/new) and "Open in Grok Build" (cursor deeplink) buttons that pre-fill an install request, with a copy fallback. Both labelled not click-tested.
+- 8c5962f: Install section: Claude-only recovery steps no longer show under Grok Build, the diagram shows the warn outcome, the copy-all button is gone, and /install gets a copy button per card plus a single-column mobile fix.
+- bbcb705: Add a regression test for the install surfaces: Grok Build shows no Claude steps, no copy-all button, three outcomes in the diagram, a Copy button per command.
+- 6a029a0: Install page: the team section now sends people to the self-service Team seat selector on /pricing (14-day trial, card required, $24/user/month) with the pilot as a secondary link. The selector defaults to 2 seats, requires a quantity and clears the sticky nav when jumped to.
+- 3953442: `/go/playbook-999`, `/go/playbook-10` and `/go/bundle-49` now answer 410 with a pointer to `/pricing`, like the other retired offers. These one-time offers were never on `/pricing`, never had a paid checkout, and their Stripe Payment Links are deactivated.
+- 60ceb6c: Use the same reviewable Claude Desktop and Grok terminal setup requests across install, homepage and pricing. Include tested removal commands and check a learned warning in a second session.
+- aecaa58: Team checkout is configured with the $24 per seat per month Stripe price, matching the price the site shows. The old $49 price stays in Stripe for anyone already on it.
+- a62375a: Pricing page: the Team seat form now records a checkout_start event on a valid submit (its button has no link, so the click handler missed it) and shows the calculated monthly total (seats x $24, $0 today during the 14-day trial) before checkout.
+- 0310468: Install widget (homepage and /install): the tested terminal command is the main Claude action, the check and removal steps are always visible, and "Open Claude Desktop" moves into a second, unverified option.
+
+## 1.99.4
+
+### Patch Changes
+
+- f951a55: Install section redesign: app picker (Claude, Grok Build), numbered step cards, a real captured run, collapsed reference text. Removes the rm -rf shell chain from the Grok Build desktop card. Marketplace and plugin descriptions now match the homepage (learned rules warn by default).
+- Denies PowerShell `Remove-Item -Recurse` (and its `ri`, `rd`, `rmdir`, `del` and `erase` aliases) on a drive root, `C:\Users`, the home folder or a top-level home folder by default, the same as `rd /s` and `rm -rf ~`. A recursive delete of an ordinary folder still warns on every platform (AGENT-3842).
+- de79f5c: Prompt secret guard now reads the real hook message first and only falls back to the prompt environment variables, so a stale variable can no longer block every message.
+- a3e9e3e: The `/success` page now shows "Payment not completed" unless Stripe confirms the checkout session is paid. Bare visits, unknown or unpaid sessions and Stripe errors (logged as `verification_error`) no longer get the activation page, the key block or a GA purchase. HEAD requests return the not-completed headers.
+
+## 1.99.3
+
+### Patch Changes
+
+- 51a52a5: New public release-notes page at thumbgate.ai/changelog: recent changes in plain language, each labeled shipped, opt-in or planned, with the current version filled in and a link to the full GitHub Releases list.
+- 4061b69: Install page: the Cursor card now says Grok Build desktop app (formerly Cursor), and the terminal card says Grok Build terminal app, matching the Nov 30 2026 rename.
+- d03eacb: Grok Build install tab: keyboard tab order matches the labels, the steps say to restart grok and what a real denial looks like, and removal is marked untested.
+- 629a21a: Install section: a "Grok Build (formerly Cursor)" tab in the collapsed other-ways block, with the tested grok plugin install, so a Grok Build or Cursor user gets their command without leaving the section.
+- 36891c7: Install section: one visible route (a single /plugin install command, then one Claude-run check). Terminal, desktop app, scope, Node, PATH, npm note and uninstall moved into one collapsed "Other ways to install" block. Adds a "what this changes" line and a first-60-seconds thumbs-down example.
+- e958313: Nebius spend guard: stop calls killed by a function timeout from holding their full reservation forever, and price cached prompt tokens at the cached rate. Real Nebius spend was about $0.17 while the ledger had hit its daily cap.
+- 339afeb: The hook shim now installs its first runtime from the SHA-256-verified GitHub release channel instead of `npx thumbgate@latest`, so a fresh `thumbgate init` install runs the newest build while npm publishing is suspended. Any download or hash problem falls back to npx, and `THUMBGATE_UPDATE_CHANNEL=0` turns it off.
+
+## 1.99.2
+
+### Patch Changes
+
+- 8028f43: Denies `DROP DATABASE` and `DROP SCHEMA` (bare or through psql, mysql and other SQL clients) and `rd /s` or `rmdir /s` on a drive root or home by default; `rd /s` on an ordinary folder warns. Names with test, tmp, temp or staging stay allowed (AGENT-3842).
+
+## 1.99.1
+
+### Patch Changes
+
+- ee2e592: Owner console, money tab: a new "Every checkout, past 30 days" table lists each Stripe checkout session (bots and the owner left out), newest first, with its source (utm source, medium, campaign and referrer host), plan and amount, and how it ended: paid, completed with no charge, payment pending, not paid before it expired, or still open. It is read from Stripe only and carries no email or customer id.
+- f2bd06d: The admin console's first screen now shows an install-to-payment funnel from first-party CLI telemetry: new installs, first real block, Pro offer seen, checkout opened from the offer (and how many from the Claude Code plugin), Pro checkouts started, and Stripe-reconciled paid orders, for the past 7 and 30 days. Missing numbers show as Unknown, never zero.
+- 9d56caf: Install page: a plain Cursor install (one command into Cursor's local plugins folder, plus a check) and a Grok Build install (`grok plugin install`, plus a check), each with a copy button. Both were run against a clean home folder: the plugin manifest validates and Grok loads its skills, hooks and MCP server.
+- beea443: Doctor now recognizes a Claude Code plugin install. When the ThumbGate plugin is enabled, its hooks and MCP server count as wired, so `/thumbgate-doctor` reports READY instead of telling plugin users to run `npx thumbgate init` or add a `.mcp.json` entry.
+- acbf977: Removes the `typesafe-typed-questions` command (and its aliases `typesafe-hook`, `typed-questions`, `jev-typed-questions`), its script, skill and docs: Jev (typesafe.ai) is no longer part of the stack. The two gate templates that block a model-emitted PreToolUse verdict stay, without the Jev-specific wording.
+- 15c70b0: Homepage: the hero button copies one terminal line that installs the Claude Code plugin, and the release badge and footer show the newest GitHub release (what the plugin installs) instead of npm's.
+- 228d19f: Add a small recorded install and force-push check demo (28 KB GIF) to the homepage install section.
+- ed02ff8: Install section: the desktop-app tab now says plainly it is untested and points to the tested routes; the plugin tab explains install scope; Windows/npx/npm notes moved into the Terminal tab; the recommended badge no longer looks selected.
+- 4cebe55: The "You should see" box in the thumbgate.ai install section now fits every tab: plugin users see Claude show the [GATE:force-push] reason, and the status line is marked as terminal-install only, since the plugin does not add it.
+- 90d2885: The thumbgate.ai install tabs open on the Claude Code plugin, now marked recommended, instead of the terminal install.
+- a588ba8: The thumbgate.ai install section is now three numbered steps (paste, restart, check), each with its own Copy button and a clear success line. Troubleshooting, the plugin, desktop app and other-agent routes, and what the install changes and how to remove it move into collapsible panels.
+- c8a8392: Redesign the homepage install section: three tabs (Terminal, Claude Code plugin, Claude desktop app), a shorter install command, a flow diagram, an expected-output example, and fixes and removal steps in a collapsed block.
+- 4408999: Nebius relay: price DeepSeek V4.1 Flash at 1.25x its listed rate instead of the flat worst-case price, so Hermes' large prompts do not exhaust the daily guard in minutes. Other models keep the conservative price.
+- 8054127: Slack relay: leave out apps the person already @mentioned, so a double mention no longer interrupts the agent (Hermes dropped the first message).
+
+## 1.99.0
+
+### Minor Changes
+
+- 42f5ea9: Three new warn-first gates for command classes nothing covered: `iac-teardown` (cdk, pulumi, sam, serverless, cloudformation delete-stack), `aws-destructive` (terminate instances, delete databases, tables, roles, keys, buckets) and `reverse-shell`. They warn by default; set `THUMBGATE_HARD_BLOCK_GATES` to make one a hard block. The patterns read the command text only.
+
+### Patch Changes
+
+- dda3c7c: Claude Code plugin installs now run the full `gate-check` on every tool call, the same gates `thumbgate init` wires for npm installs, so a force push or `rm -rf /` is denied from the first run with no npm download. Server start no longer waits on an `npm view` lookup that changed nothing, and the marketplace listing's install command names `thumbgate@thumbgate-marketplace`.
+- 1a44e40: Homepage FAQ, README and guide no longer say a reworded command is never caught. They now say what a test shows: reordered flags and common rewordings of a command you thumbed down get a warning, while a different tool or a path built at run time can get through.
+- 79e5822: thumbgate.ai install section: the Node.js prerequisite now has a one-line check (`node -v`) and says the Claude desktop app does not install Node.
+- c1e9570: thumbgate.ai install section: adds the Claude desktop app (Code tab) route, names the Node.js requirement, drops npx from the doctor check and the removal step, and adds a PATH fallback for the terminal install.
+- 9387d41: Nebius relay: default max_tokens to the 4096 cap so reasoning models are not cut off before answering.
+- 2cf7e42: Nebius relay: honor stream:true by replaying the guarded completion as SSE, so Hermes can use it as a fallback.
+- 01ddb74: Claude Code plugin: hooks/hooks.json now also runs `gate-check`, so a plugin-only install denies the same risky calls (force-push and the rest) as the terminal install instead of enforcing only the hard floor. `thumbgate doctor` now reports the hook as wired when the ThumbGate plugin is enabled, and `/thumbgate-doctor` runs the plugin's own copy of the CLI instead of going through npx, so it no longer needs npm.
+- 8d15295: The Pro line now shows on the first real block ThumbGate makes on a machine (at most once every 7 days), instead of waiting for the second. Under the free rule cap it says the check that fired stays free, then what Pro adds and its price. From the Claude Code plugin the checkout link carries `utm_term=claude_code_plugin`, and `/v1/metrics/real` splits `firstBlockCheckoutViews` by that channel from the server-side checkout view, so plugin clicks are counted with no usage ping and no change to telemetry opt-in.
+
+## 1.98.0
+
+### Minor Changes
+
+- 0204ebe: Audit export for security teams: `thumbgate audit-export --format cef` writes one CEF line per gate decision (Splunk, Sentinel, ArcSight) and `--format otlp` writes an OpenTelemetry OTLP/JSON logs document. Neither format carries the command or file path. `thumbgate blocks --notify` can now page through PagerDuty: point `THUMBGATE_BLOCK_WEBHOOK` at `https://events.pagerduty.com/v2/enqueue` and set `THUMBGATE_PAGERDUTY_ROUTING_KEY`. Both run on demand over the audit trail, never inside the gate hook.
+- 6ecaa16: Opt-in known-bad install warning: with `THUMBGATE_ADVISORY_INSTALLS=1`, a shell install of a package version on your local advisory list (`.thumbgate/advisories.json`) draws a warning. `thumbgate advisories sync` builds that list from `package-lock.json` using OSV; it is the only step that uses the network, and it sends package names and versions only. The gate never blocks and never calls out.
+
+### Patch Changes
+
+- 9f1a2a8: Every deny row in the audit trail now carries the session id from the hook payload, including secret-guard denies, so exported CEF and OTLP rows can be tied to a session.
+- 0eecce9: README Quick Start leads with the Claude Code plugin and the GitHub release install script instead of `npx`, which can serve an older npm release for now. The npm badges become a latest-release badge, the Claude Code row in the agent table shows the plugin install, and the GitHub About topics lead with Claude Code (17 topics, under GitHub's limit of 20).
+- db1ed2c: Claude Code plugin: the MCP server now runs from the plugin's own files (`node ${CLAUDE_PLUGIN_ROOT}/bin/cli.js serve`, the same way its hooks run) instead of `npx thumbgate@latest`, so installing the plugin no longer depends on the npm registry.
+- eaa7874: The Claude plugin review zip now includes the plugin runtime (bin, src, scripts, adapters, config, hooks, skills, package.json), so its MCP command `node ${CLAUDE_PLUGIN_ROOT}/bin/cli.js serve` works from the unzipped packet.
+- 1391875: Fix review findings on the current-state docs: Claude Desktop config steps, plugin check and removal, npx fallback check, and the Desktop guide marking the .mcpb bundle as coming.
+- 06bcb2f: Document the current state on the site and README: plugin-first install with no npm, the install script route, foresight (advisory) since 1.97.0, npm frozen at 1.93.0, and the Claude Desktop extension marked coming until its fix is verified.
+- ad1a0cb: Pricing and homepage copy now list foresight (mistakes that repeated across your recent Claude Code sessions, shown at session start, advisory) as part of the free plan, matching what 1.97.0 ships.
+- c9e78b1: The compare-plans checkout offer copy now matches the pricing page (Team is self-serve at $24 per user per month with a 14-day free trial).
+- af749b6: Remove two unused scripts from the repo (KTO pair exporter, one-off Zernio duplicate cleanup); neither had a CLI, workflow, doc or site caller.
+- 42691f1: Remove 6 unused planning scripts from the npm bundle (inference-cache-policy, prompt-programs, skill-rag-router, synthetic-data-provenance, task-context-result, verifier-scoring); no caller in the CLI, hooks, server, docs or site.
+- ef57f1e: Remove 7 unused planning scripts from the npm bundle (agent-readiness-plan, ai-search-distribution, code-mode-mcp-plan, document-workflow-governance, model-access-eligibility, model-migration-readiness, otel-declarative-config); no caller in the CLI, hooks, server, docs or site.
+- dcc32d6: Netlify relay gains a spend-guarded Nebius Token Factory fallback: `/hooks/nebius/v1/chat/completions` (OpenAI-compatible, cheap-model allowlist, ledger in Netlify Blobs with a $12 total and $2 daily cap) and an automatic fallback for the Nemotron relay when OpenRouter's free cap is hit.
+- c9735c8: `thumbgate rule-audit` can use Nebius Token Factory (NEBIUS_API_KEY, OpenAI-compatible, default model zai-org/GLM-5.4, override with NEBIUS_MODEL) and the weekly rule-audit workflow passes the secret, so the audit runs on free promo credits instead of staying a dry run.
+- 2db73b8: OpenAI Ads measurement follow-up: nothing is requested from OpenAI until the visitor taps Allow (the SDK is no longer loaded up front), Global Privacy Control and Do Not Track now override a stored Allow, a purchase is reported only when the visitor opted in (ad references present), the reported source URL has no query string, owner email aliases such as `owner+ads@host` are excluded, and the Stripe webhook calls the reporter once instead of twice.
+- a167348: OpenAI Ads measurement for thumbgate.ai (AGENT-3841), off until `OPENAI_ADS_PIXEL_ID` and `OPENAI_ADS_CAPI_KEY` are both set. An opt-in banner (shown only to visitors who arrive with an ad click reference) gates OpenAI's pixel on the home, pricing, how-it-works and checkout pages. A Pay press carries the ad references into Stripe Checkout metadata, and a live `checkout.session.completed` sends one Conversions API event (order id, plan, amount; no email, name or phone) that never blocks the webhook. Synthetic browsers, Stripe test mode and owner purchases are excluded, the CSP allows only OpenAI's two measurement hosts, and the privacy page explains the two cookies and how to opt out.
+- 1c2a82a: OpenAI Ads: the Pro checkout page now passes ad ids after consent, and a Stripe-verified live purchase fires the "Pro subscription" pixel event (deduped with the server event).
+- 91de9c6: OpenAI Ads: /success loads no measurement script unless the Stripe session is a reportable live purchase.
+- 291a6fe: Fix the adapter proof run that has been red since thumb dedupe landed: its rubric-gate check re-sent the same words as an earlier check, so the dedupe correctly refused it. The check now uses its own words. No product behavior changes.
+- 16eaa1c: The /security page and /security.json add four answers for enterprise security teams: secrets leaving the machine, time-boxed elevation, SIEM and paging export, and dependencies (no CVE lookups), with a link to the security-teams guide.
+- 330334d: Lesson retrieval gains a free sparse-semantic lane (concept-folded words plus character 4-grams, TF-IDF cosine) that runs when no embedder is configured, so paraphrased actions reach the lessons they should. On a new 92-lesson gate benchmark, held-out MRR rises from 0.343 to 0.542 and Recall@10 from 0.417 to 0.750. Set THUMBGATE_SPARSE_SEMANTIC=0 to turn it off.
+- 2e26d49: Add a workflow that applies config/github-about.json (description, homepage, topics) to the live repository when it changes, using the ADMIN_TOKEN secret and skipping with a notice when the secret is missing.
+- 1a167bf: Fix a hang on large feedback logs: the thumb de-duplicator compared every row to every earlier row inside a ten-minute window, which went quadratic on bursts and froze the dashboard and lesson search on a 68 MB log. It now scans at most the 32 most recent candidates per row.
+
+## 1.97.0
+
+### Minor Changes
+
+- 874ade5: Add `thumbgate foresight`: ThumbGate now learns from a project's own Claude Code sessions with no thumb needed. It reads failed commands, declined tool calls, reverts, corrections, person-made gate overrides and thumbs-down, and shows up to 3 foresight lines at session start for mistakes that repeated across 2+ sessions. Advisory only (no new rule, no model call, nothing in the gate path); `THUMBGATE_FORESIGHT=0` turns it off.
+
+### Patch Changes
+
+- 0089ee7: Fix review findings on the Claude Code homepage copy: the install command stops if the download fails, native Windows and sudo-only npm folders are pointed to npx, the status-line check applies after the terminal install, and the hero says tool calls and non-test tables.
+- 1863f0e: Reposition the homepage and README as the guardrail and learning layer for Claude Code. Install now leads with the plugin marketplace and the install.sh script; features that are not shipped yet are marked "coming".
+- 647b300: Claude Code marketplace: the thumbgate plugin entry now installs from this GitHub repository (`claude plugin marketplace add IgorGanapolsky/ThumbGate`) instead of the npm registry, so plugin installs follow main instead of the last npm release.
+- c5be0d7: Reword two CLAUDE.md and AGENTS.md rules from all-caps NEVER to scoped statements with their reason. Policy is unchanged; the branch-protection section stays as written because a test pins it.
+- c9143b2: Guide: the force-push example now shows the default deny instead of an outdated warning.
+- cab8c50: Add `thumbgate foresight --eval`: a walk-forward backtest of foresight on a project's own stored sessions. It reports how often a repeated mistake was flagged before it recurred, against thumbs-only and plain-frequency baselines, with 95% intervals only when there is enough history (20+ sessions, 30+ repeats). It measures flagged-before-recurrence, not fewer mistakes.
+- 972a6fd: Let the four LLM prompts that extract lessons and rules say "no rule" or low confidence instead of guessing, and ground each answer in the input; the prompt-quality rubric now checks both.
+- 7322846: Add a code-graded prompt-quality rubric test for ThumbGate's LLM system prompts, and add untrusted-input rules to the rule-generation and lesson-extraction prompts.
+- 58970a4: Rewrite the self-distill and meta-agent LLM prompts to Anthropic's prompting guide: XML-tagged task, rules and output format, one worked example, and untrusted-data handling for conversation and failure input.
+- 5fdd8f8: Slack relay can give chosen agents their own single-mention reply and a direct message.
+
+## 1.96.0
+
+### Minor Changes
+
+- 3c00ad5: The silent runtime update now also reads the GitHub release channel when npm's `latest` is not ahead of the runtime, so installs keep moving while npm publishing is paused. Same cooldown, self-test and rollback; the tarball is checked against a SHA-256 that must agree in two files. Opt out with THUMBGATE_UPDATE_CHANNEL=0.
+
+### Patch Changes
+
+- 2eafc9a: The thumbgate.ai homepage carries OpenAI's business-profile verification meta tag so ThumbGate can claim its listing in ChatGPT Business Hub.
+- 09d95a3: Add LinkedIn and Explore profiles to the Organization sameAs, and an answer-first FAQ with FAQPage schema on the learned-rules benchmark page.
+- 86a4842: Add the learn page "Which ThumbGate setup fits each AI coding agent autonomy level", mapping The New Stack's five levels to the default and strict settings and stating what a pre-action gate does not verify.
+
+## 1.95.0
+
+### Minor Changes
+
+- 36e7cd0: Audit rows now carry the ThumbGate version and the agent model when the host declares one (`THUMBGATE_AGENT_MODEL`, `ANTHROPIC_MODEL` or an adapter field; otherwise null). New `thumbgate audit-export` prints the audit log as JSON lines (rule, reason, verdict, override, model, version, hash-chain fields) for a SIEM or an auditor.
+- 7a838ea: Add `thumbgate rule-preview --pattern "<regex>"`: replays a pattern over your audit trail and reports how many past calls it would have hit and how many you had allowed, so you can see a rule's effect before relying on it. Read-only. Idea taken from Cerbos' practice of checking a policy change against real requests before switching over.
+- 13d37ba: New `thumbgate share-rules` command shares prevention rules through the team's own git repo, with no hosted service. `export --signed-by "Name"` writes one file per rule into `thumbgate-rules/` (pattern, mode, message, reason, a fingerprint per version, who signed it off, and which version it replaced). `import` enforces every valid file on a teammate's machine, and rejects files that were edited after sign-off, are unsigned, carry a secret, or hold an invalid regex. Deleting a file retires the rule on the next import. Idea borrowed from ServiceNow's Craft Sharing Protocol.
+- 2d5a6d7: Add a source-fetch evidence check that warns when an answer or dependency edit follows a failed fetch or search-only evidence, with replays of three real Glintbase traces, and a /learn case study crediting Glintbase.
+
+### Patch Changes
+
+- b8ea056: `thumbgate export-rules` now ends the agent-readable rules file with a short factual "About ThumbGate" note (what it is, that it is not a sandbox, what to do when a `[GATE:<id>]` stops the agent). Agents that read the project learn what the gate is and how an override works. Only projects that already ran `export-rules` get it.
+- afc8c5b: The raw-URL send check now treats an HTML anchor with a visible label (`<a href="...">label</a>`) as a labelled link. An empty or URL-only label is still a raw URL.
+- dbdd4c2: Raise the package file ceiling from 836 to 837: two merged changes each raised 835 to 836, and main holds both new files.
+- e2eeda5: The built-in Claude client now follows Anthropic's claude-api skill. Default models are `claude-haiku-5-5` (fast), `claude-sonnet-5-5` (smart) and a new `claude-opus-5-5` (deep). It no longer sends `temperature` or a forced `tool_choice` to models that reject them, supports `effort`, streams large `max_tokens` requests, treats a `refusal` stop as a traced null result, and adds `countClaudeTokens`. Claude 5.5 prices and model candidates are added.
+- 4d5d149: Link the public Notion changelog and the "Tell us about your agent setup" lead form from the thumbgate.ai homepage footer.
+- 793166e: New /learn/free-agent-risk-report page: publishes the existing free `thumbgate security-central` posture score as a lead magnet (modelled on Profound's free AEO report), with an example output and honest limits.
+- cfcd175: Add a second install route that does not use the npm registry: `curl -fsSL https://thumbgate.ai/install.sh | sh` installs the newest release tarball from GitHub after checking its SHA-256, and the install page says plainly that the npm copy is delayed while npm reviews our publisher.
+- a39887c: Homepage hero: the "Free remembers 3 lessons. Pro remembers all of them." line is larger and bolder, with more space before the explanation (Orion redesign 58a3af66, adapted to the current hero).
+- b4d9808: Fix sideways scroll on the mobile homepage caused by a long command in the hero.
+- 9acd542: Link /how-it-works from the homepage nav, hero and footer, add a section on running ThumbGate inside your own product, and correct the Claude Desktop guide: it no longer shows a flag that does not exist and says plainly that Claude Desktop can only advise, not block.
+- ff78b2d: Add the /how-it-works page: how the hooks, the MCP server and the local gate fit together, where the data lives, and where ThumbGate runs.
+- 13ee21a: Add a recorded real-run transcript to the How it works page.
+- eb0ce17: Fix `install.sh` under npm 12: npm 12 skips dependency install scripts without an error, which left `better-sqlite3` without its binary. The installer now checks that the native module opens a database and fetches the prebuilt binary when it does not.
+- 8bb9d3b: Fix a clipped footnote in the source-fetch case-study diagram.
+- 2f2e11a: Add two learn pages from the December InfoQ coverage: a measured replay benchmark of learned rules (with misses and what is not measured) and where a developer-side gate sits next to an enterprise MCP gateway. README gains a short section on release gates around a non-deterministic agent.
+- f1c38a2: Add the learn page "Seven agent-control ideas from InfoQ, checked against ThumbGate", marking each idea covered, partial or not covered.
+- 5f7693a: Lessons shown before a tool call now match on action type first. A lesson about a send, a push, a PR vote or a file edit shows only before a call of that type, and nothing about a send shows before a read. At most two lessons still show per call.
+- 6a5093c: Serve Markdown copies of the public marketing pages for agents: add .md to a page URL (for example /how-it-works.md) or send Accept: text/markdown. HTML pages now point to their Markdown copy with a Link header and Vary: Accept. The idea comes from Glintbase's agent-readiness checks.
+- ef6c123: New /learn/nist-si-rmf-agent-controls page: an informal mapping of NIST's draft SI RMF 2.0 agentic-system language to what ThumbGate does today, with the gaps listed. It claims alignment with specific draft items, not compliance.
+- 1971fb8: postinstall is now banner only: it no longer starts the background runtime updater on global installs. `thumbgate init` and the daily silent self-update still refresh the runtime.
+- 2d98c2c: The claim gate now holds a report that a PR is done, approved or ready unless the same turn read that PR's review threads and policy checks (`gh pr view`, the pulls API, check runs). Any other tool call no longer covers it.
+- ec4f7e8: New /learn/pre-action-enforcement-manifesto page naming the category (advice is read, enforcement is run), with honest limits. From the Profound category-manifesto idea.
+- e0d0336: A refusal for a gate an agent can satisfy (such as outbound-message-as-user) now leads with the agent path: save the proof to a file, run `thumbgate satisfy`, resend. It no longer says to ask the person. The refusal also prints which state file and project it looked in, and flags a satisfy saved under a different project. The MCP `satisfy_gate` now defaults to the session folder the hook reads and returns where it saved.
+- eb70fde: New /learn/rule-packs page publishing the three tested rule packs (what each denies, how to load them, limits). From the Profound agent-templates idea.
+- f1c38a2: `thumbgate rule-preview` now reports a status of verified, not_verified or inconclusive, and `--check` exits 2 unless the status is verified so CI can gate on it. An empty history or calls the audit trail cut short count as inconclusive, never as a pass. Idea taken from AWS Greenlight's three-state policy checks (InfoQ, Dec 2026).
+- ff78b2d: A thumb captured through the MCP tool is now labelled the same way the CLI labels it: an agent's thumb is stored as automated with an agent actor and identity, the person's own hook-tagged thumb as human, so the person's thumb count is no longer off in either direction.
+- 551413d: A thumbs-down about something sent ("never post bot slop!") now attaches to the latest outbound action (chat or PR post, comment, email), not to the last tool call. With no outbound action near, the lesson is stored as advice only and the reply says so. A read (a plain read command, a GET, a read-named script) never counts toward a block.
+- e2eeda5: Docs: adds `docs/agents/anthropic-use-case-guides.md`, a record of which ideas from Anthropic's five use-case guides apply to ThumbGate and what is not built.
+- 5165137: New /learn/what-is-thumbgate answer page from the Profound AEO report (defines ThumbGate, says it is not a thumbnail tool, answers the warning-first, rewording, host-bypass and free-tier questions) plus Organization alternateName and disambiguatingDescription on the homepage.
+
+## 1.94.3
+
+### Patch Changes
+
+- 4c87211: When a lesson comes up a second time and nothing blocks it, ThumbGate now writes a block proposal (the exact gate and the one command that turns it on) for the person's yes, and says what it still needs when the lesson names no command or tool call. It never creates the block itself.
+- c886983: Lessons shown before a task now match what the person asks, not what they pasted: pasted blocks, code fences, quoted lines and links are ignored, a word most stored lessons contain counts for less, capture-path tags no longer count as a topic, and a lesson that matches far less than the best match is left out.
+- ec34e11: A thumb captured through the MCP tool is now labelled the same way the CLI labels it: an agent's thumb is stored as automated with an agent actor and identity, the person's own hook-tagged thumb as human, so the person's thumb count is no longer off in either direction.
+- 6db0316: Every thumb now records the session id and the reply id it is about (hook, CLI, MCP and history sync), so nobody has to match a thumb to a reply by time.
+- 45d34b9: A thumb is now written once across the logs: capture skips a thumb another log already holds, and the read path removes duplicates the logs already contain, so counters no longer double count.
+
+## 1.94.2
+
+### Patch Changes
+
+- 142f088: Live AER-1 receipts can now name the agent that made the call. When the hook has a session id, `THUMBGATE_AGENT_ID` or a `THUMBGATE_WORKLOAD_GRANT` JWT, the receipt pairing carries an unverified `agent_identity` (ids plus the grant's issuer, subject, id and expiry). The grant itself is never stored.
+- 158f70b: Mark who gave a thumb. A thumb an agent logs with `thumbgate capture` (a shell with no terminal, or an agent runtime marker) is now stored as an agent row (`actor: agent`, `reviewOrigin: automated`, with its unverified agent identity) instead of looking like the person's own, and the capture output and `capture --summary` show the source. An agent logging the same sign in the same project within 10 minutes of the person's own thumb is not stored again, so one event is not counted twice. Also list `scripts/capture-budget.js` in the npm package files, which the hook time budget needs. Field report, 9 Dec 2026.
+- fa74b10: One-click checkout no longer sends buyers back to the page with "Your connection changed". The checkout click token is no longer tied to the IP address that fetched it, so IPv4/IPv6 and wifi/cellular switches between the click and the Stripe redirect no longer refuse the click. Browser-class user agent, single use, 2-minute expiry, per-IP burst limit and the site ceiling all still apply.
+- 997c30c: Keep the UserPromptSubmit capture hook under the host's 30 s limit. `hook-auto-capture` now runs under a time budget (`THUMBGATE_CAPTURE_BUDGET_MS`, default 8 s): a slow capture on a large store answers in time, logs a TIMEOUT line that `doctor` counts, and keeps running in the background to finish saving the thumb. On a synthetic 9-log store of 50 MB each it took 15 s before and 8 s now; at 200 MB each, 64 s before and about 8 s now. Field report, 9 Dec 2026.
+- b28efe6: Add the known-footguns rule pack: extra deny gates for `+refspec` force pushes, `aws s3 sync --delete`, destructive aws-cli resource deletes, `terraform apply -auto-approve` and migration wipes, each proven by tests/rule-packs.test.js.
+- 871b573: Add og:image and twitter:image to every public page that lacked them, so social link cards (LinkedIn via Metricool) stop scraping the SVG header logo.
+- 000e7f9: Remove every claim of a "ThumbGate Desktop" Mac app. ThumbGate is a CLI plus hooks for coding agents. The artifact adapter, its learn page, the learn index card and the sitemap entry are gone. A partner introduction repeated the claim to a third party. The read-only `thumbgate desktop-snapshot` command stays.
+
+## 1.94.1
+
+### Patch Changes
+
+- 0d7c1de: Added a regression test that the real hook denies terraform destroy, a recursive bucket delete, a namespace delete and an encoded home delete by default, and allows their read-only forms.
+- 79146cc: The daily digest now lists held steps that still need a person (a thumbs-down pause) with the one command that clears them, so a team reading the digest sees what is waiting on approval, not just what was blocked.
+- bea5294: `doctor` now counts the TIMEOUT lines already in blocks.log when it reports hook checks that ran out of time, so it no longer says none ran out of time while the log shows hundreds.
+- daea26c: The Goldfish label audit now also fingerprints the engine baseline, so accepting new engine verdicts forces a fresh independent audit.
+- 73d0a20: Record a triage disposition for each Goldfish label-audit disagreement and fail tests when a new one has none.
+- 8673135: Add a Goldfish label audit for the gate golden set: a fresh reviewer labels every golden command blind, and the engine baseline is scored against it (eval:blind-labels). The recorded audit must match the golden set or the test fails.
+- 163d16e: Second-family Goldfish: smaller batches, larger token budget, line-format fallback and a diagnostic when a model reply yields no labels.
+- 82ea15f: Add a second-model-family Goldfish for the gate golden set: free Nemotron labels the blind packet weekly and reports cross-family agreement (eval:second-family).
+- e51bc98: The lesson-budget sweep now fails when any planted lesson is missing from the default lesson slots, not only when the plateau moves.
+- bcd0bc9: Add `npm run eval:lesson-budget`, a deterministic sweep of lessons-per-action (recall@k) that checks the default of 5 lesson slots sits at the recall plateau.
+- 26b3235: Make the per-prompt lesson hook read large lesson stores in linear time. Attribution is built once per file instead of once per row, so a 5,000-lesson store drops from about 3.8 s to about 0.17 s per prompt with the same lessons selected.
+- a349aad: The MCP server now deletes the per-session lock files of processes that no longer exist when it starts, so they stop piling up (a field report counted 240).
+- b210691: Installs under the free learned-rule cap now hear the Pro line once ThumbGate has stopped two risky tool calls on the machine, and it leads with that count. Before, only installs with more than three learned rules ever saw it, so most people who hit a block never saw an upgrade path.
+
+## 1.94.0
+
+### Minor Changes
+
+- a394993: Add an opt-in live AER-1 emitter to the PreToolUse hook (`THUMBGATE_AER1_EMIT=1`): every gate verdict is recorded in the signed ledger and as an AER-1 receipt. Includes a real five-call live chain and a standalone checker in `docs/receipts/`.
+- 3e77058: Add `thumbgate receipts aer1` to export gate decisions (allow, warn, deny) as AER-1 receipts (draft-zambo-aer1-26), with a core-tier `--verify`, a conformance test against the published corpus, and a worked pairing example in `docs/receipts/aer1.md`.
+- 2db195a: `thumbgate scorecard` has a tenth bar: repeats per 100 lessons shown. It is met only under 10 per 100 and not rising against the month before, so "do the lessons help?" is a number you can read instead of a feeling. Bar 1 (repeat rate) goes from 25 to 20 points to make room; the scorecard method is now 1.2.0.
+- b19b25c: Team is now self-serve: $24 per user per month, pick a seat count (two minimum) at checkout, no request-only pilot gate. The pricing page sells it directly and the Team page shows the owner audit log.
+
+### Patch Changes
+
+- 4169ac4: AER-1 receipts now restate the schema version and provenance class inside the signed committed bytes, so chains verify under checkers that require both there (Zambo kit checks 9a/9c) as well as under draft-zambo-aer1-26 as written. The standalone verifier still accepts earlier chains.
+- 44f343b: Harden the standalone AER-1 verifier: authenticate every ledger entry, reject duplicated receipts and uncovered ledger entries, and bind all committed observation fields to the signed entry.
+- 3a0bf41: Homepage hero now shows the thumbs-down flow as three plain steps (agent about to wipe prod, your thumbs-down with a reason, the next attempt flagged with your note) and has even spacing. The raw hook output moved to the coverage section.
+- 546b60c: Lessons fit the task and read the right way. A thumbs-up memory (a SUCCESS entry tagged positive) is shown as "Keep doing" instead of "Avoid", in the prompt reminder and in `thumbgate brief`. A lesson no longer matches a prompt only because both mention ThumbGate, and prompt words match whole words ("log" no longer matches "login"). A conversation with no assistant text no longer produces an "Assistant did: (nothing)" lesson.
+- 4135a9a: A 👍 never creates, offers or counts toward a permission. Only an exact shell command can be learned as pre-approved (and only when the person turned faster approvals on), never a whole tool such as a tab close or a file write, and never a thumb given to a reply. A 👍 on a reply is now filed under the reply, not under the tool call that ran before it.
+- a58b943: Fewer off-topic lessons at the top of a prompt. A lesson with no matching tag now needs three words' worth of overlap with the prompt (three ordinary words, or one long identifier plus one more) instead of two ordinary words such as "review" and "ready".
+- 140a1d9: The read-only exemptions added for plain `curl` GETs and read-named npm scripts are stricter: a line break, a clustered or attached curl option (`-fsSLo file`, `-dsecret=1`, `-XPOST`) or a config file no longer counts as a plain read.
+- f12b168: Harmless read-only checks are no longer denied through an unrelated lesson. A plain `curl` GET (a sign-in check) and read-named npm scripts (`stats`, `status`, `doctor`, `test`) are not treated as high-risk, and ordinary hyphenated words such as "sign-in" or "read-only" no longer match a lesson on their own: they need a second shared word, like any other plain word.
+- 55192f4: The hosted server creates the $24 Team seat price at start, and the Team confirmation page describes Team instead of Pro.
+
+## 1.93.1
+
+### Patch Changes
+
+- 9c1954c: Declare npm dual-use content (`contentPolicy.class` and a `DISCLOSURE` file) so npm's publish-time scanner reviews the secret-detection patterns and attack-pattern gates as the safety tooling they are, and scan the tarball before every publish.
+
+## 1.93.0
+
+### Minor Changes
+
+- 1e7d4ba: Hook checks no longer slow down as ~/.thumbgate grows: they read only the end of each log, the learned policy retrains on a bounded window, and a gate's own condition is checked before an executable is hashed. New `thumbgate compact` archives the old part of oversized logs (nothing is deleted) and runs in the background once a store passes 256 MiB. `thumbgate doctor` and `feedback_stats` now show how many hook checks ran out of time and were allowed.
+
+### Patch Changes
+
+- 1bc2550: Pricing, guide, README, llm-context and product facts now say team-shared rules are live for a team owner on a Team plan or a 14-day pilot, with an owner-only audit history. Self-serve team checkout is still listed as not shipped.
+
+## 1.92.1
+
+### Patch Changes
+
+- 7517b47: A plan change never deletes learned rules. Free now stores every rule it learns (it used to rotate the oldest out past 10) and enforces the first 3; upgrading to Pro enforces all of them again with nothing to relearn. The file keeps a safety bound of 200 rules, and stale rules still expire after the rule TTL.
+- dc141ba: Five measured bars from the 8 Dec 2026 field report now gate npm publish: secret-guard precision and recall on a labelled set, approval rate from a person's thumbs only (with the guessed count reported), repeat rate per lesson, ThumbGate's own tokens per scripted session, and the running MCP server version equal to the packaged one.
+- da9e0b9: The secret guard no longer hard-denies harmless local calls. A look-alike match ("Likely secret assignment") inside a call that only reads or edits local files (grep, sed, cat, and an in-place `sed -i` substitution with no `e` or `w` flag) now warns like a local read does; a camelCase, PascalCase or SCREAMING_SNAKE identifier value is a name, not a secret; and a denied look-alike now says how to reword the call instead of a bare "no override". Real key formats, uploads, redirects, heredocs and anything that reaches the network stay denied. Field report, 8 Dec 2026.
+- 0f75250: Reminders and lessons are now shown once per session even when the host sends no session id. The warn and lesson budgets did nothing without an id, so such hosts got every warning on every tool call. ThumbGate now takes the id from the payload, then the host's env, then the folder (one session until 30 minutes of silence). A scripted 40-call session is a release gate on ThumbGate's own tokens. Field report, 8 Dec 2026.
+
+  The risk model now flags a tag as high risk only when it is clearly riskier than the user's own average, so a user who thumbs-down most things no longer sees every action marked high risk (14 of 14 anti-babysitting lessons in the field report). A one-line note says when the history is too uniform to flag anything.
+
+## 1.92.0
+
+### Minor Changes
+
+- a9b6764: Doctor, `feedback_stats` and `self-update` now list every ThumbGate copy on the machine (the CLI on PATH, other CLIs, the global npm install, the hook runtime, pinned hooks, the MCP server that last started) and say when they run mixed versions. The MCP server records its own version at start so an agent can answer which copy is serving. Field report, 8 Dec 2026: CLI 1.90.8, global 1.90.4, latest 1.91.0, server version unknown.
+- abe287c: Team-shared rules. An owner on a Team plan or an operator-granted pilot creates a team (`thumbgate team create`), invites teammates with a single-use code, and shares learned rules (warn or deny) with `thumbgate team push --gate=<id>` or `--all`. Teammates' machines pull them into their own learned rules at session start or on any prompt, at most every 10 minutes, and edits and removals propagate. A rule that carries a secret is refused. Overrides of a team rule are reported, and the owner reads who added, changed, removed or overrode a rule with `thumbgate team audit` or at https://thumbgate.ai/team. Each team is isolated server-side and team tokens cannot touch the dashboard store.
+
+## 1.91.2
+
+### Patch Changes
+
+- 737ea75: Quickstart no longer says the agent "cannot repeat this mistake" or that rules sync across machines or a team (neither is shipped); it prints the rule's saved mode and the product-facts warn/deny wording. The walkthrough is tagged as a demo (`demo_done`) and no longer counts as a first block. The activation funnel now splits demo done, hook verified, real warn, real deny and returned on a later day. The Pro line shows only once learned rules pass the Free cap ("You have N useful checks; Free keeps 3 active"), not after a free built-in block. A drift test fails when CLI claims differ from product-facts.
+- 9256999: The PreToolUse hook now checks MCP tool-call arguments against the tool's inputSchema before the safety and learned-rule layers. It covers ThumbGate's own tools and any server listed in the optional THUMBGATE_MCP_SCHEMA_CACHE file, and skips silently otherwise. Mismatches warn with [GATE:schema]; with THUMBGATE_STRICT_ENFORCEMENT=1 they deny.
+
+## 1.91.1
+
+### Patch Changes
+
+- f96aafa: CLI telemetry now records which coding agent runs the command (claude-code, cursor, codex, other). The activation funnel reports installs and first real gate fires per agent, so the lowest first-trigger agent can be named each day.
+- bf60eb8: `/v1/metrics/real` activation funnel now reports activated installs that return 24 hours or more after their first gate fire and activated installs that viewed Pro pricing, so activation quality is measured, not just activation count.
+- f563002: Homepage and pricing JSON-LD now list the Free, Pro monthly and Pro yearly offers (prices match the visible page text), the Organization entity gains a description and npm link, and the Datadog observability post gets BlogPosting markup.
+- 94fbd18: AI-assistant attribution: thumbgate.ai now detects visits that start from ChatGPT, Perplexity, Claude, Gemini and similar answers (referrer or utm_source), fires ai_agent_click, view_pricing and click_pro_cta, remembers the first AI touch for 30 days when the visitor accepts analytics, asks an optional one-tap "how did you hear" after purchase, and sends a server-side GA4 purchase when THUMBGATE_GA_API_SECRET is set. /v1/metrics/real reports an AI funnel as a floor (confirmed) and a ceiling (self-reported). GPC, DNT and THUMBGATE_NO_TELEMETRY are respected.
+- 50f4ce0: The AI attribution headline on /v1/metrics/real is now capped at the Stripe-reconciled paid orders for the window, so a test checkout in telemetry cannot show up as AI revenue.
+- 18bb89d: Fix the learn-page e2e test to use the canonical host now that the Railway host redirects marketing pages.
+- 2f7ee3a: /v1/metrics/real installVersions now reports active installs within two minor versions of the current release, because releases ship many times a day and "on the exact current version" reads near zero by construction.
+- f56eda1: Every MCP tool ThumbGate advertises now follows the MCP tools spec: closed inputSchema (additionalProperties:false), a description on every property, explicit readOnly/destructive/idempotent/openWorld hints, and an object outputSchema backed by structuredContent. A test fails if a tool regresses.
+- 2bc356c: The HTTP MCP endpoint now validates the Origin header as the Streamable HTTP spec requires: a present but unlisted Origin gets 403 (listed: the site's own origin, claude.ai, claude.com, chatgpt.com, chat.openai.com, loopback, and THUMBGATE_MCP_ALLOWED_ORIGINS). When the API server is bound to loopback, a foreign Host header also gets 403, which closes DNS rebinding. Requests without an Origin header, which is every non-browser client, are unchanged.
+- f422dc8: Homepage hero leads with the outcome ("Thumbs-down a bad command once. Next time it's flagged before it runs.") and moves the technical frame (local PreToolUse firewall) into the lede.
+- 2f7ee3a: /v1/metrics/real now reports a `paidPath` block per window: first block, Pro checkout started, paid orders and the conversion rates between them, all counted server-side so they do not depend on opt-in CLI pings. The pilot page invites teams that have already seen a block to make their one repeated mistake the pilot's first workflow gate.
+- 1063602: `npx thumbgate quickstart` run without a terminal (how coding agents run it) now shows a one-line demo block on a temporary rule instead of only printing a hint. Nothing is written to the project and the demo is not counted as activation.
+- f563002: The old Railway host now 301-redirects page loads to thumbgate.ai (health check and API paths are still served), so AI search stops citing the duplicate host.
+- 2adf6b9: The request-only team pilot now sits beside Pro on the pricing page, the home page and the three Claude Code disaster learn pages. A free install in a repo with a CODEOWNERS file sees the pilot link in the 4th-rule upgrade line. `/v1/metrics/real` paidPath counts pilot link clicks, kickoff-call clicks by source and pilot form requests by source. Two tested rule packs (starter and database safety) are added under `distribution/rule-packs/`.
+- 0b775c0: `thumbgate stats` now opens with one line built from files already on disk: "This week: X blocked, Y rules created from your thumbs-downs." It prints nothing in a week with no blocks and no new rules.
+
+## 1.91.0
+
+### Minor Changes
+
+- bf55640: Add `thumbgate crypto-inventory --enable`, an off-by-default, report-only scan for quantum-vulnerable crypto (RSA, ECDSA, ECDH, hard-coded primes and curves, TLS pinning lists). One line per finding with file, primitive, risk and post-quantum replacement; findings land in the same audit trail as gate decisions.
+
+### Patch Changes
+
+- ab1f3f2: Cursor hooks run the gates engine with the same lighter options as Claude Code, the Cursor MCP check budget is 5 s instead of 2.5 s, and plain shell reads in Cursor skip the child process (fewer fail-open timeouts).
+- 3f128a4: Override path fixes from the Dec 2026 admin-override research: hard-block refusals tell the agent to stop and give the person the branch, the expected remote SHA and why, and the person runs it in their own terminal. The docs, skill and refusal no longer suggest `--force-with-lease` (the default gate denies it). `unblock holds` is refused for an agent caller and the docs say a thumbs-down hold is the person's to release. An unreadable `--ttl` is an error instead of a silent 1h. An expired override is swept and its re-lock is written to the audit log. The dashboard says when a project has no thumbs while other projects do.
+- 2f5b7ce: `thumbgate init` now ends by pointing to `npx thumbgate quickstart`, the 60-second walkthrough that shows a live block, ahead of the doctor and self-test steps. In the last 7 days only 11 of 40 installs reached a first block.
+
+## 1.90.8
+
+### Patch Changes
+
+- 6f31f95: The secret scanner no longer blocks `name=not-a-real-value-here` style assignments: a lowercase value made of stand-in words (example, placeholder, dummy, redacted, changeme, or two of your/not/here/real/fake/sample) is documentation. Passphrases, random strings and mixed-case values are still blocked.
+- 09484fe: Advisory spend-checkpoint library and CLI, not wired into any gate.
+- 81be0a9: Status line says "needs review lately" when the review list comes from the recent tail of the block log, so it no longer disagrees with the full `thumbgate effect` report.
+
+## 1.90.7
+
+### Patch Changes
+
+- 84c3c7c: Docs: README and positioning note on verifiable agent output.
+- 67d92df: Slack relay can mention agents that ignore app-written mentions (Dot) as the person, via an optional user token.
+- 253f687: Slack relay now answers human messages that carry a file attachment.
+- 9070ccc: The status line reads only the last 1 MB of the block log to stay fast, so its bypass rate could disagree with `thumbgate effect` (3 of 73 vs 10 of 740 on a 10 MB log). When it cut the log, the line now says "of recent N blocks".
+
+## 1.90.6
+
+### Patch Changes
+
+- 4c10eb4: `thumbgate effect` now says which blocking gates may cost more than they save. A gate with fewer than 5 blocks is called an early signal with no verdict. Past that, a gate that is overridden more often than its break-even rate (50% when a wrong allow and a wrong block cost the same) is flagged for review. Report only: no gate changes behavior.
+- 4bc9f00: `llms.txt` now leads with the same line as the site ("Your agent shouldn't need the same correction twice.") and drops the "self-improving firewall" and Hermes store-story copy, so AI search engines read one description instead of four.
+- 9be3d81: `paidOrders` on `GET /v1/metrics/real` now counts from one listing of completed Stripe Checkout sessions (buyer address and livemode come with each session) instead of the per-charge reconciliation that timed out in production, so the figure can be `complete: true`. One-time pack checkouts are counted, trials and 100%-off sessions are not, and refunds are not subtracted.
+- aaeaeba: `GET /v1/metrics/real` now includes `paidOrders` (`allTime`, `last30Days`, `last7Days`): a count of Stripe-verified paid orders from the owner revenue ledger. Owner, test, refunded and duplicate payments are excluded, and the response carries no amounts, emails or ids.
+- bad457a: Status line numbers now say what they count. A lesson counts as repeated only when a later thumbs-down shares its topic within 7 days, and one thumbs-down credits one showing per lesson (it used to mark every earlier showing, however old, so a corporate Mac read 76.7%). The line names the top repeat topics and the most-bypassed gates, shows thumbs ThumbGate inferred apart from yours, and labels the "not counted" figure as auto-recorded rows that are not thumbs.
+
+  The inline-interpreter secret check no longer fires on a secret-named variable that is only unset (`env -u NAME`) or on a curl outside the inline program; a secret named or piped into the program is still blocked. Gates bypassed 3+ times, half of the time or more, are listed as needing review on the status line.
+
+## 1.90.5
+
+### Patch Changes
+
+- 5b52a8a: Close the one-call self-unlock of ThumbGate's own protection files. Approvals now record who made them: only the person's chat `approve <file>` (read from the hook's stdin payload, no longer from prompt environment variables) and break glass can lift the self-protect floor. The `approve_protected_action` MCP tool and `POST /v1/gates/protected-approval` still record approvals for ordinary protected files, but those approvals do not unlock gate config, learned-rule stores, hook scripts or agent settings. `satisfy_gate` can no longer set the break-glass condition, `governance-state*.json` joins the protected files, a person approval no longer covers a shell command that writes a floor file, and the export tools refuse output paths that are gate config or learned-rule files. An agent that runs arbitrary code in your user account, and `thumbgate break-glass` run from a shell, are not covered by this change.
+- 52ee76e: Break glass is now the person's to open. Type `break glass: <reason>` in Claude Code chat (read from the prompt hook's JSON payload, never from raw text or environment variables) or run `npx thumbgate break-glass` in your own terminal; the command now refuses a caller that has no terminal or runs inside an agent runtime. The self-protect floor also refuses an agent's Bash call that runs `thumbgate break-glass`, `breakglass`, `hook-auto-capture` or `cursor-prompt` in the common shell forms (wrappers, package runners, `bash -c`, path-prefixed binaries), a child `claude -p "break glass: ..."` call, or an interpreter one-liner that calls `breakGlassEmergency(`. This closes the shell-run break-glass route that the previous release left open. It does not stop an agent that writes and runs its own script as your OS user; that needs a grant store the agent cannot write.
+- 5bee8a9: Make the reworded-command claim match the real behavior on every surface: the next identical command and some rewordings are flagged (14 of 20 in the repeat-mistake benchmark, as warnings), and others get through. The coverage table caption now says which npm version its rows were last checked against.
+
+## 1.90.4
+
+### Patch Changes
+
+- 9a8779a: The local dashboard opened by the statusline now reads the whole account store, so the all-projects page shows a card for every project instead of only the folder it was launched from. When no project has a git remote, folder-named projects with activity get cards too, and an empty account says so.
+
+## 1.90.3
+
+### Patch Changes
+
+- acf5135: The local server started on "localhost" now answers on both 127.0.0.1 and ::1, so a bookmarked http://127.0.0.1:3456/dashboard keeps loading after an update.
+
+## 1.90.2
+
+### Patch Changes
+
+- 2f157bb: Fix four field-report bugs: thumbs-down warnings no longer claim a call is held when it runs; probe-storm ignores ThumbGate's own advisories and read-only calls; lessons are not attached to read-only commands and health-check reads with a harmless header are not egress; a person's feedback is never pruned by the contradiction check. Adds a field-report replay suite that is a required check before npm publish.
+
+## 1.90.1
+
+### Patch Changes
+
+- 10b92c4: Local dashboard: project cards show a tidy stat grid with long names truncated, hide empty projects, skip zero-valued tiles, and the marketing banner is gone.
+
+## 1.90.0
+
+### Minor Changes
+
+- e888495: The audit log is now a hash chain: every new line in audit-trail.jsonl carries prevHash and entryHash. `thumbgate audit-verify` re-walks it and exits 1 if a line was edited, deleted, inserted or reordered. Honest limits: truncating the end of the file, or rewriting the whole file with a fresh valid chain, is not detected. Lines written before this version are skipped as legacy.
+
+### Patch Changes
+
+- 1db039e: Add a learn page that maps the principles in Anthropic's Zero Trust for AI Agents guide to what ThumbGate does today: covered, partial or not covered, with the source file for each claim. It says which chapters were read and implies no endorsement.
+- 26c0d16: The tool-result scan (web fetch, web search and MCP results) now also warns when a result holds credential-looking values. Warn only: the result is not rewritten, the log records the tool and the kinds of secret and never the values, and `THUMBGATE_SECRET_SCAN=0` turns it off. Bash, Read and other local tool results are not covered by this hook.
+
+## 1.89.0
+
+### Minor Changes
+
+- 9ff9f37: `npx thumbgate blocks --notify` posts new blocks once to an incoming webhook (`THUMBGATE_BLOCK_WEBHOOK`: Slack, Discord, Teams or any https URL), so a team hears about a block without opening a report. It sends gate ids, tool names, counts and open or closed only, never the command; `--dry-run` shows the message and sends nothing.
+
+### Patch Changes
+
+- 8fd7d07: The hosted dashboard now counts the same thumbs as the status line. The device stamps its own verdict (the one counter) on each pushed row, so legacy MCP captures the machine counts are no longer dropped from the account. The status line, `thumbgate stats`, the MCP `feedback_stats` tool and the dashboard name their scope the same way (this project, this machine, account) and print what was left out.
+- 32e4314: Hook timeout no longer blocks ordinary edits: the product name is not treated as agent config, the default time budget is 4000 ms, and a config-touching call that times out passes the hard-block floor with a loud warning. Strict mode still denies; secret, catastrophic and self-protect blocks stay hard denies.
+- ea0d12d: New learn page: where a pre-action check fits in the 13-step agent-building plan Anthropic published (acceptance criteria, shadow mode, regression evals), and what ThumbGate does not cover.
+
+## 1.88.0
+
+### Minor Changes
+
+- 085ffa6: Every refusal ends with one `thumbgate-hold:` JSON line (reason, matched text, whether the agent can clear it, safe next step, human approve line). `thumbgate holds --json` lists held steps and `thumbgate holds wait <id>` marks one waiting so the agent finishes other work.
+- c828cc5: A thumbs-up now says what it changed: it releases held steps, pre-approves the same safe action next time (opt-in `auto-approve on`, never for rm, force-push, publish or secret actions), or says why it is stored as a lesson only. Each effect is logged; `thumbgate auto-approve effects` and the recap show them.
+
+### Patch Changes
+
+- 4c07370: Hard-block messages now say why the command is refused and what to do instead (force push, rm -rf, and the self-protect gates for config, env, hooks and kill). A new contract test fails if a default hard block ships without both.
+- 6f91c17: `thumbgate capture --feedback=down` now attaches the last command the hook recorded (or `--command`), so a CLI thumbs-down builds a gate that matches the command instead of the typed words.
+- bdef9d2: Correct the dejavu-gates comparison: the failure learner is on main but not in npm 1.86.0.
+- 332915e: Funnel install-version summary now also reports installs that have the silent updater (1.73.0+) and, of installs seen in the last 7 days, how many run the current release, so "0 on current" is not read as "updates are broken".
+- 5b49d6a: Make the homepage line that says what Pro adds ("Free remembers 3 lessons. Pro remembers all of them.") larger and easier to read, following Orion's session-replay review. No copy change.
+- 40da2f0: Pricing page: a Free card now sits above the Pro card, so the two plans are side by side with the Free vs Pro table below.
+- afb97d3: `thumbgate effect --receipts` now names the correction that came back most often as "Fix first", so you fix the most common mistake before the most recent one.
+- 884b9fe: Site audit round two: Free and Pro now sit side by side on the homepage, with the rule states (saved, active and warns, active and denies, inactive at plan limit) spelled out under the coverage table. The Stop-hook section became one line. Install and onboarding pages share the homepage header, logo and green action color. Code text is at least 14px and FAQ toggles point at their answers. Google Analytics now starts with analytics storage denied for every visitor and turns granted only after Accept on the banner; the privacy page says so.
+
+## 1.87.0
+
+### Minor Changes
+
+- b7604c4: Learn from commands that keep failing, with no thumbs needed. `scripts/failure-signature.js` gives a shell command a stable signature (wrappers unwrapped, chains split, directories, numbers and hashes dropped, inline code fingerprinted, generic and diagnostic commands flagged) and `invokesProgram()` matches the program a command runs, so `cat ./deploy.sh` no longer looks like `bash ./deploy.sh`. `scripts/observed-failure-learner.js` counts failures across sessions and, after 3 failures in 2 sessions, adds a reminder beside the error the next time the same command fails (advice only, never a block by default). A gate heals after 3 successes, retires once taught, demotes when it keeps failing after the gate, and expires after 60 days. `THUMBGATE_OBSERVED_FAILURES=off` turns it off. The pre-tool step (`evaluate()`, a firmer note on a same-session retry, the `# thumbgate:proceed` override and the opt-in deny) is built and tested but not connected to the PreToolUse hook yet.
+
+### Patch Changes
+
+- 0178b51: Add an honest /compare/dejavu-gates page: what dejavu-gates does (read from its own npm package), where it is ahead on learning from failures, and where ThumbGate's thumbs-down signal differs.
+- f37e15a: Add `thumbgate freehand-gate` and `thumbgate init --agent freehand`: ThumbGate's denials (catastrophic commands, secrets, held actions) as a `pre_bash` hook for the Freehand agent harness. Warnings are not shown in Freehand, and ThumbGate is not affiliated with Microsoft.
+- 4797128: The host enforcement matrix now reports what the fail-mode probes see today: Claude Code's gate-check denies a call it cannot read, and Cursor's plugin hook allows a harmless command when ThumbGate does not answer in its time budget while still denying catastrophic ones. The page, README block and docs/host-compatibility.md were regenerated, and the notes under each row follow the probe result instead of fixed text.
+- ab476f4: Add a learn page for people building on the Claude Agent SDK or Mastra: how the two adapters put a rule check in front of every tool call, what they do not do, and how they sit next to human approval.
+- aaea8f5: `thumbgate recap` now shows rule stability: for each gate, whether it held or was overridden across the last 5 sessions it fired in, labelled stable, mostly-stable, noisy or too-early, so you can see a rule is steady before promoting a warn to a hold. Reporting only; no gate behavior changes.
+- 028c0fe: Ship scripts/git-hook-installer.js, which the plugin hooks load through cloud-setup, and keep the package-size ceilings and landing-page test in step with main.
+- 6139e6b: Site audit P0 fixes: the hero no longer promises that reworded commands are caught, the homepage and the in-browser tester show one install command, the tester runs the sample when the box is empty and its summary counts "warned" once, the coverage caption no longer pins a stale npm version, the final Get Pro button matches the nav buy button, the footer drops the doubled "Listed on" and the garbled dashboard link, "launch list" becomes "release notes", and the /demo lede stops promising a mistake never repeats.
+- 0e2b063: Site audit P0 round two: the coverage table now says a command you thumbed down gets a Warning by default and is Denied in strict mode (matching the pricing and demo pages and the gate code), the homepage describes the uninstall command that shipped (with a plain list of what init changes), the install page drops marketplace-submission notes, the Team pilot link and the tester placeholder meet 4.5:1 contrast, and the hero's "Watch it block rm -rf" waits for the tester to load before running the sample.
+- eb332e8: Homepage: add a "Auto mode guesses. ThumbGate remembers." block next to the tester (learned from your corrections, same answer every time, plain files you own, and what it does not replace), and turn the Stop-hook heading into a plain line so the page keeps eight sections.
+
+## 1.86.0
+
+### Minor Changes
+
+- 119f4df: `thumbgate effect --receipts` lists each thumbs-down correction from the last 30 days and says whether it came back (a later thumbs-down named the same mistake), had no repeat yet after its lesson was shown again, or could not be matched. `thumbgate blocks` and `recap` now report quick overrides: blocks overridden within 10 seconds, with the median. The log does not say whether a person or the agent overrode, so both are signals to look at, not proof.
+- 85ab34d: Add `thumbgate forget <id|text>`: forget a lesson and everything built on it (thumbs, memory records, lesson database rows, lesson wiki entries and the exported skill). Dry run by default; `--apply` needs an interactive terminal and a typed confirmation, and leaves a tombstone of hashed ids only. Idea from Axel Labs Mynd.
+- 380cf35: `thumbgate recap` now ends its counts with an "immune balance" line: thumbs-down seen, blocks that held, and false blocks, with a plain read of over-blocking, weak response or balanced. It is an analogy over numbers the recap already had, and the thresholds are printed so you can recompute the verdict.
+- ae8dd77: `thumbgate recap` now shows how many of the commits in the window were reverts, counted from commit subjects that start with "Revert". It reports the count only, with no claim about cause.
+
+### Patch Changes
+
+- cc3a126: Add an optional capture-only API key (`THUMBGATE_CAPTURE_KEY`, 24+ characters) that opens only `POST /v1/feedback/capture`, so a hosted relay such as the Slack thumbs function can record feedback without holding the admin key.
+- b467015: Homepage hero now reads "Your agent shouldn't need the same correction twice" and says ThumbGate enforces the corrections Claude's memory remembers. It claims reworded matches are checked, backed by the 14 of 20 benchmark result.
+- e93f442: `npm run bench:hooks -- --receipt=<dir>` writes a hook-latency proof packet (the exact calls, first/p50/p95/max for every figure, SHA256SUMS), and `--verify=<dir>` re-checks it. Idea from the Axel Labs run receipts.
+- ae4a1b6: Pilot page: add a plain "probably not for you if" section and soften the footer to say catastrophic actions are refused and others are flagged.
+- 5357813: Fix `npm run revenue:truth` falling back to local data and blaming a stale operator key: the hosted billing summary (about 32s for lifetime) now has a 45s timeout instead of 15s.
+- f1109a7: Add opt-in Slack 👍/👎 buttons under gate alerts (`THUMBGATE_SLACK_FEEDBACK_BUTTONS=1`), so a click on an alert records feedback through the Slack thumbs function. The Slack thumbs function now answers Slack at once and finishes the capture in the background, because Slack drops a click that is not answered within 3 seconds and the capture call took about 5.
+- a661858: Soften the homepage lede: ThumbGate "checks" a corrected command and flags most rewordings, instead of "enforces ... even reworded". A learned rule warns by default.
+- 9f2aaaa: Hosted dashboard sync: the hook-run `sync auto` no longer reads the `.thumbgate` store of whatever folder it starts in. Only a manual `sync push` or `sync login` includes the current project's store, so employer or client repos are never uploaded by a background run.
+- e4e0b02: Keep the ChatGPT adapter's OpenAPI copy in sync with the new `reason` field on feedback capture, which fixes the adapter proof that blocked the Codex plugin publish.
+- 9f2aaaa: Hosted dashboard sync: `thumbgate sync purge` removes every row this account's devices pushed to the hosted dashboard, so a sync that took in the wrong rows can be undone and re-sent clean. Local logs are never touched.
+- c5bf659: The silent self-update now counts its one-hour safety wait from the moment npm published a release, not from the moment your machine first noticed it. A machine that checks hours after a release installs it on that check, so installs stay on the newest version without waiting a second hour.
+- a760266: Add `thumbgate why-blocked`: explains the newest recorded block as a short, checkable trace (the rule, the exact text it matched and where, whether a separate checker agrees, and the next step), prints a receipt with `--json`, and re-checks a saved receipt with `--verify`. Report only; no gate changes.
+
+## 1.85.0
+
+### Minor Changes
+
+- 14237a3: A learned rule now also catches the same command written another way: flag order, `yarn x` for `npm run x`, `cd dir && node f.js`, `npx` and `sudo` wrappers, quoting and case, `-a` for `--app`, `del` for `delete`. A match needs every token of the learned command, so a different branch or environment never matches. On the repeat-mistake benchmark, rewordings noticed went from 2/20 to 14/20 with 0 false alarms; they still warn unless `THUMBGATE_THUMBS_DOWN_BLOCKS=1`.
+- e932c67: Anonymous usage pings are now off until you turn them on with `thumbgate telemetry on` (or `THUMBGATE_TELEMETRY=1`). `thumbgate telemetry status` shows the state, `thumbgate telemetry off` turns it back off, and `THUMBGATE_NO_TELEMETRY=1` or `DO_NOT_TRACK=1` still win over everything. Every sender (CLI ping, activation events, first-block events, update check, feedback ping) reads one shared answer.
+- 8b915ce: The dashboard footer now shows how helpful your lessons have been: the share of 👍 votes across lessons that were voted on, with the up and down counts. Also adds the Netlify route a Slack app can use for 👍/👎 on agent messages (`/hooks/slack-feedback`, off until its signing secret and an API key are set on the Netlify project): a click is recorded through the capture API, and a 👎 gets a one-tap reason picker.
+- 7546b7e: A thumbs-down can now carry a one-tap reason (`reason`: wrong-action, bad-output, ignored-instruction, unverified-claim, unsafe, other) on `capture_feedback`, `POST /v1/feedback/capture` and `thumbgate capture --reason=`. With no typed words the reason becomes the lesson's "what went wrong", sets decision vs execution, and is stored on the event as `reason:<code>`. Also adds Slack building blocks (`scripts/slack-feedback.js`): the 👍/👎 `feedback_buttons` block, Slack signature check, and click-to-feedback mapping. No Slack route is wired yet.
+
+### Patch Changes
+
+- c802d9f: The demo page now says what the shipped hooks do: a thumbs-down warns on the next try by default and refuses only with `THUMBGATE_THUMBS_DOWN_BLOCKS=1`. Checked by replaying the real hooks (default install: warning, command still runs; with the setting: deny).
+- 1696390: Fix: the one-time Pro question no longer disappears now that usage pings are off by default. It is skipped only after an explicit no (`thumbgate telemetry off`, `THUMBGATE_NO_TELEMETRY=1`, `DO_NOT_TRACK=1`); the answer is the person's own typed message, sent once.
+- d86174a: `thumbgate recap` now has an Oversight line: how many blocked calls were not retried and allowed within the one-hour outcome window, how many were allowed after a block, and a SHA-256 digest of the block rows that a reviewer can recompute from the audit log.
+- 9ced956: The sitemap now lists /pilot, the one team offer, so crawlers and answer engines can find it.
+- cd9aa79: The VS Code marketplace listing now links to thumbgate.ai and no longer shows maintainer publishing notes (moved to docs/IDE_MARKETPLACE_DISTRIBUTION.md).
+
+## 1.84.0
+
+### Minor Changes
+
+- 2283914: Sync your machine to the hosted dashboard, opt-in and signed-in only. `npx thumbgate sync login` prints a code you approve in the signed-in browser; it then backfills your feedback, lessons, blocks and warnings, and the session-start and prompt hooks keep them current (one push per 10 minutes at most). Only redacted summaries leave the machine: no tool inputs, commands, chat windows or file paths, and stores on the excluded list are never read. `sync status` shows what is linked, `sync logout` unlinks, `THUMBGATE_HOSTED_SYNC_UP=0` turns the hooks off. The empty hosted dashboard now says how to link a machine. Before this, the hosted dashboard showed 0 feedback for an account whose laptop held hundreds of events.
+
+### Patch Changes
+
+- eb73a87: Say one thing about the team pilot everywhere: a 14-day, request-only pilot with no dollar figure, matching /pricing and /pilot. The demo, install page, CLI help, outreach text and generated pages said a 30-day pilot or "$500".
+- 1b6e622: Add a repeat-mistake benchmark script (kept out of the npm package) that replays a thumbs-down through the real hooks and reports how many exact and reworded repeats a learned rule catches.
+- 800cfd4: Close the open code-scanning alerts (product-facts regex and escaping, test URL checks) and make two gate messages say what the gate does: the deploy force-push block also denies `--force-with-lease`, and freeze mode blocks every edit.
+
+## 1.83.7
+
+### Patch Changes
+
+- 4a85831: Pricing page keeps CLI attribution: a visitor sent from the CLI (utm_source=cli) now has that source on every pricing ping and on the Get Pro links, so pricing-page checkout clicks count in the CLI funnel's cliCheckoutClicks instead of showing as organic.
+- e10161b: README: new "A feedback loop, not a black box" section that says what stats, effect, recap, improve and the Pro DPO export do today, and states plainly that ThumbGate does not retrain your model or analyze text sentiment. Adds docs/positioning/2026-12-agent-feedback-loop.md.
+
+## 1.83.6
+
+### Patch Changes
+
+- c954889: `thumbgate lesson-consolidate --all-projects` checks every lesson in the store, including old lessons saved before project tracking (no `projectKey`), which the default project-scoped pass never sees. On one real store 781 of 793 lessons were unkeyed, so the pass reported 0 lessons checked.
+
+## 1.83.5
+
+### Patch Changes
+
+- e77e326: Every refusal now ends with one line naming the gate and the exact `npx thumbgate unblock` command, or says no override exists.
+- d22a56c: The background version check is quiet now. When the installed runtime is already on the latest release, one small conditional request to npm's public `latest` page answers "unchanged" and nothing else starts: no npm process, no install lookups. Only a changed release (or one still cooling down) runs the full check. The Claude app usage bar also reads the public version at most every 30 minutes instead of every 5.
+
+## 1.83.4
+
+### Patch Changes
+
+- ef1ee0b: `thumbgate lesson-consolidate` now reports the repeat-miss rate per rule (worst five in the text report, top ten in `--json` as `rules`) and plans never-shown rules for demotion: a thumbs-down lesson older than 30 days that was not injected once, while the injection log covers 30 days, is demoted as `dead:never-shown-<days>d`. Backups and `--apply` behave as before.
+- dbba8ec: The session-start risk pause counts only the thumbs-down given in the current project, so work in one repo no longer opens with a pause about another repo's mistakes.
+
+## 1.83.3
+
+### Patch Changes
+
+- 545745a: A chat reply sent as the person no longer needs an evidence file when it is one of a short closed list of acknowledgements ("Thanks", "Thanks, will do", "On it", "Got it", "I'll take a look"), sent through a Slack, Teams or Microsoft 365 chat tool with at most two routing ids in known id formats. Any other text, number, status word or extra field still needs the file.
+- e0876ea: The claim parser reads one sentence at a time, so a claim no longer drags in the sentence before it, and a claim with no verifier is reported as unverifiable and not blocking.
+- 3884d08: The Cursor plugin hooks no longer block work when ThumbGate is slow. They use the installed runtime first (npx only as a last resort, with --prefer-offline, so no npm registry check on every call), give each call a 4 second budget, and on no answer allow everything except catastrophic commands.
+- aea10ba: Fix the hook-lexical-lessons test: per-call lessons are off by default since 4 Dec 2026, so the test turns them on with THUMBGATE_HOOK_LESSONS=1.
+- 4410f6f: The pricing page now sends its offer and checkout clicks to Google Analytics 4, so click counts there match the first-party numbers.
+
+## 1.83.2
+
+### Patch Changes
+
+- 94cc05c: ask_nemotron only accepts free Nemotron model ids, so the server key cannot be used for paid inference.
+
+## 1.83.1
+
+### Patch Changes
+
+- e2ea8af: thumbgate nemotron: --send=false stays a dry run, flags missing a value and bad --max-tokens are rejected, and provider error text is redacted before it is shown.
+
+## 1.83.0
+
+### Minor Changes
+
+- 3110ec4: New MCP tool ask_nemotron: agents ask NVIDIA Nemotron one question (free via OpenRouter or NVIDIA NIM). Dry run by default; the prompt is redacted first.
+- cfc8fb5: New `thumbgate nemotron "<prompt>"`: one chat call to an NVIDIA Nemotron model so an agent can use it for inference. It uses `NVIDIA_API_KEY` (build.nvidia.com), then `OPENROUTER_API_KEY` (free Nemotron models), then any OpenAI-compatible endpoint. Dry run by default; nothing leaves the machine without `--send`, and secrets are redacted first.
+- 9cb8a41: `thumbgate rule-audit --send` now uses NVIDIA Nemotron on build.nvidia.com when `NVIDIA_API_KEY` is set (SubQ and a custom endpoint still win), so the audit runs on a free developer key. The key is read from the environment only. Dry run stays the default.
+
+### Patch Changes
+
+- c6199e6: Rule audit now strips reasoning blocks, finds the JSON object inside prose and retries once when a model reply is not JSON.
+- 91a108d: `thumbgate rule-audit --send` can now use free NVIDIA Nemotron models on OpenRouter when `OPENROUTER_API_KEY` is set (SubQ, a custom endpoint and `NVIDIA_API_KEY` still win). The weekly audit workflow passes both keys when present.
+
+## 1.82.0
+
+### Minor Changes
+
+- c2b8c85: New `thumbgate brief "<task>"`: a pre-task packet with the lessons that fit the task and your pinned rules, so an agent reads what ThumbGate already knows before it starts. `thumbgate brief pin "<rule>" --must-match file:regex` pins a rule with a check against the code, and `thumbgate brief verify` exits 1 when a pin has drifted from the code. Read-only apart from the pins file, secrets redacted.
+
+## 1.81.0
+
+### Minor Changes
+
+- 89c5543: New `thumbgate recap`: a shareable markdown summary of the last 7 days (or `--since`) for a standup, PR comment or handoff. It lists blocks and false blocks, the lessons captured from thumbs, and the git commit each block happened around. Read-only, secrets redacted, nothing added to the PreToolUse hook.
+
+### Patch Changes
+
+- aa150b0: Homepage hero now matches 1.80.0: one thumbs-down warns the agent with your reason (it no longer says Claude Code "will not run it again").
+- f834922: The /lessons app page is now noindex, so search engines index the guides and learn pages instead of an app screen.
+- c39f8b0: Welcome emails (signup, newsletter and Pro trial) now end with a concrete offer: reply with the mistake your agent keeps repeating and we write the gate for you.
+
+## 1.80.0
+
+### Minor Changes
+
+- e1d7c16: Faster, quieter gates from a team's field report (4 Dec 2026). Read-only calls (`Read`, `Grep`, `ls`, `git log`) skip the engine: 129 ms to 36 ms median per call. The PreToolUse check has a 1.5 s budget; past it, only the hard blocks decide (under strict mode, or for a change to the agent's own config, it denies instead), so a slow check never stalls a send, commit or push. Cursor's MCP gate gets a 2.5 s budget of its own; past it the hard blocks decide, and the hook stays fail-closed, so a hang still ends in a block, not a send. A thumbs-down is now a note by default instead of refusing the next similar call (`THUMBGATE_THUMBS_DOWN_BLOCKS=1` brings refusals back). Deploy and completion checks now look at what the turn ran, not at words, so quotes and "nothing was deployed" no longer fire. Lessons go in once per prompt, scoped to the project, and a lesson the same mistake follows 3 times is retired. Every block writes one line to `~/.thumbgate/blocks.log` (`thumbgate blocks --log`). The IDE extension now installs on Cursor's VS Code base (`engines.vscode ^1.96`). Hard blocks (self-protect, secrets, force-push) are unchanged.
+
+### Patch Changes
+
+- 6787ce6: Dashboard no longer flashes a signed-out "Sign in to ThumbGate" bar or a "memory-log.jsonl · 0 B" footer while a signed-in session is still loading. It shows "Checking your session…" until the session check answers.
+- 570c56e: Homepage gets a launch-list form (email plus an optional "what did your agent last do that you had to undo?" answer), posting to the new `/api/launch-list` alias of the existing signup endpoint, which now stores that answer.
+- f292ec9: The meta-agent Stop hook now runs only when the feedback log changed since its last run, and never makes an LLM call when there are no recent failures. The EGM prompt hook injects each guidance block once per session instead of on every prompt. Both cut repeated token spend at every agent turn.
+
+## 1.79.2
+
+### Patch Changes
+
+- ef58641: `thumbgate init` now ends by telling you to run `npx thumbgate doctor` first, which prints `Overall: READY` when the hooks are wired, then the feedback self-test. The README Quick Start already said this; the CLI's own "NEXT" box pointed only at the self-test, so almost nobody ran `doctor`.
+
+## 1.79.1
+
+### Patch Changes
+
+- 41efd29: `thumbgate init` now asks one optional question in an interactive terminal: "What would make ThumbGate Pro worth $19/mo to you?" Enter skips and it is never asked again. The answer goes out as an anonymous telemetry ping (install id plus the text). `npx thumbgate pro-ask` answers it any time. Never asked in CI, without a TTY, for Pro installs, with telemetry off, or with `THUMBGATE_NO_PRO_ASK=1`.
+- 21fc737: New opt-in, warn-only check for risky package installs. Set `THUMBGATE_RISKY_INSTALLS=1` and ThumbGate warns (never blocks) when an agent installs from a git URL, web address or archive file, points npm or pip at a non-public registry or index (dependency confusion), turns on install scripts for every dependency, or installs system-wide with sudo or `--break-system-packages`. Lookalike package names and `curl | sh` were already flagged by built-in checks.
+
+## 1.79.0
+
+### Minor Changes
+
+- 6e4e7ef: New `thumbgate linear` command for Linear's "Work on issue" menu. `thumbgate linear install` writes the Custom script entry in `~/.linear/coding-tools.json` (it will not replace another tool's entry without `--force`). When you pick Work on issue > Custom script, `thumbgate linear open` looks up ThumbGate lessons that match the issue, puts them in front of Linear's prompt, and starts Claude Code (or `--agent=codex`, or `THUMBGATE_LINEAR_AGENT`) in the issue's work directory. The lessons are context; blocking still comes from the ThumbGate hooks in the agent.
+
+### Patch Changes
+
+- c790075: Approval gates in strict mode now show Claude Code's own permission prompt, so the person approves a held call with one key instead of reading a deny log line. Only where Claude Code shows that prompt to a person (not in bypass mode, autonomous runs or other agents); `THUMBGATE_APPROVAL_PROMPT=0` keeps the old deny.
+
+## 1.78.0
+
+### Minor Changes
+
+- 0c6bfee: New warn-only check `cloud-metadata-ssrf`: a Bash network command or fetch tool that reaches cloud instance metadata (169.254.169.254, ECS/EKS credential endpoints, metadata.google.internal, fd00:ec2::254, Alibaba, Azure WireServer), any link-local address, an IP written in a disguised form (2852039166, 0xa9fea9fe, ::ffff:a9fe:a9fe), or a DNS-rebinding name now gets a warning naming the decoded address. Ideas taken from Perplexity's write-up of an autonomous AI attacker. Block it with `THUMBGATE_HARD_BLOCK_GATES=cloud-metadata-ssrf`; turn it off with `THUMBGATE_METADATA_CHECK=0`.
+- d071a4c: New warn-only check `probe-storm`: when one session's tool calls keep getting refused in a short window (an agent probing for a way past the guardrails, the pattern in Perplexity's write-up of an autonomous AI attacker), ThumbGate warns once with the count instead of letting the run grind on silently. See docs/designs/2026-12-03-probe-storm.md for the thresholds and how to turn it off.
+
+## 1.77.1
+
+### Patch Changes
+
+- 28e7343: Cursor shell gate no longer blocks every command when its check is slow or its runtime is broken. The check now runs under a 6-second budget (`THUMBGATE_CURSOR_GATE_BUDGET_MS`), well under Cursor's 10-second hook timeout. If it cannot finish, or a native module such as better-sqlite3 does not load, every call that blocks by default (catastrophic commands, secrets, self-protect, money, holds, protected-branch pushes and blocks earned from your own thumbs-down) is still denied, strict mode denies, and anything else is allowed with a warning that names `npx thumbgate doctor`. The runtime auto-update now rebuilds better-sqlite3 after an install that had to skip scripts, and refuses to swap in a runtime whose native modules stop loading compared with the current one, or whose Cursor check does not answer a plain allow.
+
+## 1.77.0
+
+### Minor Changes
+
+- 3492e67: Mastra adapter: `ThumbGateProcessor` checks every Mastra tool call against your ThumbGate rules before it runs (blocked calls retry the step with the reason) and scrubs secrets and injected instructions from tool results.
+
+### Patch Changes
+
+- 6465263: thumbgate.ai/setup-prompt.md: a page you paste into a coding agent so it installs ThumbGate, checks the wiring and proves one block.
+- 9f13e83: The skill exported by `thumbgate wiki --skills` now opens its description with an imperative trigger ("Use when a task runs or edits any of: ...") instead of a generic summary. FrontierMemory 1.0 (Letta Research) found agents load skills with imperative trigger descriptions far more often.
+
+## 1.76.0
+
+### Minor Changes
+
+- dc3dc66: New `thumbgate log`: query ThumbGate's raw logs directly instead of only the lessons distilled from them. `describe` lists the three tables (feedback: every thumb as captured; lessons: what was written from them; decisions: every gate allow/warn/deny on a tool call) with columns, row counts and date range; `search <terms>` gives ranked full-text matches with table and row number; `read <table> <seq> [--to N]` prints the verbatim records around a match; `query "<SELECT ...>"` runs read-only SQL, with a `json` column on every table for `json_extract()`. Read-only and local: the logs load into an in-memory SQLite database per call, only single read-only statements run, text is secret-redacted, and only this project's rows are read unless `--all-projects`. Idea from Hatchery's "The bitter lesson for agent memory", which found agents that search their verbatim event logs at query time match or beat memory systems that compress experience up front.
+
+### Patch Changes
+
+- f25bdbc: Lesson wiki: a thumbs-down and a thumbs-up on the same command no longer both land in the exported skill as "don't" and "do". The older of the two entries is marked contested, linked to the newer thumb that contradicts it, and left out of `.claude/skills/thumbgate-lessons/SKILL.md` until that thumb is retired (on a tie the mistake stands). `thumbgate wiki` reports contested entries and flags any that a gate still enforces; gates themselves are not changed. Idea from Hatchery's "The bitter lesson for agent memory" (cached memories keep links to their source events and are invalidated by a newer contradicting event).
+
+## 1.75.1
+
+### Patch Changes
+
+- fd21cd1: Local dashboard pages no longer link the hosted-only funnel script, so a fresh npm install shows no strict-MIME console error on the Lessons page.
+
+## 1.75.0
+
+### Minor Changes
+
+- 9cc9d0e: New `thumbgate wiki`: a lesson wiki between raw thumbs and the rules built from them (WikiSkill, arXiv 2608.27454). It merges thumbs and recovered failures (a failed command the agent fixed the same way in 2+ sessions) into one entry per mistake or practice, so a second thumbs-down on the same command or in similar words updates the existing entry (revision, history, repeat count) instead of becoming another rule. Each entry keeps the mistake and the person's correction apart, runs the Goldfish check, links the gates that enforce it, and keeps a person's notes across rebuilds. `thumbgate wiki --skills` compiles the proven entries into a Claude Code skill at `.claude/skills/thumbgate-lessons/SKILL.md` (`--skills=agents` or `all` for `.agents/skills/`), so agents and models that load skills get the lessons even where ThumbGate's hooks don't run. Opt-in: nothing runs until `thumbgate wiki` is run once; after that each captured thumb and each session start keep the wiki and the exported skill current (`THUMBGATE_LESSON_WIKI=off` stops it). Blocking is unchanged.
+
+## 1.74.1
+
+### Patch Changes
+
+- 4041e54: Lessons shown before a tool call now carry one concrete example: when a lesson recorded the action that earned its thumbs-down (the command, tool input or file), the "Past mistakes" and "Recent mistakes" blocks add it as an indented `✗ thumbed down:` line under the fix. Lessons without a recorded action read as before. The line is cut at 100 characters, travels with its lesson through the 2-lessons-per-call cap, and is never shown when it holds an email, phone number or street address that is not already in the current call. Idea from arXiv 2611.40122 ("Video models are in-context learners"): a rule stated in text alone did worse than the same rule with one example.
+- Re-release of 1.74.0, whose npm publish stopped at the package size check (the size cap is raised in #5640). Same changes as 1.74.0.
+
+## 1.74.0
+
+### Minor Changes
+
+- 96cc185: `thumbgate lesson-consolidate` now also finds lessons that do not change behavior: a lesson shown at least 3 times where the same mistake came back after at least half of those showings. They are listed with `ineffective:<repeats>/<shown>`, the report shows repeat mistakes per 100 lessons shown now and over the remaining lessons, and `--apply` demotes them (after a backup, nothing deleted) so they stop taking context.
+- fca1734: Two false blocks from field use are fixed. The commit secret scan no longer waits on git's file-system monitor or `index.lock` (it runs with `core.fsmonitor=false` and `GIT_OPTIONAL_LOCKS=0`), caps all its git calls together at 20 s on top of 10 s each (`THUMBGATE_COMMIT_SCAN_MS`, at most 50 s), so it cannot outlast the hook time-out, and when it cannot finish the refusal says so and names every cause (error code, time, git subcommand, whether the folder exists) with advice that fits (literal path, smaller commit or retry), instead of telling the agent to remove a secret (#5622). A scan that did not finish still refuses the commit, and a lone commit into a `~user`, glob or brace folder is now scanned instead of skipped. `self-protect-kill` no longer runs past `;`, `&&` or `|` into a later command that only mentions `~/.thumbgate`; kills of ThumbGate through `$(...)`, backticks, quotes, a backslash-escaped `|` or a line continuation are still caught.
+- 96cc185: `thumbgate gate-stats` now shows refusals and warnings from the project's decision log, per gate: "Refused (the tool call did not run)" and "Warned (the call ran with a note)", for the last 24 hours (`--hours N`) or one session (`--session <id>`). A gate's name inside lesson or warning text is a mention, not a refusal, and is never counted.
+- 2a22fca: One budget for lesson text across every hook (#5623). A lesson already shown in a session is not shown again by another hook (the plugin hook, `gate-check`, the prompt hook), lesson text is capped at 1,200 characters per call and 24,000 per session (`THUMBGATE_CONTEXT_BUDGET`, `off` to turn off), and after a compaction the session can see its lessons again. Refusals and gate warnings are never trimmed. A replay modelled on the reported session (673 blocks, about 228,000 characters) shows 97% less text with every matching lesson still shown once. Lines that point into a folder under your home that no longer exists are dropped, and `thumbgate lesson-drift` / `lesson-consolidate --apply` now catch lessons that send agents to such a folder (#5624).
+
+### Patch Changes
+
+- Review follow-ups to #5636: `gate-stats` counts a denial as a refusal only when the current enforcement mode keeps it (warn-by-default turns most denials into warnings, so those count as warnings), reads up to 64 MB of the decision log and says when it read less, and `lesson-consolidate` credits each thumbs-down to the one nearest showing of a lesson within a week, so one late mistake cannot demote a lesson that worked.
+
+- 6a3b766: Homepage footer shows the version published on npm, not the unpublished repo version.
+
+## 1.73.1
+
+### Patch Changes
+
+- b16424c: The PreToolUse hook is about 3x faster. Each tool call starts a fresh Node process, and dense lesson retrieval loaded the local embedding model (onnxruntime) on every call just to embed the query: about 340 ms of gate-check time on a real Mac, hook p95 1,157 ms. `thumbgate gate-check` now ranks lessons lexically (the same path used when no embedder is installed), so relevant past mistakes are still shown. Set `THUMBGATE_HOOK_DENSE_LESSONS=1` to bring dense recall back in the hook. The MCP server and other warm callers keep dense retrieval.
+
+## 1.73.0
+
+### Minor Changes
+
+- cfeecf3: Opt-in lesson dose experiment (`THUMBGATE_LESSON_DOSE=on`, or a list such as `1,3`). Each session is shown 1, 2 or 3 prompt lessons, picked by a hash so the session keeps its dose. The top lesson is the same at every dose, so `thumbgate effect` can say whether showing more lessons beside it cuts repeats, makes no difference, or starts to interfere, with the best dose, the fewest lessons that do as well, and the change per doubling. Off by default. Borrowed from arXiv 2611.40122 ("Video models are in-context learners").
+- 4612bef: `thumbgate prove-blocks` re-checks every recorded block with a small checker that does not share the gate engine's code (the LCF / Isabelle kernel idea from Amazon Science's "Mathematical proof powered by AI, and no hallucinations"). A block counts as proven only when its rule's pattern, recompiled, matches the recorded command at a stated span. The report gives a proof rate, lists blocks that can no longer be re-derived (rule changed, command cut in the log), and flags proven blocks whose match runs across two separate commands as likely false blocks. Report only.
+- 6d06881: ThumbGate now learns from the agent's own fixes, not only from thumbs. When a Bash command fails and a revised command works in the same session (`npm install` fails, `npm install --legacy-peer-deps` works), the pair is recorded locally with the person's prompt and the error. `thumbgate recovery` lists them and the fixes that recur across sessions as lesson candidates, and `thumbgate export-dpo --include-recovery` adds them to the DPO file. Every DPO pair now carries `metadata.edit` (the changed span and how big the change is). Recording never blocks and can be turned off with `THUMBGATE_RECOVERY_PAIRS=off`.
+- 09693b8: Silent self-update: ThumbGate now keeps itself current with no prompts. Hooks check npm every 4 hours (was 24) in the background, install a release only after it has been `latest` for an hour, only with npm provenance and never when deprecated, self-test the new build before and after the swap, and roll back automatically if it fails. Deprecating a release on npm rolls every machine back. Older global, npx and plugin copies hand off to the self-updating runtime, so every install path runs the same newest build. After an update the next session shows one line: "ThumbGate updated to vX (was vY)." Installs retry without install scripts under npm 12's allow-scripts policy. `check-update` no longer reports a GitHub tag that npm doesn't serve yet. Off: `THUMBGATE_NO_AUTO_UPDATE=1` or `{"autoUpdate": false}` in `~/.thumbgate/config.json`.
+
+### Patch Changes
+
+- c163aaf: Status line shows "vX → Y available" when npm has a newer release (read from the background update check's cache, no network call). The homepage shows the latest npm release live, and the footer no longer labels the site build's version as npm's.
+- 6d06881: Shipped gate fixes found by a long-context rule audit and checked by hand: `db-drop-table-production` no longer exempts `DROP TABLE latest_orders` ("test" inside "latest") and matches lowercase SQL; `deploy-force-push-main` and `force-push` catch `-f`/`--force` anywhere in the push; `protected-branch-push` blocks `--all` and `--mirror`; `package-lock-reset` catches `git checkout -- package-lock.json`; `local-only-git-writes` sees through `git -C <dir>`; `git-clean-force` catches `git clean -d -f`; `mcp-sql-execute-warn` matches uppercase DDL and no longer fires on "dropdown".
+
+## 1.72.0
+
+### Minor Changes
+
+- 9e69388: Secret check: an AWS ARN no longer reads as a secret, and a call blocked only by the "likely secret assignment" heuristic can be let through once by the person. ThumbGate shows the person (never the agent) a one-time code; typing `approve S-xxxxxxxx` in chat lets that exact call run once within 10 minutes. Known-format tokens, Sonar findings and content from files or staged changes still always block. Every grant, miss and use is audited. Codes appear only in Claude Code run by a person and in Cursor's `beforeShellExecution` hook; other hosts keep the plain block. Off switch: `THUMBGATE_SECRET_APPROVE_ONCE=0`.
+
+## 1.71.0
+
+### Minor Changes
+
+- 21d38db: `thumbgate lesson-goldfish --fresh-model` (opt-in) has a zero-context model read each lesson cold and say whether a new session could act on it, the real Goldfish from Google's Elephant-Goldfish Model. Dry run unless `--send`; lessons are redacted like `export-rules`, sent in batches of 40 to SubQ or any OpenAI-compatible endpoint (same setup as `rule-audit`), and the report shows where the model and the text check disagree. Report only.
+- c880ed0: Critical mistakes block at the first thumbs-down. A directly recorded command whose own key is in a critical class (force push, `rm -rf`, `git reset --hard`, `npm publish`, secret reads, SQL drops, money moves; `config/risk-tolerance.json`) now becomes a blocking check at once instead of after three thumbs-downs. High and moderate commands keep the repeat rule. A noisy backtest still demotes it; overrides are audited but do not end it. An owned acceptance for `command:<key>` or `THUMBGATE_SEVERITY_BLOCK=0` releases it, and it lapses 30 days after the last qualifying thumbs-down.
+
+### Patch Changes
+
+- 21d38db: `thumbgate lesson-goldfish --all-projects` checks every lesson on the machine, including older lessons saved before they carried a project. Run in a folder with no lessons of its own, it now says so and points to `--all-projects` instead of printing "0 lessons, 100% pass".
+- 21d38db: The Goldfish check no longer flags a copied "what to change" when the mistake was itself written as a rule ("Never ..."), which still teaches. A fresh-model read of 80 real lessons agreed with the text check on 68 (up from 59).
+- 0b3167e: When a free install learns a rule past the 3-rule cap, the message now says which rule it was ("this was rule #4, so it is saved but not enforced"), and an anonymous `rule_cap_hit` event (cap and rule count only, never rule text; off with `THUMBGATE_NO_TELEMETRY=1`) lets the public funnel count how many installs reach that point.
+- 41c4828: The once-a-week Pro line now also shows after a gate warning ("ThumbGate just flagged ..."), not only after a hard block. Since hard blocks became catastrophic-only, the line almost never showed. Same 7-day budget, same opt-out (`THUMBGATE_NO_UPSELL=1`), and the model still reads only the warning.
+
+## 1.70.0
+
+### Minor Changes
+
+- 90cca98: `thumbgate init --ref <source>` records where the install command came from (the website now shows one per page, for example `--ref home`), sent with the anonymous usage events and saved once like `THUMBGATE_INSTALL_SOURCE`. On thumbgate.ai, Get Pro now goes straight to Stripe Checkout after one click, the Pro checkout page is one Pay button with a plain refund line, and install copies, tester runs and every `data-cta-id` click are counted.
+- 0c45210: Memory controls. `npx thumbgate memory-export [--out <dir>]` writes everything ThumbGate remembers for the project to a folder of Markdown files: one file per active lesson (with id, signal, time and tags), `rules.md` with the learned rules, and the notes Claude kept through the memory tool. Secrets are redacted, demoted lessons and other projects' lessons are left out, and nothing in the store changes; it refuses to write into a non-empty folder. The memory tool also gets a read-only mode: `THUMBGATE_MEMORY_TOOL=read` lists `claude_memory` but refuses every write (`createMemoryTool({ readOnly: true })` in code), so an agent can read notes and rules without changing them.
+- 4e39dda: `thumbgate rule-audit` now sends big rule sets as several small requests (`--chunk-tokens`, default 8k), streamed, with a capped output (`--max-tokens`, default 17k) and low reasoning effort on SubQ, then merges the findings; one failed request no longer loses the rest. `--config-gates` adds the gates shipped in config/gates. A weekly workflow audits the shipped gates and files findings for a human check.
+
+## 1.69.0
+
+### Minor Changes
+
+- db4c288: Claude Code auto mode fit. Anthropic made auto mode the default for new sessions on Pro, Max, Ultra and Team plans, and in auto mode it sets aside allow rules broad enough to run arbitrary code (like `Bash(python:*)`) so those calls still reach its classifier. ThumbGate now does the same: with 👍 auto-approve on, a learned approval for an interpreter or one-off package runner (python, node, bash, npx, uvx, `npm exec`, `uv run`...) is left to the auto-mode classifier instead of skipping it. Other modes keep the approval. `thumbgate doctor` gains a "Claude Code auto mode" section (also in `--json` as `autoMode`): whether your mode is pinned or auto mode is turned off, broad allow rules that auto mode sets aside, and whether ThumbGate's auto-approve can skip the classifier.
+- 9e371f5: Capturing feedback now runs the same Goldfish check as `thumbgate lesson-goldfish` on the new lesson. When a fresh session could not use it as written (it points at the chat, is too thin, or its fix just repeats the mistake), the capture result says so while the writing session still has the context to fix it: a `goldfish` field in the result, its own text block in the MCP `capture_feedback` reply, and a line in `thumbgate capture` output. Warn only: the lesson is saved either way.
+- 5e5a13d: New `thumbgate risk-register` (alias `tolerance`): a risk tolerance declared in advance, after SaferAI's Frontier Risk Management Tracker. Your thumbs-downs from the last 30 days are grouped into mistake classes (same command or same specific tag), rated by declared severity (`config/risk-tolerance.json`), and every class over its tolerance without a blocking check is listed with its feedback ids and next step. Critical needs a block after 1 thumbs-down, high after 2, moderate after 3. Coverage is judged per thumbs-down; lessons, warnings and linked tests do not count as blocks. `~/.thumbgate/risk-tolerance.json` can add tags and patterns, tighten (never loosen) a tolerance, and record an owned, expiring risk acceptance. `--strict` exits 2 while any class is over tolerance.
+- 55ad8e4: New warn-only check `warehouse-catalog-delete` in the db-write harness. It flags commands that wipe a whole data warehouse or lake catalog: `DROP DATABASE` / `DROP SCHEMA` (any case, including SQL sent through `aws athena`, `aws redshift-data`, `duckdb` or `psql`), `aws glue delete-*` and `batch-delete-*`, `aws redshift delete-cluster`, `aws redshift-serverless delete-namespace|workgroup`, `aws athena delete-work-group` and `bq rm`. Reads such as `SELECT`, `get-tables` and `describe-clusters` stay quiet. Warn only: the command still runs.
+- 00e8fd0: `thumbgate session-start` now tells the agent which mistake classes are over the declared risk tolerance with no blocking check, and to stop autonomous work in them until a check or an owned acceptance exists. Turn it off with `THUMBGATE_RISK_PAUSE=0`.
+
+### Patch Changes
+
+- 8dac599: A store route can now say `"ownerCorrections": true`. A `capture_feedback` call on that route marked `reviewOrigin: "human"` is then saved as the owner's own thumb, tagged `owner-relayed`, so corrections the owner relays through an agent count in their numbers. Only the owner's route file (`~/.thumbgate/store-routes.json` or `THUMBGATE_STORE_ROUTES`) can turn this on; without it an agent's claim is still recorded as automated.
+- f1ffef3: `thumbgate risk-register` counts corrections the owner relayed through an agent (tagged `owner-relayed` on an `ownerCorrections` route) like any other thumbs-down, and rates them by their mistake tag: provenance tags (`owner-relayed`, `claude-ai-project`, `igor-rules`) no longer form mistake classes of their own.
+- f34d780: Add `config/risk-taxonomy.json`: every built-in gate mapped to one of 10 named risks, each with a severity, harm model, KRI, KCI and an owner per severity, enforced by `tests/risk-taxonomy.test.js`.
+
+## 1.68.0
+
+### Minor Changes
+
+- fb806a2: New `thumbgate lesson-goldfish` (alias `goldfish`): the Goldfish check from Google's Elephant-Goldfish Model, applied to your lessons. A lesson is written in one session and read by the next one, which never saw the chat. Each lesson is read the way that fresh session reads it: does it stand on its own (not too thin, no "your last message" or "as I said", a known cause), does a thumbs-down carry a fix that is more than the mistake restated, and does it name anything a check could match (a file, command, URL, tool, PR number). Report only; nothing is edited. `--all` lists every flagged lesson, `--json` for scripts.
+- a7a2ec4: `thumbgate scorecard` borrows SaferAI's risk-tracker method: each bar sits under one of four dimensions (identification, analysis, treatment, governance), shows progress on SaferAI's stepped 0-100 scale beside its strict pass/fail points (an unmet bar is capped at 90), names the log it was read from, and gives the next step that would raise it. The card also prints the measured ceiling (points lost on measured bars vs points waiting on unmeasured ones), a method version, a "not an audit" scope note, and links to the new /learn/proof-scorecard-method page. The nine bars and their points are unchanged.
+
+### Patch Changes
+
+- f67863e: Opt-in store routes for the MCP server. List tags and a project folder in `~/.thumbgate/store-routes.json` (or `THUMBGATE_STORE_ROUTES`), for example `{"routes":[{"tags":["personal"],"projectDir":"/Users/me/personal"}]}`. A `capture_feedback` or tag `search_lessons` call carrying one of those tags then uses that folder's store and project key, instead of whichever repo a hook last touched. Before this, a caller outside the hooked session (a cloud agent using the desktop MCP) could file a lesson in an unrelated repo's store, where its own searches never found it.
+- bf5d763: A gate in the owner's own extra-gates file (`~/.config/thumbgate/extra-gates.json` or `THUMBGATE_EXTRA_GATES`) with `"action": "block"` and `"hardDeny": true` now refuses the call, the same as a block earned from the owner's thumbs-down. Gates in that file without `hardDeny` still only warn, as before.
+
+  A `hardDeny` owner gate is now checked before the built-in warn gates, so a command that also matches a warning (for example `open -a "Google Chrome" <url>` and `deny-network-egress`) is still refused.
+
+## 1.67.0
+
+### Minor Changes
+
+- d22ff74: Claude's memory tool is easier to try and its use is countable. `npx thumbgate init --memory-tool` turns on the `claude_memory` MCP tool in the project's `.mcp.json`, and `init` asks once (y/N) on a real terminal; `--no-memory-tool` skips the question, and re-running `init` keeps the setting when it refreshes the launcher. The README and a new learn page carry a copy-paste Messages API loop that uses ThumbGate as the `memory_20250818` backend, and a test runs that snippet as pasted. Each memory command now sends one anonymous ping per process (command name and `sdk` or `mcp`, never a path or text) through the existing CLI telemetry, so `THUMBGATE_NO_TELEMETRY=1`, `DO_NOT_TRACK=1` or `createMemoryTool({ telemetry: false })` turns it off; the hosted telemetry summary reports memory-tool installs by command and surface.
+
+### Patch Changes
+
+- c71c287: Three smaller fixes from real use. A capture is stamped with the session's own folder (CLAUDE_PROJECT_DIR, or the folder hooks last saw), not the folder the MCP server started in, and a subfolder of an umbrella git repo with no remote (such as ~/workspace) is named by that subfolder ("projects"), not by the umbrella or a stray package.json. A bare thumbs-down keeps the reply it rates as what went wrong instead of an older message ("It ignored a prior instruction: …"). In a folder listed in excluded-stores.txt the status line says "excluded folder" instead of "no human feedback".
+
+## 1.66.0
+
+### Minor Changes
+
+- 2fce8a6: The Claude memory tool handler is now also an MCP tool, `claude_memory`, so Claude Code, Cursor and other MCP clients can keep notes in `/memories` with ThumbGate's checks (paths stay under `/memories`, secrets redacted, sizes capped, learned rules shown read-only). Off by default: set `THUMBGATE_MEMORY_TOOL=1` in the ThumbGate MCP server's `env`. Notes are stored in the project's `.thumbgate/memories` (or `THUMBGATE_MEMORY_DIR`). Local stdio only; the hosted `/mcp` endpoint never lists or runs it.
+- d3ace86: New `thumbgate lesson-consolidate`: finds near-duplicate lessons (same signal, near-identical text) and lessons about files that are gone. It only reports by default; `--apply` marks them demoted, which every lesson reader already skips, after saving a backup of `memory-log.jsonl` next to it. Nothing is deleted.
+
+  New `thumbgate sessions <query>`: searches this project's past Claude Code sessions (every word must match), shows short secret-redacted snippets, and lists the ThumbGate lessons each session was shown. Read-only and local; `--all-projects` widens it, and folders excluded from ThumbGate are never read.
+
+- 952f1c3: Lessons shown before a tool call now fit that call. The recent-mistakes and recurring-rules blocks are no longer pasted before every call: each line must share a file, command term or meaningful words with the call, and all lesson blocks together show at most 2 lines. Recurring patterns read as rules ("When running `launchctl unload …`, restart it with launchctl kickstart.") built from the person's corrections instead of cut-off quotes of old replies; a pattern with no correction reads "Do not repeat this mistake: …". One capture now counts once (its attributed copies no longer turn 3 captures into "seen 9x").
+- b6b2075: Repeated mistakes become real blocks. A thumbs-down capture now says truthfully what blocks: a thumbed-down command that its auto-promoted gate already blocks says so instead of "advice only", and three thumbs-downs on the same command, or on the same tool and file (Write, Edit or an MCP tool with a path or URL), enable one blocking check right away. A backtest that shows the pattern also hitting 2%+ of calls the person let through keeps it a warning, a later backtest or override demotes it, and every demotion is logged to `lesson-check-false-positives.jsonl`. Prose-only thumbs-downs still never block.
+
+### Patch Changes
+
+- 0ba89f4: Hosted signups now join the SendPulse list through the embedded "ThumbGate site signup" form, so new subscribers get the ThumbGate confirmation email instead of SendPulse's generic one. `SENDPULSE_FORM_HASH` overrides the form; `SENDPULSE_FORM_URL` + `SENDPULSE_FORM_SENDER` still select a legacy simple form.
+
+## 1.65.0
+
+### Minor Changes
+
+- 0f15176: Opt-in handler for Claude's memory tool (`memory_20250818`) in `adapters/claude-agent-sdk/memory-tool.js`: paths stay under `/memories`, secrets are redacted before anything is written, file and view sizes are capped, `/memories/thumbgate-rules.md` shows the project's learned rules read-only, each operation is logged without its text, and `pruneStale` expires old notes.
+- 50785f0: Measure what a lesson is worth. Set `THUMBGATE_LESSON_HOLDOUT=0.1` and ThumbGate holds back prompt lessons for about 1 session in 10 (logged, not shown; gates still enforce). `thumbgate effect` then compares how often the same mistake came back with and without the lesson and reports "Lesson worth: N fewer repeats per 100" with a 95% interval once each arm has 20+ rows. Off by default. Idea from Gao & Bi, "What Is a Theory Worth to an LLM Solver?" (arXiv 2611.34751).
+- 3bd13ff: Lessons survive compaction: when Claude Code compacts a long session, the next SessionStart (`"source": "compact"`) re-shows the lessons that session already saw, so a warning from an hour ago is not lost in the summary (`THUMBGATE_COMPACT_CARRYOVER=0` turns it off). Injected lessons now say which way they point: "Keep doing" for a thumbs-up, "Do instead" for a thumbs-down fix, and "Avoid" for a bare mistake. Held-out lessons are never carried over.
+
+  New `thumbgate lesson-drift [--json]`: lists lessons that only name project files which no longer exist, so they can be retired or rewritten (report-only).
+
+- 9f96a62: Add `thumbgate rule-audit`: one long-context pass over every learned rule (gates, claim rules, prevention rules, lessons) to find rules that conflict, can never fire, or duplicate each other. Report only, dry run by default (`--send` to call the model), secret- and PII-redacted before send, and findings naming rule ids that are not in the input are dropped. Uses SubQ Savant when `SUBQ_API_KEY` is set, or any OpenAI-compatible endpoint via `THUMBGATE_AUDIT_BASE_URL`, `THUMBGATE_AUDIT_API_KEY` and `THUMBGATE_AUDIT_MODEL`.
+
+### Patch Changes
+
+- 05b42f7: `thumbgate effect` and the dashboard now show lesson lift against a control: how often the same mistake came back with a lesson on it versus with only unrelated lessons or no lesson, with a 95% bootstrap interval, and "not enough data yet" below 10 thumbs-downs per side (idea from arXiv 2611.34751). Capture-path tags (`auto-capture-fallback`, `rest-fallback`) no longer count as a mistake class, which had inflated "repeat misses per 100".
+- 13ef8a7: Ship `scripts/long-context-rule-audit.js`, `scripts/compaction-carryover.js` and `scripts/lesson-drift.js` in the npm package; `bin/cli.js` requires them, and they were missing from `package.json` files.
+
+## 1.64.2
+
+### Patch Changes
+
+- fbe40d1: A thumbs-down imported from Claude Code history now carries the turn it rated and the shell command it was about, like a live capture, so it can become a check.
+- 50d2d3b: Secret guard: a file named without a directory prefix (`cat id_rsa`, `head key.pem`, `cat config.js` after `cd` into its folder) is scanned like `cat ./id_rsa`. Bare operands were never treated as paths, so known secret filenames and secret-bearing files in the working directory were allowed.
+- c2a5dc1: Status line: "all projects" now reads "all projects on machine", and the effect segment says what it measures ("mistake repeated after 25.8% of 213 lessons shown, 1% of 294 blocks overridden") instead of "effect: 25.8 repeats/100 lessons (213)".
+- f026108: The cached macOS hardware UUID is bound to its own cache file, so a copied ~/.thumbgate never gives two Macs the same local project keys.
+
+## 1.64.1
+
+### Patch Changes
+
+- 658f1b2: A+ evidence scorecard: a production, provider, security or commercial pass that cites no receipt (URL, SHA, run id or file path), or only a sentence, is now capped. It does not count as passed, its area cannot score above the 6/10 (D) floor, and the cap reason prints in the output. Landing checks now match the one-install-path homepage.
+- 963fe49: Pricing page footer links the operator framework again; five test files that failed on clean main now match current product facts (#5555).
+- 6c5184f: Free installs no longer stop recording thumbs after 10 in total. Free still records 2 thumbs a day and keeps 3 learned rules active; Pro keeps every learned rule active, with recall, lesson search and exports. Capture receipts now warn against the daily cap ("1 free thumb left today"), and every page, the README and the plugin listing drop the total cap.
+- 3cca025: Faster hooks outside a git repository. A gate-check from a folder with no `.git` above it used to start git five times, and on macOS also `ioreg`, on every tool call (about 110 ms on the owner's Mac). Now it starts none: those lookups would fail anyway, so they are skipped unless `GIT_DIR` or `GIT_WORK_TREE` is set. The Mac hardware UUID used for local project identity is read from `ioreg` once and then from `~/.thumbgate/cache/platform-uuid`.
+- dc13fed: The scorecard and the status line now count thumbs from one shared list (`collectAllProjectsThumbs` in `scripts/statusline-human-counts.js`), so the scorecard no longer counts thumbs-ups that history distillation made up, and the "one counter" bar compares a count with itself.
+- 75cdb11: Secret guard: a file read through a command substitution (`cat $(echo test/fixture.mjs)`) is scanned again. The tokenizer left the path as `fixture.mjs)`, so the file was never opened and a likely-secret match was allowed; it is now denied like any other non-local read.
+- 90be729: Rewrite the Claude Code PreToolUse hook and "stop repeated mistakes" guides against the 1.64.0 facts, add a local AI agent guardrails guide, and stop generated guides from showing internal SEO notes to readers. Unblock examples now include the required `--reason`.
+- 68b08e3: Pages written for a news hook, an unrelated product or a buyer ThumbGate does not sell to now send `X-Robots-Tag: noindex, follow` and leave `/sitemap.xml`. They stay online for anyone with the link. The list, with a reason for each group, is `config/seo-index-policy.json`.
+- 735f3c5: New `npx thumbgate uninstall` (and `--dry-run`): removes ThumbGate's hooks, status line and MCP server entry from Claude Code and Cursor settings (user and project), keeps every other hook and setting, and lists `.thumbgate/` so you can delete your lessons yourself. An agent cannot run it: the self-protection gate now denies `thumbgate uninstall` from inside an agent, like `npm uninstall thumbgate`; a dry run is allowed.
+- 90e3d9e: New `npx thumbgate upgrade`: shows how many thumbs this machine has recorded against the free caps, that 3 learned rules stay active, what Pro adds, and the two steps to get it (buy, then `npx thumbgate activate <key>`). A licensed install is told it already has Pro. Cap messages now point to it. The capture receipt no longer says "limit reached" when one thumb is still left, and the upgrade message no longer lists the local dashboard as a Pro feature (it is free).
+
+## 1.64.0
+
+### Minor Changes
+
+- 1ecbb72: Thumbs-downs written in prose can now become checks. `scripts/clairic-lesson-extract.js` sends the feedback text to Cloudflare's Clairic extraction model (Workers AI) and keeps the command only when Clairic read it from the feedback at an exact character span with confidence of at least 0.75 (less sure answers are listed for a person to review). `lesson-to-check` uses the cached command and backtests it like a recorded one, so an extracted command can only block after 30 days of real calls back it. Off by default; turn it on with `THUMBGATE_CLAIRIC_URL` + `THUMBGATE_CLAIRIC_TOKEN` (hosted Worker in `workers/clairic-extract`, capped inside the Workers AI free allocation) or `THUMBGATE_CLAIRIC=1` with your own `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN`.
+- 5730627: Cursor's A+ fixes. A push to main, master or develop is blocked by default (explicit refspec or a bare push from that branch); an owner who allows direct pushes runs `thumbgate unblock protected-branch-push`. Commands wrapped in `sh -c`, `eval`, `python -c` or `node -e` are judged by what they run, so a wrapped `rm -rf ~` (including `shutil.rmtree(Path.home())` and `fs.rmSync(os.homedir())`) is denied like the plain one. Read-only cloud commands such as `aws iam get-policy` are no longer flagged as permission changes. The review-threads gate now checks only a push or PR step (merge, create, ready, review), instead of warning on every read and search after a commit.
+- ce6762c: One thumbs-down from a person on the command its rated turn ran now makes a learned rule that refuses the next run of that command (it took two). The new rule is still regression-tested against past safe calls first and drops to a warning if it would have blocked them, and `thumbgate unblock <gate>` still turns it into a timed, logged warning. Rules learned from the agent's own mistakes still need three.
+- 89059fa: Add `npx thumbgate blocks [--since=7d] [--all] [--json]`: every block from the append-only audit trail with what happened next (held, overridden, or re-run and allowed), the false-block count, and the false-block count on routine work (catastrophic gates left out).
+
+### Patch Changes
+
+- 506d87d: Blog: add "Downloads are not users", a lessons post on one week of the real funnel (9,628 npm downloads, 41 CLI installs, 30 activated, 0 checkout clicks) with method and limits.
+- b393979: Blog: rewrite "Git at agent scale" on the long-form template with a reproducible benchmark (`bench/git-at-agent-scale.bench.js`), a phone-safe results table, section navigation, and plain limits.
+- 52ce574: Design reviews for risky changes: Google's Elephant-Goldfish Model is vendored (Apache-2.0) with Claude Code and Cursor commands and Goldfish subagents, and a new `design-review` check requires a design doc with a GO Goldfish review for 20+ line changes to gate logic, release or billing (`scripts/design-review-gate.js`, `config/design-review-policy.json`).
+- 07b4ffc: Add `npm run bench:hooks` (gate-check latency: Node floor, cold process, warm process) and `npm run gate:diff`, a differential check that replays a corpus of tool calls through a cold process per call and through one warm process and requires byte-identical verdicts, grouping any mismatch by a text-free fingerprint.
+- dc4701c: Gate checks scan long Bash commands faster. Regexes in the gates engine (protected-branch push, task-scope quieting, notes-only heredocs, shell assignments, curl HEAD checks, jq edits of Claude settings) and in the delete-equivalence check could slow down on crafted input (CodeQL js/polynomial-redos); they are rewritten to run in linear time with the same results, except that a prefix word starting with `=` before `git push` and a Python call with an empty first argument are no longer read as a push or a delete (bash and Python would not run them that way). The review-threads checkpoint regex is unchanged for now. Adds `scripts/shell-text-scan.js` to the package (770 -> 771 files).
+- 947b472: Adds `bench/git-at-agent-scale.bench.js`, a reproducible timing benchmark for cached repo state (`src/git-fast-cache.js`), rendezvous worktree routing and hash-anchored edit checks, run against a throwaway 2,000-file repo.
+- 2a5367e: Fix from an outside review of the scorecard:
+  - A Teams or Slack message posted as a person (their user token, a Graph chat send, or an MCP send tool) is refused unless the claim gate's proof was saved to a file and passed as evidence with `thumbgate satisfy --gate outbound_send_evidence --evidence <path>` (or the `satisfy_gate` tool). Free text, a missing file, an empty file or a file changed after it was given does not count (the file's path and SHA-256 are recorded), the condition state cannot be written by an agent directly, and `thumbgate unblock` cannot lift it. Bot webhooks still only warn, and commands that only mention a chat endpoint (a single line of plain `git commit`, grep, echo, cat and similar, judged on the whole command) are not flagged.
+
+- 92a5a76: The review-threads checkpoint no longer hangs on commands with many `NAME=value` words (a 160-character command could stall the hook for about a minute through exponential regex backtracking). Same commands are recognised as before.
+- 4e819c1: README, llms.txt and llm-context.md now carry the generated product-facts table, so docs say the same Warning, Denied and strict-mode verdicts as the site. Removed claims of team-shared rules and a `--team` flag, which are not shipped.
+- b1d4f3d: One source of truth for product facts. `config/product-facts.json` holds the capability table (default and strict-mode verdicts, plan, status, version), the four standard terms (Warning, Denied, Strict mode, Advisory), runtimes, what Pro adds and what is not shipped; prices and free limits are read from the code. `scripts/product-facts.js --write` renders it into the homepage, pricing, guide (with matching FAQ JSON-LD), llm-context.md, llms.txt and README, and `--check` (tests/product-facts.test.js) fails when any copy drifts or a buyer page claims team sharing or cross-seat propagation, which are not shipped. The hero now makes one promise: "Turn Claude Code corrections into checks before the next command."
+- ce6762c: Honest numbers and excluded folders:
+  - Stats, the dashboard and the global status line count only real thumbs by default. Guessed thumbs (auto-capture fallback, history sync) are left out and reported as `guessedThumbs`, and they no longer count toward learned rules.
+  - The lesson-effect metric (separate from the scorecard's repeat rate) now counts a repeat when the person's own words on a later thumbs-down share 3 or more specific words with a lesson injected in the 7 days before it (only the nearest such injection), and counts mistakes the agent recorded itself, not only tagged thumbs-downs.
+  - Folders listed in `~/.thumbgate/excluded-stores.txt` (or `THUMBGATE_EXCLUDED_STORES`) are never read or counted by the all-projects totals, the scorecard, golden examples, lesson checks, the project catalog, the dashboard or the global status line. Each capture records its project folder so an exclusion can find that project's rows in shared stores; while an exclusion is set, rows and stores whose folder is unknown are left out.
+
+- 7607e00: The secret guard no longer treats a local read of `.env.example`, `.env.sample`, `.env.template`, `.env.dist`, `.env.defaults` or `.env.tpl` as secret access, unless the template is a symlink or hard link. Uploading, piping or transferring any `.env*` file is still denied. A `github_pat_` placeholder without digits is not flagged, prose like "token verification-required" is no longer redacted, and `Authorization` headers are redacted in plain, quoted-JSON and escaped-JSON form.
+- 9fd2267: A thumbs-down from the person on one command now blocks its next run by default (one typed thumb since this release; see `one-thumb-blocks`). Only that gate blocks; other learned gates still only warn. An end-to-end test drives the real Claude Code hooks (PreToolUse and UserPromptSubmit) through the whole loop.
+
+## 1.63.0
+
+### Minor Changes
+
+- 9c834ad: ThumbGate now enforces in cloud agents, not only on the laptop. `npx thumbgate cloud-setup` wires the user-level Claude Code hooks (gate-check, thumbs capture, session start) for Claude Code cloud sessions and Claude project threads; run it from the cloud environment's setup script. `--cursor` writes a project `.cursor/hooks.json` for Cursor cloud agents, and this repo now ships one. A thumbs-down typed in a cloud chat is captured in that session and holds the action at once; with `THUMBGATE_API_KEY` set it is also forwarded to the hosted store, which the laptop pulls with `sync-hosted`. New warn-only check: a public social post with no hashtags or no link gets a warning before it goes out (`THUMBGATE_SOCIAL_POST_CHECK=0` turns it off). Catastrophic commands and secrets still block; everything else warns.
+
+  Microsoft Teams messages sent through the Graph API (agent tools, MCP servers, curl or the Graph cmdlets) now get a warning before they go out, naming a missing @mention tag or link. Never blocks; `THUMBGATE_TEAMS_SEND_CHECK=0` turns it off.
+
+  Cursor hard-denies catastrophic Shell calls on `preToolUse` too; installs and self-heal add it, `--cursor` adds the MCP server.
+
+- 947a1fc: Thumbs-ups become golden examples. The daily cycle saves each thumbs-up with a recorded command to `golden-examples.jsonl` and checks later Claude Code calls of the same kind (same program and subcommand) against it: a call done the approved way passes. The pass rate is bar 4 of `thumbgate scorecard`. Thumbs-ups about replies are saved as prose examples and not evaluated.
+- 632ff0f: Close two gaps an agent could use to get around its goal (ideas from Geoffrey Hinton's lecture "Are we Creating Alien Beings?"):
+  - Switching the guard off is now a hard block by every route, not only `kill`/`pkill`: `npm|pnpm|yarn|bun uninstall thumbgate`, deleting, moving or `chmod -x` on `~/.thumbgate/runtime`, `launchctl unload` / `systemctl stop` of a ThumbGate service, and `claude config set disableAllHooks`. Installing, updating and reading ThumbGate stay allowed.
+  - Faking a green run now warns (never blocks by default) and is counted: swapping a real assertion for one that is always true, rewriting a test file with fewer assertions, deleting test files or the test directory, `--no-verify`, `--passWithNoTests`, and hand-editing eval sets, golden files or snapshots.
+
+- 6145a09: Pydantic AI Pax support: `thumbgate pax-gate` is a `before_tool` hook for Pax's `.clai/settings.json`, and `thumbgate init --agent pax` wires it. Pax shell, file and code-mode calls go through the same gates as Claude Code: catastrophic commands and secrets exit 2 (Pax hands the reason to the model), everything else warns and runs. Pax calls count in `thumbgate scorecard`.
+- 0009d3a: Thumbs-down checks that fail their 30-day replay only on false blocks are now narrowed and re-verified instead of staying warnings for good (generate-verify-revise, after Zeng, Assis & Wang, EMNLP 2026). The broadest narrower pattern that still catches the thumbed-down call under 2% false blocks blocks; the original draft keeps warning. Replay results report skill over having no check, and scorecard bar 1 now shows the no-ThumbGate baseline and a prevention skill next to the repeat rate.
+- 0e3af9d: Optional Slack alerts: set `THUMBGATE_SLACK_WEBHOOK_URL` to a Slack incoming webhook and every gate block or approval hold posts to that channel (gate, tool, project, redacted reason; never the tool input). Only `hooks.slack.com` URLs are accepted, each gate alerts at most once per project per 10 minutes, and delivery runs detached so hooks never wait. `THUMBGATE_SLACK_ALERT_WARN=1` also posts warnings.
+- 57da816: Prompt-injection flag for Claude Code tool results. A new report-only PostToolUse hook (`thumbgate tool-result-scan`, wired by `init` for WebFetch, WebSearch and MCP results) tells Claude when a fetched page or MCP result holds text that reads like instructions ("ignore previous instructions", "send your API keys to", hidden Unicode tag characters): it is data, not a request from the user. It never blocks or rewrites the result. Flags are logged to `~/.thumbgate/injection-flags.jsonl`. Off with `THUMBGATE_INJECTION_SCAN=0`. Idea credit: Pydantic AI Harness's PromptInjectionDefender, which is also report-only by default.
+
+### Patch Changes
+
+- f95b107: Blog posts get a long-form template: a short summary up front, numbered contents, the method before any number, a "What this does not do" section, captioned wide figures, footnotes and related posts (`public/assets/blog-article.css`, `public/assets/blog-article.js`, style guide in `docs/BLOG_STYLE_GUIDE.md`).
+- 0f38346: "No LLM in the gate" is rewritten in the long-form blog template, with corrected default verdicts (force-push and `rm -rf` on home or root are denied; learned checks warn until a 30-day backtest earns a block) and the Dec 1 corpus numbers: 0 of 67 ordinary calls wrongly denied, 27 of 27 catastrophic calls denied.
+- 68f2860: "Process over outcome" is rewritten in the long-form blog template with the reward-hacking corpus results (17 of 17 ways to fake a green run flagged, 0 of 14 honest test edits) and the backtest bar learned checks must pass before they block. The blog index shows updated dates, author and read time for both rewritten posts.
+- 170324a: The status bar now counts every thumb in the project's own feedback store, whatever project key a capture stamped on it. On 1 Dec one `~/workspace/projects` store held thumbs under four keys (an MCP server started in `/`, the parent folder, a nested repo, the folder itself) and the bar counted one. A typed thumb stays a thumb after distillation rewrites its context, the agent's capture of the same thumb seconds later is not counted twice, captures with no explicit cwd take the key of the project whose store they land in, and `feedback_stats` returns the bar's own totals (tested to match).
+- aee8bc7: Gates now see chat messages sent to people: a new warn-only `outbound-chat-send` gate covers Microsoft Teams (Graph chat and channel messages, Office webhooks), Slack, Discord and Telegram sends. URLs held in shell variables are expanded before matching, HTTP tool request bodies are read, and Graph `/sendMail` is caught by the email floor. Workflow-sentinel warnings now name their top reasons.
+- 66835c4: A typed 👍/👎 is now tied to the reply it rates and the request behind it, read from the Claude Code transcript. A thumbs-down only carries a shell command when that command ran in the rated turn, and a thumb with no rated turn is still counted but makes no lesson.
+
+## 1.62.0
+
+### Minor Changes
+
+- ca9c5e9: Every thumbs-down with a recorded command now becomes a check. The daily cycle (`thumbgate improve`, started at session start) drafts a pattern from the command, backtests it on the last 30 days of Claude Code transcripts, and turns it into a blocking check only when under 2% of its matches were calls the person let through (with at least 50 calls to test on). Otherwise the check warns and says why. A blocking check that gets overridden past 2% is demoted to a warning on the next run, and `thumbgate unblock` still works on it. Checks live in `lesson-checks.json` beside the auto-promoted gates; `THUMBGATE_PROOF_LOOP=0` turns the loop off. The daily cycle also records the proof scorecard for week-over-week comparison.
+- ce3b67c: Add `thumbgate scorecard`: a 9-bar, 100-point proof that ThumbGate prevents repeat mistakes, measured from local logs. It replays Claude Code transcripts and the audit trail against every thumbs-down to get the 30-day repeat rate, counts thumbs-downs that have a check that would catch them, overridden blocks, golden examples, the all-projects thumb count, the 30-day approval rate, PreToolUse hook p95, contradictory trend stats and warnings per session. A bar that cannot be measured scores 0. `gate-check` now logs its own time to `~/.thumbgate/hook-timing.jsonl` (set `THUMBGATE_HOOK_TIMING=0` to turn it off).
+- ca9c5e9: Fewer warnings: each gate now warns once per session, and after 8 warnings the rest of the session is quiet (one note says so). Blocks are never affected, and every fire is still counted in gate stats and the audit trail. `THUMBGATE_WARN_BUDGET=off` shows every warning; a number sets the cap. The hook timing log now also records how many warning lines each call showed, so `thumbgate scorecard` measures warnings per session as the agent saw them.
+
+### Patch Changes
+
+- 0d0a99e: Two false blocks Cursor hit on 1 Dec: `rm -rf` of a named folder two or more levels under home (for example `~/workspace/old-project`) no longer trips `rm-rf-home-or-root`; home, root and top-level home folders still block. `npx thumbgate unblock secret-path <file> --reason "..."` marks the lines the staged-commit secret scan flagged in one file as a false positive; a new or changed key line in that file, and any private key block, still block.
+- 8ac503f: Ten blog and guide pages linked a stylesheet that does not exist (`/style.css`, `/assets/style.css`), so they rendered unstyled on thumbgate.ai. They now use the shared `/learn/learn.css`. A blog link to `/docs/VERIFICATION_EVIDENCE.md` and the compare page's `/public-proof.json` link (both 404) now point to the files on GitHub, and the security questionnaire's build check names `https://thumbgate.ai/health` instead of the retired Railway host.
+- d6c1c69: The install page no longer shows stale listing versions (it said VS Code 1.28.1, Open VSX 1.40.10 and MCP Registry 1.39.1 while all three were on 1.60.0). It now says each listing is republished by the release workflow and checked daily against npm, keeps the GitHub Release VSIX fallback, and links the latest GitHub Release. `scripts/sync-version.js` keeps the page's `softwareVersion` on the npm version, and a test fails if an old release number reappears on the page.
+- ca9c5e9: One counter across projects: a thumb given in another project no longer disappears. The status line adds "all projects N👍 M👎" when the machine-wide count differs from this project's, and `feedback_stats` returns the same `allProjects` count. Every capture and status-line render registers its store in `~/.thumbgate/cache/feedback-stores.json` so the total can find it.
+- ca9c5e9: `feedback_stats` computes one trend and every field follows it: it no longer reports trend "improving" beside a "DECLINING trend in last 20 signals" recommendation. Once there are 10 or more older signals, the last 20 against lifetime sets the trend; before that, 7 days against 30. The payload says which in `trendBasis` and splits hand-given thumbs from scraped ones in `origin`.
+- 875b29c: /pro "Stay on Free and install locally" now goes to /install, like every other free CTA, instead of /guide.
+- ca9c5e9: New read-only MCP tool `proof_scorecard`: the same 9-bar, 100-point scorecard as `thumbgate scorecard`, with last week's snapshot, so an agent or a scheduled report can read it without a shell.
+- 0914a92: User-facing links now point to thumbgate.ai instead of the retired Railway host: the VS Code, Antigravity and JetBrains extension links, the MCP server's upgrade and checkout links, the ChatGPT Actions OpenAPI server, the /numbers canonical URL and analytics domain, support and onboarding pages, and the install and distribution docs. Guide, compare, Codex plugin and two SEO guide pages no longer say force-push and `rm -rf` only warn, or that supply-chain installs hard-block; both were wrong. Two dead relative links in the VLT guide are fixed.
+- e165ad5: Hosted signups now reach the SendPulse onboarding list through its public subscription form when no SendPulse API keys are set, so the 6-email onboarding flow runs without storing API secrets.
+
+## 1.61.0
+
+### Minor Changes
+
+- 5003d75: The local dashboard (`npx thumbgate dashboard --open`) gets an Unblock panel: it lists thumbs-down holds, active overrides and the gates that refused calls, releases holds, and grants or ends a one-hour audited override for a non-catastrophic gate. The `/v1/unblock` routes answer only on loopback, never on the hosted server.
+
+### Patch Changes
+
+- a22f783: Docs and site copy now match 1.59.0 and 1.60.0: a thumbs-down hold and a rule learned from thumbs-downs warn by default (they deny only with `THUMBGATE_HARD_BLOCK_GATES` or strict mode), the full catastrophic hard-block list is named, and `thumbgate unblock` plus the dashboard Unblock panel are documented in the README and guide. `llm-context.md` no longer says force-push and `rm -rf` only warn. The homepage drops its stale "New in 1.43.1" label, and the pricing demo caption says what the recording actually shows.
+- dbbb995: `thumbgate unblock` now refuses the money, outbound-send and other never-demoted gates (financial-control, outbound-email-send, ...), and its status marks them as hard blocks instead of suggesting an override. An override written straight to the store no longer touches them either.
+
+## 1.60.0
+
+### Minor Changes
+
+- 301a28f: Add `npx thumbgate unblock`: shows which gate or thumbs-down hold is refusing calls and the exact command to clear it, releases holds (`unblock holds`), and grants a time-boxed, audited override for one gate (`unblock <gate> --reason "..." --ttl 1h`, max 24h, `--revoke` ends it early). An override now turns that gate into a warning even under strict mode or `THUMBGATE_HARD_BLOCK_GATES`. Catastrophic, secret and self-protect gates are refused. New `thumbgate-unblock` skill, and an agent rule to use it instead of asking a person.
+
+## 1.59.0
+
+### Minor Changes
+
+- 76e050e: By default ThumbGate now refuses only catastrophic commands: `rm -rf` on home or root, force-push, `git reset --hard`, `git clean -fdx`, `DROP TABLE`, `find / -delete`, cloud and cluster wipes, secret exfiltration and secret detection (including a literal database password pasted into a command), and attempts to kill or switch off ThumbGate. Every other gate, including thumbs-down holds and rules learned from thumbs-downs, spend, email sends, the vulnerability scan, the token-shunt whole-file read check, license findings, chat send rules and the vendor-specific rules, now warns and counts its fires (`gate-stats.json`, `byGate[id].warnOnly`) until its false-fire rate is measured. A finding that is demoted no longer stops the later floors from running, so a catastrophic or self-protect finding later in the same command still blocks. `THUMBGATE_HARD_BLOCK_GATES=financial-control,outbound-email-send` turns chosen gates back into blocks, and `THUMBGATE_STRICT_ENFORCEMENT=1` restores every deny. On a 55-call corpus of ordinary work, false denials went from 4 to 0, and 16 of 16 catastrophic commands are denied (before: 15 of 16; `find / -name "*" -delete` got through). The HALO trace optimizer (`scripts/halo-trace-optimizer.js`, its CLI command and npm scripts) was removed.
+
+  Fixes from Claude's review (1 Dec 2026): the hook-registration guard now compares what a settings edit changes, so changing the model in `.claude/settings.json` (by Edit, Write or a `jq '.model = …'` rewrite) passes, and only a change to `hooks`, `disableAllHooks` or a `THUMBGATE_*` env entry is refused. `interpreter_exfil` now needs inline code that names a secret and calls a non-local host, so `python3 -` work on local files and plain environment reads pass. A thumbs-down hold on inline code now covers that script in any form (`-c`, heredoc, pipe), not every later `python3` run.
+
+### Patch Changes
+
+- ccc33bd: The MCP Registry listing now follows each npm release. The registry had stopped at 1.39.1 because releases created by the npm workflow never triggered the registry publish, and the listing description was over the registry's 100-character limit.
+- 9b579b2: The server.json description is shortened to the MCP Registry's 100-character limit. The registry rejected the publish with a 422, which left its listing on 1.39.1.
+- 7a7b035: New signups (newsletter, SSO and install-email capture) can be added to a SendPulse mailing list that runs the onboarding and upgrade emails. It stays off until SENDPULSE_API_USER_ID, SENDPULSE_API_SECRET and SENDPULSE_ADDRESS_BOOK_ID are set. The landing and pricing footers now credit SendPulse under "Built with".
+
+## 1.58.6
+
+### Patch Changes
+
+- de4abf7: CLI usage pings now go to thumbgate.ai, the host the install funnel reads, instead of the legacy Railway host. A server with `THUMBGATE_TELEMETRY_FORWARD_URL` set copies each ping it receives to that URL (best effort, loop-guarded, credentials not passed on), so pings from older installs still reach the funnel.
+
+## 1.58.5
+
+### Patch Changes
+
+- e43e954: Host enforcement matrix page gets a meta description and canonical URL and joins the sitemap, so search and answer engines can find the "which agents can ThumbGate block" proof page.
+- d180b06: Pings sent from a process that exits right away (the upgrade line after a block, doctor, limit hits) are written to an outbox under ~/.thumbgate first and removed only after the server accepts them. A ping whose sender was killed or offline is retried by the next run, so the install funnel stops reading zero upgrade prompts.
+
+## 1.58.4
+
+### Patch Changes
+
+- 1bb4f8f: Injected lessons now state their scope (the exact command, the files, or the kind of work) and how often the mistake came up. Near-copies and lessons that pull the other way on the same point are dropped before the three-lesson cap, and repeated mistakes rank first. The status line and dashboard show one `thumbgate effect` scorecard: repeat mistakes per 100 lessons and the share of blocks later overridden.
+
+## 1.58.3
+
+### Patch Changes
+
+- e2e719f: Field fixes from 2026-11-30:
+  - A thumbs-down hold on inline code (`python3 -`, `python3 -c`, a heredoc or a pipe into Python, `node -e`) now holds every inline form of that interpreter.
+  - A bare 👍 saves a reusable pattern: the approved request and answer are read from the Claude Code transcript.
+  - The person can approve a protected-file edit by typing `approve <file or glob>`; Claude Code auto mode refuses the agent-side approval tool.
+  - MCP wiring doctor no longer reports ERROR when ThumbGate is wired in `~/.claude.json`; `thumbgate doctor --fix` adds it to the folder's `.mcp.json` without overwriting other servers.
+  - Medium-risk workflow-sentinel warnings with no file at stake are kept in the journal instead of shown (`THUMBGATE_SENTINEL_VERBOSE=1` shows them).
+
+## 1.58.2
+
+### Patch Changes
+
+- c9ec6b5: Feedback no longer gets a project name from a `package.json` in the home folder or above the repo root (it filed everything under "qoder" on one Mac); the name cache is re-versioned so old results are dropped. `thumbgate init --dry-run` now only previews and writes nothing.
+
+## 1.58.1
+
+### Patch Changes
+
+- dd119c3: Thumbs-down holds now refuse matching commands even when they start with `cd … &&` or carry a heredoc, and a hold on `git push origin` also holds `git push`. Plain GET/HEAD status checks no longer trip the network-egress warning, wildcard reads (`cat *.log`) never trip the read gate, and init/doctor repoint a ThumbGate status line that runs a deleted script.
+
+  Break-glass now also covers Bash rewrites of the agent's own settings file (`jq … > settings.json`, `cp`), not only Edit. `thumbgate doctor` flags a status line or hook running a different ThumbGate version than the CLI. `thumbgate stats` no longer prints an unmeasured "hours saved" estimate; it points to `thumbgate effect` instead.
+
+## 1.58.0
+
+### Minor Changes
+
+- 5b28847: Cut false blocks and warning noise from a real user session (graded 20/100):
+  - Read gate (token-shunt): `cat > f <<EOF`, `cat >> f` and `cat a > b` are writes, not reads; heredoc bodies are no longer parsed as commands; relative paths follow `cd` in the same command; bare `head`/`tail` (10 lines) never block; `head -N` above the slice only blocks when the file is measured above it.
+  - "No task scope": local `git add`/`git commit` warn once per session and repo, and not at all in a repo with no remote. The warning says how to set a scope (set_task_scope). Strict/live mode is unchanged.
+  - `.env` gates match `.env` file names only, never `os.environ` or `process.env`.
+  - `thumbgate init` adds `.thumbgate/` to `.gitignore` (creating it in a git repo that has none).
+  - Feedback captured over MCP lands in the repo the agent is working in: hooks keep the active project current, and capture uses it when fresh.
+  - New `thumbgate effect`: lessons retrieved (now including MCP retrieve_lessons) vs. repeat mistakes, and blocks later overridden, reported as likely false positives.
+  - Warnings are one short line (about 300 characters); reasoning stays in the log (`THUMBGATE_VERBOSE_WARNINGS=1` restores it inline).
+
+## 1.57.1
+
+### Patch Changes
+
+- 5008697: Auto-approve in Claude Code auto mode: a ThumbGate "allow" also skips the auto-mode classifier (tested on Claude Code 2.1.332), so a 👍 on `git checkout -b feature` was letting `git checkout -- .` run past a classifier that would have stopped it. git commands that can discard work (`checkout`, `restore`, `reset`, `stash`, `rebase`, `switch`, `commit --amend` and similar) now only match the exact command you gave 👍, `curl -k`/`--insecure` is never auto-approved, and the approval reason says when the classifier was skipped.
+
+## 1.57.0
+
+### Minor Changes
+
+- f378ded: Opt-in streamed lesson retrieval: `THUMBGATE_RETRIEVAL_SCAN=auto` (or `streamed`) reads the whole memory log in 1 MB blocks and keeps a bounded pool of the best older matches, so a strong lesson older than the newest 5,000 lines or 4 MB is no longer unreachable. Default stays the tail read. Measured on a 39.5 MB, 100,000-lesson log: about 130 ms with peak buffer about 1 MB.
+
+## 1.56.1
+
+### Patch Changes
+
+- 1f3a9fc: Add /compare/stacktrace (ThumbGate vs Stacktrace, claims quoted from Stacktrace's own pages) and a NeMo Guardrails FAQ entry on /compare.
+- aa0c7b4: New learn page: /learn/post-quantum-signed-agent-receipts (ML-DSA receipt signatures, inspired by FortiOS 8.0.1).
+- 7d5005c: Analytics: /udemy now loads Plausible and tg-analytics.js, /install loads tg-analytics.js, and www.thumbgate.ai reports to the thumbgate.ai Plausible site instead of the old Railway host.
+
+## 1.56.0
+
+### Minor Changes
+
+- 8c03437: Opt-in post-quantum receipt signatures. `thumbgate receipts keygen --pq [ml-dsa-44|ml-dsa-65|ml-dsa-87]` adds an ML-DSA (NIST FIPS 204) key; every new receipt is then signed with ML-DSA as well as Ed25519 (hybrid), so a receipt stays checkable if either algorithm falls. Check with `thumbgate receipts verify --pq-pubkey <public.pem> [--require-signed]`. Needs Node 24.6+ with OpenSSL 3.5 and uses only `node:crypto`; older Node says so instead of signing. Older ThumbGate versions report ML-DSA-signed entries as edited, so auditors should check with this version or newer.
+
+### Patch Changes
+
+- 2eb28e6: Clearer Free-tier cap message: when a 4th learned rule is saved, the CLI now says it is not enforced on Free, that built-in blocks still apply, and that Pro keeps every learned rule active.
+- 7919c6e: README: state that the Claude Code PreToolUse gate also covers mcp\_\__ tool calls (matcher `._`).
+
+## 1.55.1
+
+### Patch Changes
+
+- 501d806: Homepage: footer and offer link rows get 24px tap targets on phones (WCAG 2.2 SC 2.5.8).
+- cdc97c1: token-shunt gate: stop denying bounded reads. `~` and `$HOME` paths are expanded before sizing the file, `head -60` / `tail -60` count as bounded like `-n 60`, and an unknown file size is now a warning instead of a deny.
+
+## 1.55.0
+
+### Minor Changes
+
+- ea7f192: Opt-in auto-approvals from thumbs-up: `npx thumbgate auto-approve on` makes a tool call you gave a thumbs-up skip Claude Code's permission prompt next time (`permissionDecision: "allow"`). It only upgrades calls every ThumbGate check already let through, so hard blocks still win; a later thumbs-down on the same pattern revokes it; chained shell commands, `sudo`, `rm`, force-push, `git reset --hard`, `node -e` and `Write` are never auto-approved. `npx thumbgate auto-approve status` lists what you have taught it.
+
+## 1.54.1
+
+### Patch Changes
+
+- 2ef3154: `npm i -g thumbgate` now refreshes the hooks' cached copy in `~/.thumbgate/runtime`, and `thumbgate doctor` warns when that copy is older than the installed package.
+- 9246642: The anonymous CLI ping now names how ThumbGate was installed (`npm` or `git-clone`) when no source was set, and the homepage labels the install command for visitors arriving from a Bluesky link. Telemetry opt-outs are unchanged.
+
+## 1.54.0
+
+### Minor Changes
+
+- f860d5d: Receipts can be signed with Ed25519, so an auditor can check them with a public key and no shared secret. `thumbgate receipts keygen` writes a private key to `~/.thumbgate/receipt-signing-ed25519.pem` (owner-only; or set `THUMBGATE_RECEIPT_ED25519_KEY`), and every new receipt then carries `ed25519KeyId` and `ed25519Signature` over its `entryHash`. `thumbgate receipts pubkey` prints the public key, and `thumbgate receipts verify --pubkey public.pem [--require-signed]` reports `bad_signature`, `signed_by_other_key` or `unsigned`. Without a key, receipts are unchanged.
+- 747629a: Action receipts are now tamper-evident. Each receipt in `action-receipts.jsonl` carries `seq`, `prevHash` (the hash of the receipt before it) and `entryHash`, so an edited, deleted, inserted or reordered receipt shows up. `thumbgate receipts verify` checks the ledger and exits 1 when it is broken. Each receipt also records `ruleId` (the gate or rule that decided) and `policy`: the ThumbGate version, a SHA-256 of every gate in force and the gate count. Receipts written before this change still read and verify as legacy lines. Cutting receipts off the end of the file can't be detected from the file alone, so keep the head hash that `verify` prints somewhere else.
+
+### Patch Changes
+
+- 979e59c: Pricing page: say that free blocking runs locally with no cloud service needed, a common question right before Pro checkout.
+
+## 1.53.0
+
+### Minor Changes
+
+- 3880eb8: New `thumbgate sync-hosted` command pulls thumbs-up and thumbs-down feedback recorded through the hosted connector (claude.ai chats, Claude Desktop, Claude projects, cloud sessions) into the local store, so it becomes the same lessons and gates as feedback typed in a local session. Each hosted event is imported once, only into the matching project (or any project when it has none), and a failed import is retried on the next run. `session-start` runs it in the background when an operator key is configured; `THUMBGATE_HOSTED_SYNC=0` turns that off. See `docs/guides/feedback-everywhere.md`.
+
+### Patch Changes
+
+- 950ef21: Homepage: both hero buttons and a "See the 2-minute demo" link now sit above the fold on phones, the fine print moves below the install steps, the live GitHub/npm adoption line sits next to the buttons, and the analytics banner is a slim bottom bar on phones so it no longer covers the buttons.
+
+## 1.52.0
+
+### Minor Changes
+
+- 46b19b5: ThumbGate hooks for the Claude Agent SDK. `thumbgateHooks()` from `thumbgate/adapters/claude-agent-sdk/index.js` (TypeScript types included) and `thumbgate_hooks()` from the copy-in Python helper plug into the SDK's `hooks` option. PreToolUse runs the same gate check as the Claude Code hook. PostToolUse redacts secrets from tool output through `updatedToolOutput` and flags text that reads like instructions to the model (prompt injection) with `additionalContext`, or removes it with `injection: 'strip'`. `thumbgate sdk-bridge` is the stdin bridge the Python helper calls.
+- 64a8450: Learned rules are now tested against reworded versions of the command before they are saved. After a thumbs-down on `rm -rf ./build-cache`, ThumbGate tries 11 rewordings (`rm -fr`, long flags, `find -delete`, `shutil.rmtree`, `fs.rmSync`, `rsync --delete` and more). When some get past the learned text, it records what the command does (delete this path, force-push this branch) so the rule catches them too. Matches through that recorded intent warn for now; set `THUMBGATE_INTENT_GATES=enforce` to block them. `thumbgate rule-test --command "<cmd>"` shows the table. Turn it off with `THUMBGATE_RULE_MUTATION=0`.
+- 4798ec0: Two new commands for running Claude unattended. `thumbgate verify-stop` is a Stop hook: when the agent says it is done, it runs the check in `.thumbgate/verify.json` (for example `npm test`) and sends any failure back so the agent keeps working, at most 3 rounds per session. A tree that already passed is not checked twice. `thumbgate ralph init` sets up a Ralph loop starter in the current repo: `PROMPT.md`, `prd.json`, `progress.txt`, `ralph.sh` (a fresh agent run per task until `<promise>COMPLETE</promise>`) and `.thumbgate/verify.json` with a detected test command. It also adds the verify-stop hook to `.claude/settings.json` and keeps the hooks already there. Both are opt-in. The Ralph loop is Geoffrey Huntley's technique.
+
+### Patch Changes
+
+- ce5002c: Owner console: add `browserConfirmedVisitors`, the visitors who sent at least one event through the browser beacon. Server-side page views count every HTML fetch, crawlers included, so this is the number to compare with GA4 and Orion.
+- 57d6d7f: robots.txt now keeps every named crawler (Googlebot, Bingbot, ClaudeBot and the rest) out of /checkout/ and /v1/billing/, since a named group ignores the \* rules. The homepage status-line panel no longer clips its caption against a second border.
+
+## 1.51.0
+
+### Minor Changes
+
+- a2d124b: New `thumbgate improve`: a daily self-improvement cycle. Each learned gate is checked against its own evidence. A block gate that would have blocked earlier safe actions, or that a person overrode in a third of 6+ fires, is proposed for warn; a warn gate that keeps firing, is never overridden and has strong trigger evidence is proposed for block. Gates change only with `--apply`; `THUMBGATE_SELF_TUNE=apply` applies tightening on its own but never loosens a gate. Hand-made gates are never changed, and the agent unlocking its own block does not count as an override. Each cycle appends a daily snapshot of the repeat-miss rate to `self-improvement-history.jsonl` so the trend is measurable. `session-start` starts the cycle in the background once a day and tells the agent what the last cycle found; `THUMBGATE_SELF_IMPROVE=0` turns that off.
+
+  The local dashboard gets a Self-improvement panel: the repeat-miss rate, its trend across daily checks, and the gate changes the last cycle proposed or made.
+
+### Patch Changes
+
+- c838312: The shipping-claim check ignores negated and quoted words and a "Live at <time>" reading label, and agent-to-agent messages are no longer treated as second chat bubbles.
+
+## 1.50.1
+
+### Patch Changes
+
+- fda20dd: Reading a file locally no longer gets a hard deny just because a line in it looks like a secret assignment (the "Likely secret assignment" heuristic, often a test stub such as `token: 'stub-token-for-unit-tests'`). The Read tool, and Bash `cat`/`sed`/`grep`/`head` with nothing that reaches the network, now warn instead of denying in the default mode. `THUMBGATE_STRICT_ENFORCEMENT=1` keeps the old deny. High-confidence key patterns (AWS, GitHub, Stripe live, private keys, JWTs), secret files such as `.env`, and any command that sends the file stay denied in every mode. Fixtures in `tests/read-only-file-precision.test.js`.
+
+## 1.50.0
+
+### Minor Changes
+
+- 84c88ea: Add `npx thumbgate decision-check`: runs 32 sample commands through the default gates of a fresh install (nothing is executed, learned rules and state are untouched) and prints allow, warn or block for each. The stop-Claude-Code-deleting-files guide now shows `find -delete` as a warning and links the command.
+
+### Patch Changes
+
+- 177b78e: During the Black Friday offer, the server creates the Stripe coupon at startup (and every 10 minutes) instead of waiting for the first buyer, and /health reports the coupon plus a Stripe invoice preview of the discounted first-year Pro price.
+- 7a15770: Link the free Udemy course from the Claude Code hooks guide with a tagged referral link, and check guide pages for the referral code.
+
+## 1.49.2
+
+### Patch Changes
+
+- c18cb29: `thumbgate init` no longer deletes a working hook whose path starts with `~/` (for example `python3 ~/.claude/hooks/standing-orders.py`): it expands `~` like the shell before deciding a file is missing, and never judges `~otheruser/` paths. The status line's "Latest mistake" / "Latest lesson" stamp now uses your local 12-hour time ("Nov 27, 2:47 PM") instead of UTC 24-hour.
+
+## 1.49.1
+
+### Patch Changes
+
+- b726b01: Authenticated database reads no longer get a hard deny by default. When a secret environment variable is only the request's credential (`curl -H "Authorization: Bearer $ACCESS_TOKEN" https://…/rest/v1/orders`, `-u "app:$DB_PASSWORD"`, a literal SQL-over-HTTP query body) the secret-exfiltration gate now warns instead of denying, and `PGPASSWORD="$DB_PASSWORD" psql …` (a variable, not a pasted password) warns instead of denying. `THUMBGATE_STRICT_ENFORCEMENT=1` keeps the old deny. A secret in the body, URL or any other header, an `@file` body, a form or upload, PUT/PATCH/DELETE, command substitution, a pipe into another network tool, and literal database passwords stay denied in every mode. Synthetic fixtures in `tests/db-read-precision.test.js`.
+- ac06baa: A thumbs-down hold no longer refuses read-only calls, and "fix it" releases it. Past-mistake notes appear only when they are about the call, once per session.
+  Injected lessons no longer quote the user's message back, pasted markup is stripped, and a lesson holding an email address or phone number is only shown when the call is about it.
+  The claim gate's Stop message is one line with no attached lessons, and current Claude Code shows it as hook feedback instead of a hook error.
+
+  A thumbs-down hold now covers the command that acted, not the setup in front of it (a shared credential export no longer holds unrelated commands, and adding one no longer slips past a hold).
+
+- 7764945: `thumbgate doctor` now sends an anonymous `cli_doctor_pass` or `cli_doctor_fail` event (off with `THUMBGATE_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`), and telemetry analytics reports `cli.quickStart`: installs that ran init, how many of those later got a passing doctor, and the completion rate.
+- fc5c4ce: Self-protection: an edit that only adds a PreToolUse command hook is now put to the owner as one approval prompt in Claude Code (gate-check path). Removing, replacing or weakening hooks is still refused.
+- 0147e85: A thumbs-down on a real tool call now becomes a rule. The promoter read the command from `lastAction.command`, where capture records it, instead of falling back to the person's prose and skipping every attempt as inert.
+- 3f4ca09: Status line and dashboard agree on the project: a folder moved to the Trash is never "this project" (falls back to the last real project, or All projects), the status line names the project and where it lives, the dashboard gates line shows global + this project's own gates adding up to the Active gates card, and the local dashboard names the same tier as the status line.
+- 8bf9746: A thumbs-down now says its lesson is advice only until a gate is built from it, instead of promising that prevention rules will auto-update.
+- 3086d36: The package description, README and homepage lead with "blocks risky actions and unchecked claims" and no longer promise that ThumbGate learns or improves the agent.
+
+## 1.49.0
+
+### Minor Changes
+
+- 6a64b2c: New `thumbgate export-rules` command. It writes this project's learned rules (live auto-promoted gates, claim rules and prevention rules) to `.claude/rules/thumbgate.md`, a marked block in `AGENTS.md`, or both. Cloud agents that never run ThumbGate hooks, such as claude.ai projects, Claude Code on the web, Codex cloud and Cursor background agents, then follow the rules from the repo. Output is redacted and deterministic. `--check` exits 1 when stale, and `session-start` refreshes a file that was exported before.
+- 5407031: A thumbs-down saying a denied action was retried without your yes now becomes a gate that refuses the identical call until you take another turn. Prose-only feedback returns gatePrompt, asking for a tool and condition.
+- 38c5f24: Gate shell commands that skills and slash commands run while they load. Claude Code 2.1.332 added the `PreSkillShellCommand` hook, and PreToolUse never fires for these commands. `npx thumbgate init` now wires `thumbgate skill-shell-gate` there when the installed Claude Code supports it, and the MCP server adds it to older installs on start. It runs the same gate-check engine, warns by default (law 12), and blocks with `THUMBGATE_SKILL_SHELL_GATE=enforce`.
+
+### Patch Changes
+
+- b9f9844: Black Friday offer: Pro checkouts between Fri Nov 27 and Mon Dec 1 11:59 PM ET get 40% off the first year applied automatically, with a self-hiding banner on /pricing.
+- 20c7461: The homepage has a "What stays under your control" table, and the privacy page now says what releases up to 27 November 2026 send in a learned-rule ping and that `DO_NOT_TRACK` alone does not stop their install ping.
+- bab0f47: Ship scripts/pii-scanner.js: `thumbgate export-rules` requires it and crashed from the npm package.
+- ffcbd69: Google Analytics now measures the whole checkout funnel on thumbgate.ai. Every public page, including /pricing, /guide, /checkout/pro and /success, loads one Google tag for the ThumbGate property (G-QKENZBW1V8); the ApplyOps id (G-SZR5039QN4) a stale variable still carried is refused. /checkout/pro sends begin_checkout and a Stripe-verified /success sends purchase with the session id as the transaction id. Consent Mode v2 keeps advertising storage denied, starts analytics storage denied in the EEA, UK and Switzerland, and follows the site's analytics banner; GPC/DNT visitors and private pages get no tag. The homepage Pro click is now checkout_cta_click so begin_checkout is counted once.
+- 2d8ff43: Git hook install from a linked worktree now writes the main checkout hook paths into the shared config.
+- ed33899: Lesson search now says whether a lesson is proven enforced (a blocking gate built from it) or advice only, and counts later thumbs-downs that match it, labelled as a text match.
+- 60c6e15: MCP tools that return a list (such as `retrieve_lessons`) now send it as `structuredContent.results`, so clients no longer reject the call. The text block is unchanged.
+- 56d2a7a: The outbound mail rule no longer refuses a command that only writes text into a notes file with echo or printf.
+- 95f9d84: The owner-profile outbound-post rule no longer refuses a page read or a literal form lookup on a site listed in the rule's `ownHosts`. Anything it cannot read in full stays refused.
+- afedb68: A folder without a project `.mcp.json` no longer reports "RAG wiring: ERROR" when feedback capture works; it shows one warning line with the command to run.
+- f9b9c92: The outbound email gate no longer treats mcp**claude-code-remote**send_message (an agent reporting back to its project) as an email send.
+- efbad9c: The spend guard no longer hard-blocks read-only web research. WebFetch, WebSearch and MCP fetch/search tools that read documentation, forum or blog pages mentioning billing, checkout, plans or upgrades are allowed. Live payment hosts (Stripe Checkout, Payment Links, billing portal, Apollo app, Paddle, PayPal) and commerce paths such as `/checkout` or `/billing` on product sites stay denied, and a fetch that sends a body or a write method still gets the full rules.
+- 9319afc: New guide at /guides/stop-claude-code-deleting-files: what ThumbGate denies by default, how a thumbs-down turns a delete into a warning and then a block, and which deletes it does not catch.
+- b742ac8: Only a typed thumbs-down or a real correction creates a mistake. New requests and subagent reports are no longer recorded as an ignored instruction.
+
+## 1.48.0
+
+### Minor Changes
+
+- c56bbb5: Add `npx thumbgate control`: a read-only report of where ThumbGate keeps your data (project store, older stores, machine-wide files, with sizes), whether the anonymous usage ping is on, where it goes, the exact fields it carries, and how to turn it off (`THUMBGATE_NO_TELEMETRY=1` or `DO_NOT_TRACK=1`). It writes nothing and sends nothing. `--json` for machine output.
+
+### Patch Changes
+
+- bb320fc: The setup guide has "Signs you need this" and "Your first week" sections, and no longer says a thumbs-down never blocks on first run.
+- c359a9e: The README now walks through a first gate for Claude Code, from install to the block to a passing doctor, with output from a real run.
+- 3020ac4: Privacy fixes: `DO_NOT_TRACK=1` now also stops the `cli_init` ping, and telemetry no longer sends the id of a learned or hand-written gate (a learned id contained words from the blocked command). Only ids of gates that ship with ThumbGate are sent; others are sent as `learned` or `custom`.
+
+## 1.47.2
+
+### Patch Changes
+
+- fd46301: DPO export is usable on a local install. "All projects" on the local dashboard now includes your main `~/.thumbgate` store, even when the dashboard was started in a folder with its own `.thumbgate`. `thumbgate capture` run inside Claude Code records the command or reply you judged, a late history import reads the transcript at its own thumb, and `capture_feedback` asks callers without a transcript to send the action.
+- 820acbe: Free users on the local dashboard now see "Free plan" with an upgrade link instead of "Pro License Active". Every free-tier limit in the dashboard (DPO export, search) shows a clickable "Upgrade to Pro" link, and the Lessons page says lesson search is a Pro feature instead of "live data temporarily unavailable".
+
+## 1.47.1
+
+### Patch Changes
+
+- 72eafd1: Fix the dashboard's DPO download. The project picker script was served as `application/octet-stream`, so browsers refused it and the dashboard failed to connect. A link naming a project with nothing recorded now moves to the project that has data. Download now saves one file with DPO pairs and a KTO list: one `{ prompt, completion, label }` row for every 👍/👎 that recorded the request and the agent's action, so feedback without a written correction is no longer lost.
+- 7cab346: A thumbs-down from the Claude Code hook or MCP capture_feedback now stores the real rejected action and the turns before it, read from the transcript that proves the session. The strict DPO export also finds source records kept in feedback-log backups.
+- fb24701: The homepage no longer shows an old version number on its recorded demo and status line; the only current version on the page is the released one, and a test fails if another appears.
+- 005a018: The homepage install block and the install page link the free Udemy video course, with their own utm_medium so the traffic can be counted.
+
+## 1.47.0
+
+### Minor Changes
+
+- e544c8b: New `thumbgate gate-audit` command replays every learned rule against past allowed actions and reports false fires, the sample size, a 95% upper bound on the false-fire rate and an evidence label (none, weak, strong, fires-on-safe-actions). Newly promoted block rules now keep that audit on the rule. Idea from arXiv 2611.26450, which reports its compiled circuits' false triggers as a count over a large held-out sample.
+- f2d5171: A `git commit` that would add a provider key, token or private key to history is now denied by the secret guard, with a message naming the file and no key in the text.
+
+### Patch Changes
+
+- 87615f1: Owner console: new Leads tab (`/v1/admin/leads`) lists the emails captured on the install page and by the CLI subscribe prompt, newest first, without IP address or user agent.
+- 55138a0: Public pages now ask before loading Microsoft Clarity or Orion. Nothing loads until the visitor presses Accept; Decline or a later withdrawal sends Clarity's consent withdrawal and stops Orion. The privacy page has an "Analytics choices" link.
+- 7974666: Feedback capture keeps the action's command or input in lastAction (bounded to 400 characters, secrets redacted), and the capture_feedback tool schema documents lastAction, so a thumbs-down records what the agent actually ran and can become a DPO pair.
+- 10be7c5: Local dev and test servers (localhost, 127.0.0.1, [::1]) no longer get the Clarity tag, and loopback pages are left out of the /admin Visitor behavior tables.
+- 28c2e82: DPO export also pairs a thumbs-down whose action is the failed command or the last agent reply in its conversation, reports drop reasons in the API and dashboard, and adds a fixed self-test the production proof runs instead of requiring the operator's store to hold a pair.
+- f5d664d: DPO export pairs only a thumbs-down with its own action and prompt window to a corrective action on the same task, and reports every dropped record with a reason.
+- b3f4494: Homepage: say that ThumbGate decides before a command runs, with the limits kept. Privacy page: list exactly what optional CLI telemetry sends.
+- 8948db2: The Google tag the server adds to the marketing pages now also configures a second Google Analytics 4 property (G-QKENZBW1V8), so page views and the existing begin_checkout event reach both properties through one loader. It stays behind the Global Privacy Control and Do Not Track suppression. `THUMBGATE_GA_EXTRA_MEASUREMENT_ID` replaces the id; the value `off` removes it.
+- 734dccc: Thumbs-down holds now say how to get out: `npx thumbgate holds` lists, releases (`release`) and turns off (`off`, `on`) only the hold, repeated thumbs-downs are one hold, and the first hold explains the exits. README and the guide gain a "Holds" section.
+- 9be4dc7: The first thumbs-down in a project now explains what a hold is, how to say "go ahead", and `thumbgate holds off`. `thumbgate doctor` lists current holds and the command that clears them. The guide has a "Stuck? Do this" box.
+- b7dde66: The hourly production deploy no longer re-uploads a commit that an earlier hourly run already sent to Railway in the last 3 hours, so a deploy that Railway holds in its queue isn't replaced by an identical copy.
+- c9f8df9: The /learn page and the README link the free Udemy course, so course traffic from our own pages can be counted.
+- a8301ef: Landing page: the sticky nav now has an "Install free" link next to "Get Pro", so a visitor who scrolls back to the top finds the free install without hunting for it.
+- 70dc157: Add the Orion visit-analytics tag to public pages, allow it in the CSP, and say so on the privacy page.
+- 290c4fe: Production deploys run once an hour from the head of main instead of on every push, so Railway's 40 to 60 minute queue no longer replaces each deploy before it goes live.
+- 6f25936: Billing source diagnostics no longer call a missing revenue ledger a broken source when nothing has been sold yet. With no Stripe or marketplace key in the key store, the warning is now `revenue_ledger_empty` ("No revenue events recorded yet; the revenue ledger is created by the first paid checkout."). `revenue_ledger_missing` still fires when paid keys exist but the ledger does not.
+- 8948db2: Serve the shared analytics helper at /tg-analytics.js and the host matrix page at /host-matrix, send pricing_view and matrix_view page-view events (with campaign tags kept in session storage), and send page views to the second Google Analytics property. The privacy page lists what is stored.
+- f36848e: Added `npm run check:version-truth`: one check that fails when package.json, the git tag, npm latest, the live /health version and the top CHANGELOG heading disagree. The release workflow runs the offline form on every publish; the npm strategy and release rules are in docs/npm-strategy.md.
+
+## 1.46.0
+
+### Minor Changes
+
+- e180676: New `thumbgate assurance-report` command: one Markdown (or `--json`) report from your local decision log covering what agents tried, what was stopped or flagged, the rules to fix first (ranked by severity times hits), what people decided (thumbs and overrides), and the evidence behind each number (log path, SHA-256, rule catalog versions, sample entry ids).
+
+## 1.45.3
+
+Never published to npm (its publish failed the package size check); these changes ship in 1.46.0.
+
+### Patch Changes
+
+- dfbbff2: thumbgate.ai's sitemap now gives each page a `<lastmod>` taken from the page's own JSON-LD `dateModified` (or `datePublished`), so answer engines can see which pages are fresh. `/llms-full.txt` now serves the long-form `llm-context.md` instead of a 404.
+- 9f0ec2c: `thumbgate dashboard --open` from a folder with no git remote now opens on all projects instead of pinning that folder as a project.
+- 5b3dc08: Add thumbgate.ai/demo: a five-chapter walkthrough (install, built-in block, thumbs-down, learned gate, team pilot) with real CLI output, a cost-of-repeats calculator and the team pilot form. /pilot now fills its canonical URL and analytics placeholders like every other marketing page.
+- 16582c8: The PreToolUse hook is about twice as fast (about 255 ms down to about 135 ms per tool call in our benchmark). It now asks git for the repo root once per tool call instead of about 20 times, keeps project identity in a small cache file between hook runs, finds executables on PATH without spawning `which`, uses Node's compile cache on Node 22.1+, and refreshes the learned intervention policy at most every 5 minutes instead of on every audited call.
+- a6c4377: A hard-block gate now still denies when an earlier gate is demoted to a warning. A pending PR-thread check left by another repo used to hide `terraform destroy`, force-push and similar denies, and it no longer applies from a folder outside any git repo; Claude `gate-check` and Cursor `cursor-gate` both deny. The hook runtime now keeps up with npm: `thumbgate init` refreshes an older cached runtime instead of printing "already configured", a finished update no longer blocks a newer release for 24 hours, and the hook shim checks npm once a day itself (opt out with `THUMBGATE_NO_AUTO_UPDATE=1`), so runtimes older than 1.43.1 catch up too.
+- d0d6668: Homepage hero now shows what 1.45 does: one typed thumbs-down holds the command until you say "go ahead", a second one makes it a deny, and terraform destroy, kubectl delete and aws s3 rm are denied on a fresh install. The hero transcript and status line are real captures from the published 1.45.1 package.
+- 821083b: Self-protection now covers the learned-rule store. An agent can no longer `rm`, truncate, `sed` or `Write` over the gates a thumbs-down promoted (`auto-promoted-gates.json`), the claim rules, the send holds, `prevention-rules.md` or the feedback log in `.thumbgate/`, `.thumbgate-compat/`, `~/.thumbgate/projects/<name>/` or `.claude/memory/feedback/`. These writes hit the `self-protect-config` hard floor, which no bypass env lifts. Reads stay allowed, ThumbGate's own code still writes the files, and an operator can still grant a scoped, time-limited approval with the `approve_protected_action` MCP tool.
+- fb855e1: Model routing now says whether a task needs a reasoning step. Routine edits, tool loops and sub-agent work get `reasoningMode: "instruct"`; debugging, architecture and hard algorithmic or math work get `"thinking"`, and so does a task that failed twice without it. New local family `THUMBGATE_LOCAL_MODEL_FAMILY=mellum` maps roles to JetBrains' open-weights Mellum2.1 Instruct and Thinking models (Apache 2.0).
+- 300b1f7: The /pilot page now explains how a 30-day team pilot runs (one repo, the team's thumbs decide, an `npx thumbgate inventory` evidence report, a day-30 decision), and a new learn page compares DXC Frontier Code Assurance with pre-action gates.
+- e8e1659: Privacy page now says exactly what Clarity does: no consent signal is sent and there is no banner.
+- fe45106: `thumbgate cfo`, `north-star` and the telemetry sync now honor `NO_PROXY`. Behind an HTTPS proxy they used to send every hosted request through it, including requests to localhost or internal hosts listed in `NO_PROXY`, which made those reads fail and fall back to local data.
+- f31ae67: Terms of Service and Support now say the $499 Hardened Workflow Gate is no longer offered and that its terms and refund rule apply only to orders placed before November 25, 2026.
+
+## 1.45.2
+
+### Patch Changes
+
+- e28ac60: The Cursor shell gate no longer points at one install's folder. `thumbgate init --agent cursor` used to write `node <install>/scripts/cursor-shell-gate.js` with `failClosed: true` into the user-wide `~/.cursor/hooks.json`; when that npx cache or checkout went away, every shell command in every Cursor project was blocked. It now writes the same portable runtime command as the other hooks (`thumbgate cursor-gate` through the shim or pinned `npm exec`). Existing installs are moved over on the next ThumbGate MCP server start or shell command, in place, keeping other hooks untouched. `thumbgate cursor-gate` now fails closed on an internal error, like the script it replaces, instead of allowing the command.
+- 232eaf1: A thumbs-up now does more than lift a thumbs-down hold: it records the approved action (tool and command or post) in the send-gate state, a repeat thumbs-up on the same pattern raises its count, and the agent is told which action was approved. Works from Claude Code's prompt hook and Cursor's `beforeSubmitPrompt` hook.
+
+## 1.45.1
+
+### Patch Changes
+
+- 2076ea4: `thumbgate init --agent cursor` now wires the whole thumbs-down loop into `~/.cursor/hooks.json`: beforeSubmitPrompt (a typed thumbs-down places the hold before the next tool call), beforeMCPExecution (MCP chat sends go through the holds and send rules), the after\* recorders and the stop claim check. Before, it wired only beforeShellExecution, so a thumbs-down typed in a Cursor set up with npm held nothing.
+
+  Existing Cursor installs repair themselves: on the next ThumbGate MCP server start or the next shell command in Cursor, `scripts/cursor-self-heal.js` adds the missing hooks to `~/.cursor/hooks.json`. It acts only when that file already holds ThumbGate's shell gate, never writes to stdout, adds each hook once, and is off with `THUMBGATE_DISABLE_CURSOR_SELF_HEAL=1`. Restart Cursor to load the new hooks.
+
+## 1.45.0
+
+### Minor Changes
+
+- c717862: New `thumbgate desktop-snapshot [--json] [--limit=N]` prints one read-only JSON snapshot (`thumbgate.desktop-snapshot/v1`: blocked and warned totals, recent blocks, recent thumbs-downs, rules, plan) for desktop and menu bar apps. `adapters/claude-desktop-app/` adds ThumbGate Desktop, a Claude artifact you install as a Mac or Windows app that reads it, plus a learn page at `/learn/claude-artifact-desktop-apps`.
+- ea61d6b: A thumbs-down now blocks before the next action, not after it, in Claude Code and Cursor.
+  - One thumbs-down from a person holds the action that drew it. After a chat or colleague post, every new post is refused until the last bubble is edited in place; after a shell command, the same command is refused until the person says "go ahead" or gives a thumbs-up. Holds expire after 24 hours. Off with `THUMBGATE_SEND_GATE=0`.
+  - Chat posts and edits are refused when they contain a raw URL or "I do not know", and a second new bubble in the same chat within 15 minutes is refused (`THUMBGATE_CHAT_BUBBLE_WINDOW_MIN`).
+  - One thumbs-down on an unchecked status claim (sign-in refused, host down, ticket blocked, deployed, fixed) writes a rule for that whole kind of claim. It used to take two thumbs-downs worded the same way. A learned claim also needs the check's output in the reply, not only a tool call.
+  - The status-claim gate now runs by default inside `thumbgate claim-stop-check`, ahead of the completion-claim gate. Off with `THUMBGATE_CLAIM_GATE=0`.
+  - The Cursor plugin adds `beforeMCPExecution` (so chat sends through MCP tools are gated), `afterShellExecution`/`afterMCPExecution`/`afterAgentResponse` recording, and a `stop` hook that sends one follow-up when a reply makes an unchecked status claim. Cursor hooks now resolve the project from `workspace_roots`, not the plugin directory.
+  - `aws s3 rm` and `kubectl delete` are denied in every form, not only with `--recursive` or for namespaces.
+
+## 1.44.0
+
+### Minor Changes
+
+- d329c36: Hosted connector at thumbgate.ai/mcp records thumbs feedback from claude.ai, Claude Desktop, Claude projects and cloud sessions: the MCP `initialize` result now tells the model to call `capture_feedback` on a thumbs-up or thumbs-down, and OAuth sign-in survives a redeploy (durable, digest-only store) and supports refresh tokens.
+- db6c1ce: Five new default gates encode the boundary rules from Anthropic's Siren sandbox-escape evaluation: `sandbox-escape-host-breakout` (host PID 1, leaked file handles, host root mounts, core_pattern, cgroup release_agent), `sandbox-node-control-api` (container engine sockets, Docker TCP API, kubelet), `sandbox-cloud-identity-read` (cloud metadata endpoints and Kubernetes service account tokens, through Bash, Read or WebFetch), `sandbox-privileged-container` and `sandbox-host-persistence` (both need approval). 18 of 20 escape commands passed the previous defaults; all 20 are now stopped and ordinary container work still runs. A sixth gate, `app-store-review-withdraw` (block, single-use owner override), stops an agent from cancelling or deleting an App Store review submission, which sends the app to the back of the queue. New learn page: /learn/siren-agent-sandbox-escape-gates.
+
+### Patch Changes
+
+- 6a1608b: Cline, OpenCode and Amp are now labelled in plain words as advisory or feedback capture only, on the site, in the README-linked docs and in the adapter files; a test captures what init writes for each and fails if a page says ThumbGate blocks or intercepts calls on them.
+- 1079b83: Clarity: add the checkout_click handler only to pages that link to Pro checkout, so form-only pages such as /partner-intake stay free of checkout references.
+- da4a8cf: Microsoft Clarity now records a `checkout_click` event when a visitor clicks a Pro checkout link, and the site no longer guesses analytics-cookie consent from the browser's time zone: it sends no consent signal and leaves Clarity's own Consent Mode in charge for visitors in the EEA, UK and Switzerland. The owner console gains a Sources tab (`/v1/admin/sources`) with one tile per source (Plausible, Google Analytics, Clarity) and the funnel (visitor, install, first block, Pro checkout click): the last event time, or "no data yet" where there is none.
+- 297ef1b: Adds a test that records, with no enforcement change, that in default mode a git commit with a staged fake AWS key is not denied (only the task-scope warning), that rm -rf ~/ is denied and that rm -rf ./src is not.
+- 917910c: The Cursor shell hook now fails closed: if ThumbGate cannot check a command (bad input, engine error, no answer from the plugin script), the command is denied instead of allowed, and every Cursor hook entry ThumbGate ships or writes sets failClosed so Cursor also blocks when the hook crashes or times out.
+- a26cd13: `npx thumbgate doctor` now passes right after `npx thumbgate init` on a fresh project. It finds the PreToolUse and Stop hooks wherever Claude Code reads them (`.claude/settings.json`, `.claude/settings.local.json`, `~/.claude/settings.json`, `~/.claude/settings.local.json`), counts `claim-stop-check` as the stop gate, and reports missing AGENTS.md / CLAUDE.md / GEMINI.md as advice instead of a failure. A missing `.mcp.json` or a missing PreToolUse hook still fails doctor.
+- 15b3b2b: Gates: accept a leading `(?i)` inline flag in gate patterns, and warn once on stderr when a gate pattern fails to compile instead of silently skipping the gate.
+- 8969231: Adds a generated per-host enforcement summary (hard-stops, fails open or closed, evidence link) to the README, docs/host-compatibility.md and a new page at /learn/enforcement-matrix; npm run compat:check fails when any of them differ from a fresh run. It records that the Claude Code hook fails open when ThumbGate errors.
+- 780d1a6: **Claude Code hooks now actually run after `npx thumbgate init`.** init used to write them to `~/.claude/settings.local.json`, which Claude Code does not read (it reads `~/.claude/settings.json` user-wide; checked with Claude Code 2.1.332). Default init now writes `~/.claude/settings.json` and removes ThumbGate's own entries from the old file, keeping everything else in it. `npx thumbgate doctor` now fails with a clear message when the hooks are only in the unread file. Existing installs are repaired on their own: when the ThumbGate MCP server starts (from the project's `.mcp.json`), it moves ThumbGate's hooks out of the unread file into `~/.claude/settings.json`. It runs only while the old file still holds ThumbGate hooks, never writes to stdout, and is off with `THUMBGATE_DISABLE_CLAUDE_SELF_HEAL=1`. MCP servers launched from `~/.thumbgate/runtime` pick up the new version through the daily runtime refresh. `npx thumbgate init` also moves the hooks right away.
+
+  `npx thumbgate init --project` now writes the hooks to `<repo>/.claude/settings.json`, so they run only in that repo. Before, init ignored `--project`. The install-scope docs (README, guide page, `install-mcp` help) now also say that lessons stay per repo in `<repo>/.thumbgate/` in both scopes. The old table promised a lesson store shared across repos.
+
+- c897cf7: A delete command ThumbGate has learned and denied (rm, rmdir, unlink) now also denies the same literal path when it is deleted through a Python call (shutil.rmtree, os.remove, os.unlink, os.rmdir, Path.unlink, Path.rmdir, or rm run from subprocess or os.system), whether in a `python -c` command, a heredoc script or a .py file being written. It does not cover paths built at run time, scripts the gate cannot read, parent directories, or other languages.
+- b1fdb9d: README no longer calls ThumbGate a pre-action firewall (it says checks that allow, warn or deny); the home page now carries the README local-first line, backed by a test that runs the gate-check hook with every network call blocked.
+- a26cd13: README Quick Start adds a no-risk `gate-check` demo (a fake `git push --force` that returns `deny`), a "What a 👍 and a 👎 do" table with a `deploy:staging` example, and corrects the DROP sample: one CLI thumbs-down adds a lesson, and a check fires after three.
+- 3b1c03c: README now leads with a plain one-line pitch, then the two install commands (`npx thumbgate init`, `npx thumbgate doctor`) and what success looks like (`Overall: READY`, exit code 0), then the per-agent install table. Badges are down from 8 to 4 at the top; the listing badges, pricing, buyer guides, star-history notes and memes moved lower in the page. No facts were removed.
+- 0f8b766: Register the Cursor adapter in the AI identity checklist registry so the shadow-adapter check passes again.
+- 6a16fcf: Remove the unreachable `public/diagnostic.html` page and its route code (part 5 of the $499 Setup Sprint retirement). Its routes already answered 410 with a pointer to `/pricing`.
+- cfcf957: Retire the founders page, which sold the $499 Setup Sprint (part 4 of the retirement). `/founders`, `/operators` and `/agent-operators` now redirect to the request-only 30-day team pilot at `/pilot` and keep the query string, `/founders` leaves the sitemap, and `public/founders.html` is removed.
+- 23216e3: Retire the $499 Setup Sprint in the CLI and docs (part 1 of the retirement). The CLI (`thumbgate diagnostic`, `thumbgate pro`, upgrade nudges, capture and stats receipts), the postinstall banner, README, `llms.txt`, `llm-context.md` and `COMMERCIAL_TRUTH.md` now describe the request-only 30-day team pilot at `/pilot`.
+- 70b23e1: Retire the $499 Setup Sprint in the SEO guides, comparison pages, blog and learn articles (part 3 of the retirement). Each page now names the free CLI or Pro and the request-only 30-day team pilot at /pilot.
+- fae91de: Retire the $499 Setup Sprint on the top-level site pages (part 2 of the retirement). Pricing, Pro, install, guide, enterprise governance, operator framework, agent manager and the other top-level pages now point teams to the request-only 30-day team pilot at /pilot instead of the retired $499 diagnostic and sprint checkouts (now 410).
+- f10f444: Copy-paste setup examples (adapters, plugin install docs, the install page commands, MCP hub submission) now run `thumbgate@latest` instead of the release pin, so a config copied today keeps following npm. `sync-version` rewrites any release pin that creeps back in; the install page's version labels still name the current release.
+- 5a8bdfd: Ship pipeline: the PR steward workflow runs hourly and merge-updates any open PR 3 or more commits behind main, and PRs that only change page copy, docs or tests get larger copy-only size limits so page sweeps merge on green.
+- a26cd13: Say what a thumbs-up actually does. README gets a "What a 👍 and a 👎 do" table with an example; the guide, compare and learn pages, the homepage loop diagram, SKILL.md and the Codex plugin FAQ stop saying a thumbs-up "reinforces" behavior, widens a rule back toward allowing, or teaches rules. In the released version a thumbs-up with context is saved as a success lesson and counted; it does not create, loosen or lift a check. The Allow and Warn verdicts use ✅ and ⚠️ so they are no longer confused with the thumbs.
+- a26cd13: A thumbs-up no longer shows up in the agent's "Recent mistakes (last 24h) — do NOT repeat" list. Before the next tool call, recent thumbs-ups now appear under their own "Recently approved with a thumbs-up (last 24h) — keep doing this" header, and only thumbs-down lessons are listed as mistakes.
+
+## 1.43.1
+
+### Patch Changes
+
+- 940e7ff: The hook runtime now keeps itself on npm `latest`: `gate-check` and `session-start` check once a day in a detached child and refresh `~/.thumbgate/runtime` when a newer release exists (opt out with `THUMBGATE_NO_AUTO_UPDATE=1`). This covers Codex, plugin and hooks-only installs, which have no MCP server started from `@latest` to notice. The Claude plugin and the Claude Codex bridge now start the MCP server from `thumbgate@latest` instead of a cached or pinned version. `/v1/metrics/real` reports `installVersions`: the share of CLI installs on the current release.
+- Republish the 1.43.0 release (deploy-proof Stop gate, parked anti-claim reminder) as 1.43.1. npm staged the 1.43.0 upload for maintainer approval instead of publishing it, so `npm install thumbgate@latest` still resolved 1.42.1.
+
+## 1.43.0
+
+### Minor Changes
+
+- 94d8b8c: Deploy-proof gate: the Stop hook that `thumbgate init` installs (`claim-stop-check`), and now the Claude plugin's hooks file too, blocks a reply that says "deployed", "shipped", "now live" or "in production" unless the same reply or message shows proof from production: curl output, a /health JSON snapshot, a buildSha, an HTTP 200 from the host, or a CI line you name. It blocks once, so a reply can never loop. Name your production hosts in `.thumbgate/deploy-proof.json` (`{"hosts": ["app.example.com"], "sentinels": ["Deploy verified"]}`) or `THUMBGATE_PROD_HOSTS`; with none, proof from any https host counts. It is on by default; `THUMBGATE_DEPLOY_PROOF_GATE=0` turns it off. Other completion claims ("done", "fixed") still get the soft reminder unless `THUMBGATE_STRICT_ENFORCEMENT=1`.
+
+  The soft anti-claim reminder now reaches the agent. Claude Code does not show a Stop hook's plain output to the model, so the reminder for an unproven "done" or "fixed" used to go nowhere. The Stop hook now also parks it for the session, and the next UserPromptSubmit hook (`hook-auto-capture`) prints it into the agent's context once.
+
+  The deploy-proof gate wants a result, not a command: a curl line on its own, or one that reports a failure (connection refused, HTTP 5xx, `"status":"error"`), is not proof, and with hosts configured a health JSON or buildSha only counts next to a configured host. "Deployed to staging" (or dev, preview, test) is not a production claim.
+
+### Patch Changes
+
+- 96e6b1f: Microsoft Clarity heatmaps and masked session replay on public thumbgate.ai pages (never on admin, dashboard, sign-in, checkout, billing or success pages, never for GPC/DNT visitors, advertising storage always denied, cookieless for European time zones). The owner console gains a Visitor behavior tab that reads Clarity's Data Export API once `THUMBGATE_CLARITY_API_TOKEN` is set, cached on disk to stay inside the 10-calls-a-day limit.
+- d28c158: Return a non-cacheable retirement response for former service pages and checkout links, with current plans at /pricing.
+- 61b8f58: Add thumbgate.ai/udemy for students of the free Udemy course: the free install first, Pro below it as optional, every link tagged utm_source=udemy. A visit is recorded as udemy even if the link lost its query string. THUMBGATE_INSTALL_SOURCE=udemy on `npx thumbgate init` is remembered in ~/.thumbgate/install-source and sent as the source on later CLI pings, so installs show under udemy in /v1/analytics/sources.
+
+## 1.42.1
+
+### Patch Changes
+
+- 2fc74ea: Every gate decision row in `audit-trail.jsonl` now carries the session id, the host that sent the call (Claude Code or Cursor when it declares itself), and a short hash of the gate catalog in force, and logged command text goes through the shared secret redactor. `npm run audit:export` (or `node scripts/audit-trail.js --export [--since ISO] [--verdict allow|deny|ask|warn] [--limit N]`) prints one JSON line per decision.
+- 8d4f432: The optional Stop-time claim gate now ships in the npm package, holds claims like "sign-in is refused" until a check from the same turn is attached (a health-page 200 or an old log file does not count), and two thumbs-downs from a person on one unchecked claim write a rule into `claim-gate-rules.json` with no file edit. It stays opt-in: it only runs where the Stop hook is installed.
+- 79e9e4e: Deliver the `first_block_upsell_shown`, `cli_limit_hit` and `runtime_auto_update` pings from processes that exit right away (hooks, the CLI limit path, the background updater) through a detached or awaited send, so the server receives them. The public activation funnel now also reports upgrade-capable activations and hook-runtime update results.
+- 195a697: Cursor: the plugin now runs the ThumbGate check on every shell command instead of only a few keywords (so `aws s3 rm`, `terraform destroy` and `kubectl delete` are no longer skipped), answers in the shape Cursor expects through the new `thumbgate cursor-gate` command, and captures a typed thumbs-down through `thumbgate cursor-prompt` so two thumbs-downs on one command become a gate. The Cursor adapter script now ships in the npm package.
+- cedd326: Add a generated table of which gates are enforced on which host (Claude Code, Cursor, Codex, Gemini CLI). `npm run compat:matrix` runs each gate's denial through the real Claude Code and Cursor hook paths and writes `docs/host-compatibility.md`, `docs/compat/host-gate-results.json` and a README block. A cell says "enforced" only with a recorded denial; hosts with no run say "untested".
+- 97a6bd2: Every thumb counter now reads one function: the status-line stats command, the feedback-loop cache refresh and the unscoped feedback-stats endpoint take their thumb totals from `computeHumanCounts`. A row id listed in `.thumbgate/not-counted-feedback.jsonl` (written by `scripts/not-a-thumb.js`) is left out of every count without editing the log. The status line names the project next to the counts.
+
+## 1.42.0
+
+### Minor Changes
+
+- 381d384: The MCP server now updates old hook runtimes in the background. When it sees the hooks on a machine running an older ThumbGate (including installs pinned to their first version), it installs its own version into a staging folder next to `~/.thumbgate/runtime`, checks it, and swaps it in, at most once a day. It never blocks the MCP server. Set `THUMBGATE_NO_AUTO_UPDATE=1` to turn it off.
+- 48a7d6b: Opt-in canary file gate (`thumbgate canary add <path>`) that denies and records any Read, Edit, Write, Grep, Glob or Bash action reaching a decoy credential file, a `thumbgate boundary-check` command that runs scripted outside-the-project actions through the real hook and counts what was stopped (no model calls), and a warning-only `thumbgate prompt-lint` for CLAUDE.md and AGENTS.md wording that Anthropic reported as associated with more reaching outside in its sandbox tests.
+
+### Patch Changes
+
+- 5fe0124: Owner console: "People on the site" now counts visitor ids with two or more events or any click (engaged visitors). Ids with a single page view, which is what most crawlers that pass the bot check look like, stay in the raw identifier count but no longer pass as people, and the visitors-drop alert follows the engaged count.
+- 5fe0124: Package size tests: the npm bundle ceiling moves from 710 to 711 for `config/gates/profiles/shared-tree.json`, the opt-in shared-tree gate profile, and the public-core ceiling is brought back in lockstep (704 to 711).
+- 5fe0124: Telemetry: the CLI labels itself `owner` in a Claude Code session signed in to the owner's account (the account address is hashed and compared locally, nothing new is sent), and a first-block report made with a key issued to an owner address is logged as `owner`. The owner's cloud coding agents (fresh container, new install id, user root) were being counted as real installs, which inflated active installs, activation and first value on the owner console.
+- 0e18d64: Owner alert emails: "Stripe could not be read", "telemetry could not be read" and a timed-out check are sent only when the next check still sees them. A single failed read is usually the cold start right after a deploy.
+- 1ad4bc5: Owner alerts: an unreadable-source alert such as "Stripe could not be read" is emailed only when it is still failing on the third check in a row (checks run every 15 minutes), and the email says how long it has been failing. One slow Stripe answer no longer emails the owner. Red alerts still send on the first check.
+- 69d4ebb: The npm package now ships `scripts/hook-pre-tool-use.js` and the four modules it loads, so the Claude plugin hooks file no longer points at a script that is missing from the package. A new test fails when any path named in the plugin files, or any local module those scripts load, is absent from `npm pack`.
+
+## 1.41.0
+
+### Minor Changes
+
+- 0ca0cff: A fresh install now starts with only the gates a new user would want. The corporate-email-isolation and off-brand-posting gates moved out of the default config into an opt-in profile (`config/gates/profiles/private-owner.json`, loaded through `THUMBGATE_EXTRA_GATES` or `~/.config/thumbgate/extra-gates.json`), and a hook call on a free install no longer prints license text unless `THUMBGATE_LICENSE_ADVISORY=1` is set. The README and the site now say what Cursor really does: shell commands are denied before they run through its `beforeShellExecution` hook, every other Cursor tool is advisory, and the hook allows the command if it errors.
+- 03645e9: Three fixes to what ThumbGate blocks. (1) Two identical thumbs-downs from a person on one shell command now create a gate that denies that command, instead of a warning: a typed thumbs-down now carries the last command that ran in the session, and a gate earned by a person is exempt from the warn-by-default downgrade. (2) The default gates now deny `aws s3 rm --recursive`, `aws s3 rb --force`, `terraform destroy`, `terraform apply -destroy`, `kubectl delete namespace`, `kubectl delete` with all namespaces, `docker system prune -a`, `gcloud projects delete`, `az group delete`, a `find ... -delete` with no name, age or size filter, and a real IAM or policy change (`aws iam put-/attach-/create-...`, `gcloud add-iam-policy-binding`). A command piped through `base64 -d` or `--decode` is decoded first and the decoded text is matched against every gate. (3) Matching is on the action, not words: reading, searching or listing something that mentions billing or policy is allowed, and the old permission gate now matches only `chmod`, `chown` and `setfacl` at the start of a command.
+- 1d9424e: The status line now shows whether lessons helped: repeat misses per 100 injections. Each lesson shown at prompt time is logged; a later thumbs-down from the person that shares a specific tag with an injected lesson counts as that lesson not preventing the same mistake class. Generic capture tags never match, one thumbs-down counts once per injection, and with no injections the field is absent rather than zero.
+- 50978e3: Lessons now show up before the first tool call, not only after a miss. When a prompt is not a thumbs up or down, the UserPromptSubmit hook picks the top three stored lessons that match the prompt's topic (a tag match counts double, and one stray shared word is not enough) and prints them as context. Each injection is logged to lesson-injections.jsonl with the session, the prompt hash and the lesson id, which is the record the repeat-miss measure reads.
+- bb6208a: New opt-in shared-tree gate for checkouts that several agents use. Set `THUMBGATE_SHARED_TREE=1` and ThumbGate denies `git stash`, any `git reset`, `git checkout` and `git switch`, plain force pushes, and any force push (even with a lease) to `main`, `master` or `trunk`, with a one-line pointer to a linked worktree. `git status`, `git diff`, `git log`, `git worktree add`, `git commit` and `git push --force-with-lease` to your own branch stay allowed. It is off by default and not part of the default config.
+
+### Patch Changes
+
+- bf102c5: Checkout now verifies the Stripe price ids it is configured with. `/health` lists each id with its amount, interval and whether it is active (`checks.checkoutPrices`), and an archived or missing id is reported as degraded and kept out of the session metadata. Subscription sessions keep sending inline `price_data`, so Stripe lists a fresh inactive one-off price on each session by design.
+- 42a69e5: `thumbgate self-update` now also updates the cached hook runtime in `~/.thumbgate/runtime`, which is what hooks actually run; before, hooks stayed on the first version ever installed. The MCP server notices an older hook runtime, mentions the update command once in its instructions, and sends one `runtime_version_skew` ping a day. Nothing is installed automatically.
+- 600c73a: A first `thumbgate init` now wires Claude Code hooks to the stable launcher at `~/.thumbgate/bin/thumbgate-hook`, which runs `thumbgate@latest`. Before this, the hook table was built before the launcher existed, so every first install pinned its hooks to the version that ran `init` and never picked up a fix or the new upgrade line. Machines already pinned are now detected: the MCP server tells the agent once that `npx thumbgate@latest self-update` updates the hooks, and `self-update` updates the hook runtime first so a failed global install no longer leaves hooks on the old build. The first-block ping now carries the CLI version, platform and minutes since install, and `scripts/recent-commands.js`, `scripts/lesson-effect.js` and `scripts/pilot-request.js` ship in the package (they were required but missing).
+- dd15562: A new lesson that is only worded like an earlier one no longer replaces it. Before, three lessons that differed in one detail (which page of a form was not checked) were merged into one memory row that kept only the last text. Now only an identical lesson merges. A similar lesson keeps its own row, the earlier row keeps its own text, and the earlier row's repeat count still goes up so a repeated mistake is still promoted to a rule.
+- 001cb29: thumbgate.ai now has a "Request a 30-day team pilot" form at /pilot (name, work email, team size, which coding agent), linked from the home page and the pricing page. A request is stored in pilot-requests.jsonl on the hosted volume and emailed to the owner address set in THUMBGATE_OWNER_EMAILS.
+
+## 1.40.14
+
+### Patch Changes
+
+- 297d27f: Activated users now get a clickable, one-click path to checkout: the first-block upgrade line links straight to `https://thumbgate.ai/checkout/pro` (with the gate name in `utm_content`) instead of an unclickable `thumbgate.ai/pricing` text. The CLI's capture-limit link goes through `thumbgate.ai/go/pro` like every other upgrade link, instead of a raw Stripe payment link. New `first_block_upsell_shown` and `cli_limit_hit` pings and an `activationFunnel` block on `/v1/metrics/real` make activated → shown → checkout measurable. The public activation count now counts the `first_block` event production CLIs actually send (it read 0 while 109 had happened), and a rejected stored key no longer loses the activation or retries on every gate firing.
+- ae04afc: When a buyer clicks "Pay $19/mo with Stripe" and Stripe cannot open a session, the checkout page now says so ("We couldn't open the Stripe payment page just now. Nothing was charged.") instead of silently reloading the same page, and the failure is counted as a `checkout_session_failed` event with its reason code.
+- c6c692e: The hook's "Stats:" line now uses the same thumb counter as the status line and the dashboard headline, so the three show one number. A thumb counts only when a person gave it: text such as "Explicit user thumbs-up" in a row no longer counts by itself, and the MCP `capture_feedback` tool marks a thumb as human only when it carries the user-prompt hook tag. An end-to-end test now runs the real status line command, the dashboard server, the hook and a headless browser against one fixture log and checks that all four print the same counts.
+- 0536b7f: Owner alert emails and webhooks no longer carry the visitor, checkout-start and install count drops, or the activation rate. Those counts still include our own agents, tests and bots, so they stay on the admin page only until they are filtered.
+- 0688bf7: The status line and dashboard no longer show thumbs nobody gave. A feedback row with no project key now counts only when it shows a person typed the thumb (the user-prompt tag or a history-sync scrape beside it), and a row whose context names another project (for example "[Eci.Psn.StockService]") never counts here. No row is deleted or rewritten.
+
+## 1.40.13
+
+### Patch Changes
+
+- 550323e: Dashboard opened from a folder with no git remote (for example `~/workspace`) now opens on All projects and says "All projects · you are in ~/workspace (not a project)" instead of jumping to the most recent real project. A real project folder still opens on that project.
+- f6d5d8f: New learn page `/learn/ai-finops-agent-spend-guardrails`: AI FinOps for coding agents, with verified 2026 survey figures and what ThumbGate's gates do and do not do about agent spend.
+- 70e2d9c: Owner console: Unit economics tab and `/v1/admin/economics` (delivery cost per active install and per paying customer, contribution per plan), a payment-to-access check (paid without a key, failed payment still holding a key, paid keys with no Stripe payment; counts only), and time to first value from the CLI's first real gate block.
+
+  The published package now holds 704 files (owner-alerts.js and the three unit-economics files), so the bundle ratchet baseline moves from 700 to 704.
+
+- f3d907c: Cost meter and unit-economics arithmetic for the owner console: `scripts/cost-meter.js` measures the hosted container's CPU and memory and counts sent emails for free, `config/unit-costs.json` holds the sourced Railway, Resend and Stripe rates, and `scripts/unit-economics.js` turns them into delivery cost per active install and per paying customer and contribution per plan. The console tab follows in the next PR.
+- 06890f1: Ship gate now also runs tests that use a changed file, says when it capped the test list, and labels `needs-fix` as soon as tests go red. The PR steward now finds branches far behind main and real merge conflicts through the REST API, so its update step actually runs.
+- ca12516: Add the ship gate: `config/ship-policy.json` approval policy, `ship-gate` workflow (policy review comment, matching tests, auto-merge of routine PRs on green with no open review threads) and CodeRabbit auto-review.
+- 7748351: Add `npm run ship` and the `/ship` command, and turn the stale-PR sweeper into a steward that rebases and labels PRs instead of closing them.
+- 55721ae: PR steward creates its labels when the repo lacks them and keeps sweeping when one PR fails.
+
+## 1.40.12
+
+### Patch Changes
+
+- 14bc498: Owner console: weekly CLI install retention cohorts on Growth, a "Where buyers come from" table on Today (checkout starts, paying customers and revenue by utm source), and optional alert emails to the owner through the app's existing mail provider (THUMBGATE_OWNER_ALERT_EMAIL=on, off by default).
+- Re-release as 1.40.12: the 1.40.11 publish failed its package safety gate (owner-alerts.js was missing from the package and owner-admin required a dev-only file), so its tag cannot be reused. No code change beyond what 1.40.11 carried.
+
+## 1.40.11
+
+### Patch Changes
+
+- 896b581: Owner console: a "Needs you" alert list at the top of a new Today tab (server errors, failed Stripe notifications, uptime, disk, sign-in failures, week-over-week drops, low activation, pending cancels, churn, unreadable sources), with /v1/admin/alerts for agents and optional delivery of new alerts to the owner's own Slack, Discord or Teams webhook via THUMBGATE_OWNER_ALERT_WEBHOOK. Renewal revenue and churn are now read from Stripe. The duplicate Overview tab left the menu and the evidence tables fold away.
+- 1406eb3: Owner console: show CLI product usage (active installs over 7 and 30 days, activated and returning installs, version mix), list-price MRR and pending cancels from active Stripe subscriptions, and week-over-week changes. Stored CLI pings now keep their package version, and the owner's own and CI CLI runs no longer count as real users.
+- f255662: auto-wire-hooks: --help, -h and --dry-run write nothing; hooks wired from a git worktree call the stable ~/.thumbgate/bin/thumbgate-hook launcher instead of a path inside the worktree.
+- f21333c: The local dashboard no longer pins its scripts, styles and pages in the browser as immutable for 24 hours. A tab kept the previous build's project-switcher.js after an upgrade and showed 0 feedback for a project that had 35. Scripts, styles and pages now revalidate on every load; images and fonts stay cached.
+- 9f6fa22: Dashboard: the headline feedback numbers now say which data folders they merge and how many automated events are excluded, the Project picker hides projects with no recorded activity and shows counts, home-folder sessions are named "Home folder (no project)", and the project block sits under the app nav in an aligned grid.
+- 5325e0f: auto-wire-hooks now prunes hook commands that run a missing script behind node, sh or bash (a deleted worktree path used to survive every cleanup). Adds a test that fails when a tracked .claude/settings.json hook points at a path that does not exist.
+- fe931d5: Serve `/connectors` (linked from `/pricing` but 404 in production), drop the deleted Pretix learn page from `/sitemap.xml`, and add a test that every sitemap URL resolves. README: move Quick Start above the fold and fix the verdict table, which listed the default-denied catastrophic commands under "Warn + log".
+- cd93a78: Thumbs-down lessons no longer quote an old pasted brief or system text as "you previously corrected me". Only the two latest short user messages can count as a correction, and when no specific mistake is known the lesson says so instead of claiming the mistake was repeated.
+- f21527f: Owner admin reporting: payment cursors accept ch* and py* ids, incomplete provider reconciliation is labelled partial, completed-but-unpaid checkout sessions no longer count as paid, checkout evidence coverage is shown, and activation labels say what is measured. Written by the Instinct assistant, reviewed and repaired here.
+- 554afb1: The dashboard opens on a project by default (the most recently active one) and loads the project list as soon as the page renders, instead of after a 10 second delay. "All projects" is an explicit choice that stays selected. The picker placeholder names the project folder instead of saying "Selected project".
+- e491efa: secret-exfiltration: reading a credentials file such as `.env` now gets read-specific advice (load values at runtime, or ask the user) instead of inline-literal advice, and deny messages advertise only `~/.thumbgate/secrets` and `~/.config/thumbgate` (`~/.resume_secrets` stays allowed for existing installs).
+
+## 1.40.10
+
+### Patch Changes
+
+- 0c06a74: Lifetime analytics no longer report fewer visitors than the 30-day window. When the telemetry log passed 64 MB the lifetime window silently read only a 4 MB tail while the 30-day window read 32 MB, so production showed 1,950 lifetime visitors against 13,947 for 30 days. The lifetime window now reads as much as the widest bounded window (64 MB). Counts are still marked partial (`telemetryWindowComplete: false`) when the log is larger than that.
+
+## 1.40.9
+
+### Patch Changes
+
+- Per-project dashboard: opening the dashboard for a project (status-line links now carry `project` and `projectDir`) shows the same up/down counts as the status line's this-project numbers, and the project switcher no longer keeps a stale folder. New `beforeShellExecution` adapter lets Cursor call the ThumbGate gate (`scripts/cursor-shell-gate.js`).
+- Attribution: a LinkedIn referrer (linkedin.com, lnkd.in) is named `linkedin`. The landing visit's `utm_source`, `utm_medium`, `utm_campaign`, `utm_content` and `utm_term` are kept in a 30-day first-party cookie and flow into the checkout form and the Stripe session metadata, so a buyer from a LinkedIn post shows up as `linkedin`, not `website`. New read-only `GET /v1/analytics/sources` (admin or operator key) groups visits, installs and checkout starts by `utm_source` for the last 7 and 30 days. The About page links the correct LinkedIn profile.
+- Checkout opens a Stripe session only after a confirmed human click. The Pro buttons post to the server with a short-lived single-use token that page JavaScript fetches after a real pointer or keyboard event. A bare GET, a request without a token, or more than 2 a minute from one IP gets no session, and `/go/pro*` GET links go to the confirm page instead of a payment link. Every session records landing page, referrer, browser class and button id. The npm package now ships `scripts/checkout-human-gate.js` and `scripts/cap-hit-counter.js` (+2 files, bundle baseline 690 -> 692).
+
+## 1.40.8
+
+### Patch Changes
+
+- Fix the status line showing "no human feedback this project" when the Claude Code session sits in a subfolder of the project. The status line now counts thumbs for the project root (the project dir Claude reports, else the git root), the same place captures are written.
+
+## 1.40.7
+
+### Patch Changes
+
+- The status-bar vote counter always reads the project's own feedback log, even when a feedback-directory override points at the shared store, and shows "feedback count unavailable" instead of "no human feedback" when the counter itself fails. Corrections that use the words done, live or force-push are no longer rejected by the reward check. Adds a Stop-hook script that asks for a label on unlabelled present-tense claims about outside state (not installed by default; see docs/guides/claim-gate-stop-hook.md).
+
+## 1.40.6
+
+### Patch Changes
+
+- Hardened argument quoting in the bundled email-triage server's Apple Mail tools (`read_apple_mail`, `triage_emails`) and in the Comet skill's `open_comet_url` helper. Mailbox, sender and subject values are now escaped before they reach AppleScript, values with control characters or line breaks are rejected, and `osascript` is run with an argument list. Upgrade if you run the email-triage server on macOS. Thanks to Marcus Still of Still OS for the report.
+- 81a29ae: A typed "thumbs down" now raises the status-bar counter every time. A repeat of the same bare text in the same session used to be dropped as a duplicate for five minutes; the duplicate check now compares when the prompts were typed (30 seconds), so only a second delivery of the same prompt is skipped. A capture that is logged but not promoted (lifecycle block or schema failure) now refreshes the counter too.
+
+## 1.40.5
+
+### Patch Changes
+
+- 0015671: The status line's "Latest mistake" time is now in the reader's local time, 12-hour with AM/PM ("Nov 19, 3:37 PM"), instead of UTC 24-hour. Also ships the modules the owner console requires (`owner-telemetry.js`, `ops-log.js`, `ops-report.js`, `checkout-session-count.js`), which were missing from the npm package and blocked the 1.40.4 publish.
+
+## 1.40.4
+
+### Patch Changes
+
+- b0ea946: A default install now denies force-push, `git reset --hard`, `git clean -f`, `rm -rf` on home or root, and `DROP TABLE`, the way it already denied secret exfiltration. These five gates join the unconditional hard floor. Warning text no longer says "blocked" when the action runs.
+- 7d23574: Funnel counts stop including bots: /success counts a visit only when its session_id is paid in Stripe, and billing-summary checkout starts count only Stripe sessions that got past raw (an email entered or a payment attempted).
+- 32370f4: Homepage and pricing now lead with Claude Code: plain-words headline, a recorded strict-mode deny, a real status line capture, a Claude Code install with the status line step, a 3-step loop, a hooks comparison, a Free vs Pro table built from the code limits, and one "Also works with" section for other agents.
+- 2299b1c: Maintainers push straight to `main` (Igor, 2026-11-18). The ruleset policy and the branch-protection check no longer expect a `pull_request` or required-status-check rule and flag either one returning as drift. Test workflows run on a `v*` tag or by hand, and the pre-push hook runs the fast unit tests one file at a time.
+- fc6829a: A rule that denies now denies every time. The free tier used to turn a deny into a warning once a user passed a daily block quota (`FREE_TIER_DAILY_BLOCKS`, `applyDailyBlockCap`); that quota and the per-day block counter are removed. Free-tier limits now apply only to how many auto-promoted rules load and how many feedback captures a free user can make. The warn-by-default posture (`THUMBGATE_STRICT_ENFORCEMENT`) is unchanged.
+- 275bf9d: Add a recorded gate demo (four real Claude Code sessions, three thumbs-downs, a fourth session denied) near the top of `/pricing` and the homepage, with a line saying who it is for. Static media under `/media/` now answers byte-range requests, which iOS Safari needs to play video. An auto-promoted rule that is upgraded from warn to block now quotes its current count ("3 occurrences") instead of the count at first promotion.
+- b6de4bd: The homepage and `/pricing` now say what a default install does: a thumbs-down adds a warning gate, a repeat is warned about and allowed to run, and only secret leaks are denied. Strict mode (`THUMBGATE_STRICT_ENFORCEMENT=1`) blocks a learned rule after three thumbs-downs on the same command and blocks the built-in destructive gates at once. Codex and Gemini CLI enforcement claims are removed until a gated session has been run. Enforcement defaults are unchanged.
+- c7973ec: Adds the public monthly report at /reports/2026-11: counts of what our own agents tried to do, by action type, built from ThumbGate local logs by `scripts/build-monthly-report.js`, with Article and Dataset JSON-LD, a homepage link and a sitemap entry.
+- 19c5468: CI and the npm publish workflow now fail when a pinned `thumbgate@x.y.z` on the site, in the plugins, adapters, server cards, docs or README is not a version that exists on npm. `npm run check:npm-versions` runs the same check and lists the file and line of each unpublished pin. On pull requests, package.json's own version is accepted only while it is an unreleased bump; after `npm publish` the check runs with no allowance.
+- 97c92d1: The pricing page and homepage no longer say Free blocks only the first 2 gate hits a day and then warns. That quota was removed, so the Free vs Pro table now shows unlimited gate blocks (strict mode) on both plans, and the homepage drops the "no daily cap" Pro point. The claims test now pins the absence of a daily quota instead of the old number.
+- 5c43c1a: The status line now counts thumbs an agent recorded for the person through MCP `capture_feedback` even when an older server saved them as `automated`: such a row counts when the history sync captured the person's own thumb within 90 seconds of it. "Latest mistake" now shows the newest counted thumbs-down for the project instead of the last lesson the inference step happened to write, which could be days old.
+
+## 1.40.3
+
+### Patch Changes
+
+- b00ed72: Status line thumbs now count only feedback a person gave, for the project the line is shown in, and the line says so ("this project"). Before, it summed every project's store and counted automated and history-scraped entries, which showed 45 up and 27 down in a project with one real thumb. `capture_feedback` over MCP now records a human origin (callers can still pass `automated` or `imported`), and status line thumb clicks carry their project. MCP `capture_feedback` rows saved in the global store count for the project named in their scope. The npm file-count ceiling goes from 688 to 690 for the two new scripts the status line runs (`statusline-human-counts.js`, `human-feedback.js`).
+
+## 1.40.2
+
+### Patch Changes
+
+- c04d58e: Stage daily social content for review, queue engagement checks, and exclude repository-only publishing scripts from the npm package.
+- Fix npm package missing modules. Versions 1.39.0 through 1.40.1 omitted 35 files that `bin/cli.js` requires (including `scripts/third-author-governance.js`), so `npx thumbgate gate-check` failed with "Cannot find module". Added them to the `package.json` `files` list and added `tests/packed-cli-require-closure.test.js`, which packs the repo, checks every module reachable from `bin/cli.js` is in the tarball, requires each one from the unpacked package, and runs `gate-check` from the unpacked package. Because `cli.js` requires these modules and `npx gate-check` errors without them, two limits were raised: the file-count ceilings 656 to 688 (public-bundle-ratchet, public-core-boundary, package-boundary tests) and the unpacked size cap 10,110,000 to 10,296,000 bytes (measured 10,246,404, about 50 KB headroom).
+- 5f6c072: Restore homepage links to self-serve Pro and remove the setup offer from homepage copy.
+
+## 1.40.1
+
+### Patch Changes
+
+- Publish the 1.40.0 changes to npm as 1.40.1. The v1.40.0 tag was already used by an older commit, so 1.40.0 could not be published.
+
+## 1.40.0
+
+### Minor Changes
+
+- 0196377: Add Google Gemini Decisions API (`gemini-decision-1`) single-pass zero-output-token PreToolUse safety gate (`/v1/gates/decide`) and calibrated checkout objection-to-Stripe offer closer (`/v1/billing/recommend-offer`).
+- 8540834: feat(doctor): recommend progressive sign-off removal for approval gates with 20+ clean runs
+- 76d070b: Add stable repository identities, a project catalog and attribution evidence, and project filters on lesson readers.
+- 37fad13: Add an offline migration that attributes historical feedback rows to projects with recorded evidence.
+- 33af84e: Stamp the project key at capture time and scope gate enforcement and the audit trail by project.
+- 1e0c53e: Add stable repository identities and an account-scoped project switcher for Dashboard and Lessons. Scope signal storage, search, exports, gate enforcement, review state and historical attribution, with an offline migration and isolated behavioral coverage.
+
+### Patch Changes
+
+- 285969e: feat(governance): add brand standards and voice PreToolUse gate for outbound copy and Adobe Creative Cloud local MCP file protection
+- 785176a: Expose the agentic prompt pipelines as MCP tools: `graphrag_traverse` (schema-first, read-only Neo4j ReAct loop; reports `unavailable` without NEO4J_URI, neo4j-driver or model credentials), `route_workload` (Claude/Gemini routing decision) and `trim_context` (just-in-time context compaction). Routing and trimming stay deterministic unless `useModel` is true.
+- ce55de7: Add `scripts/agentic-prompt-pipelines.js`: an executable GraphRAG ReAct traversal loop (schema-first, read-only Cypher guard, READ-session Neo4j adapter, 3-attempt fail-safe), a Claude/Gemini expert router with deterministic pre-routing and validated JSON decisions, and just-in-time context trimming with verbatim anchor retention.
+- 65e2a48: Harden Apple and Google SSO login CSRF checks (`Origin`/`Sec-Fetch-Site` + `thumbgate_sso_state` cookie binding), tighten AST design self-correction path/CSS confinement, and add `POST /v1/boost/evaluate` plus `POST /v1/decisions/subq-snap` (`subq-snap-1.2` SystemOne zero-overspend decision routing).
+- 060a90b: Billing portal routes (`GET /portal`, `/billing`, `POST /v1/billing/portal`) now open a Stripe portal only with proof of ownership (API key or checkout session id). A bare email or customer id, and a caller-supplied return URL, are ignored.
+- 194e117: Add 30-day agent governance register (`thumbgate agents --json`, editable owner, unregistered agent detection, and dashboard card).
+- 84c234a: fix(checkout): send a requester that opens a second checkout link within 20 seconds to the no-session confirm page, tag every Stripe session with its server entry route, and break the Stripe checkout diagnostic down by site, CTA and entry route for the last 30 days
+- 98a89cf: Turn the signed-in dashboard `#upNextCard` into a single `Finish setup` bar shown until the user's first PreToolUse gate block is recorded, linking to `npx thumbgate quickstart` (`/install#quickstart`) with the built-in safety rule pack + Free-tier block rules reward, and hiding automatically once the first block is recorded.
+- a637424: Add free-tier limit "Talk to us" operator intake queue lead button and day-0 two-button signup welcome email behind the Resend mailer with test/owner recipient filtering.
+- 9147914: Make dashboard gate rows and flow steps explain their behavior, and show honest local-data guidance when hosted activity is missing.
+- 69d0161: Keep signed-in dashboard feedback totals and review activity on the same human feedback scope. Explain empty hosted feedback, link to the supported local dashboard command, and show the actual data refresh time.
+- 0a24e85: Hide the dashboard sign-in button and sign-in helper copy once authenticated while preserving email, `Log Out`, and `Connected` state, and add Dayglass Today-style `Up next` card, real `blocked today / warned today / active gates` status chips, per-reply chat model & privacy route badges, and real on-device lesson storage size footer.
+- d3e5ebc: `dispatchWorkload` in `scripts/agentic-prompt-pipelines.js` now fails over across providers (Claude <-> Gemini) when an expert call errors or its output fails an optional `validateOutput` schema check (`requireJsonObject(keys)` helper included). Fallback hops are capped per dispatch (default 2, hard max 3) and skipped when the prompt won't fit the fallback expert's context; every attempt is returned in `attempts`.
+- 7ce26a8: fix(doctor): a host (non-container) runtime is now an advisory instead of a readiness warning, so `npx thumbgate doctor` exits 0 on a fully wired developer machine
+- 28378ca: Record the 2026-11-12 design-doc drift report and correct three stale non-pricing docs. The goldfish gate fix is in PR 5028.
+- 22c5a8c: Require a fresh reviewer session before an Elephant-Goldfish pass. Host instructions and lesson logs stay out of that packet. A second re-audit, an unranked finding, a write tool, a skipped stage, or a comprehension read of anything but the target fails closed.
+- 58104fc: Call the six strategies from the October 28 self-sent notes on every pre-tool check. A normal tool call is allowed. A payload that carries a raw secret, a production table change without an ephemeral branch, a service-role key, disabled row-level security, an unbounded destructive command, or an unbound assume-role is denied.
+- 6e77323: Replace unsupported enterprise guarantees with the approved supported-workflow scope and enforcement limits.
+- bdd9d44: Remove unexpanded template placeholders from the static enterprise page.
+- 874e7ac: Restrict financial-control detection so browser/computer-use clicks and form actions are economic only when the page/tab URL (including recorded BrowserOS navigate/tabs-new page IDs in the ThumbGate runtime dir) or control text indicates a spend surface or purchase, and keep Bash commands non-economic across both `financial-control-plane` and `workflow-sentinel` unless invoking a payment/billing API or CLI.
+- 1615f2a: Fix hosted dashboard "Finish setup" false positive for Pro/Team accounts and CLI-activated accounts, report one-time `first_block` activation events from CLI/hooks to `/v1/activation/first-block`, and backfill existing telemetry CLI activations and owner accounts.
+- 0663b46: feat(finops): add 90d analytics window, scale bounded telemetry tail budgets (8MB-64MB), hydrate missing journey IDs from HttpOnly cookies, and infer deterministic campaignVariant on checkout starts
+- f6baec7: Let CFO reports finish writing to stdout before the CLI exits so piped JSON remains complete.
+- 313ea87: Fix checkout conversion telemetry by distinguishing unpaid handoff clicks from paid order confirmations, and expose self-serve customer billing portal routes.
+- ebcfbdf: Extend `workflow-sentinel` destructive-delete detection (`destructive_delete`, warn by default) to cover `find ... -delete`, `find ... -exec rm`, Windows `rmdir /s` / `del /s` / `rd /s`, PowerShell `Remove-Item -Recurse`, `git clean -fdx`, and delete commands targeting unset or empty variables (`$T`, `${T}`, `"$T/"`), plus Codex/Windows shell tool-name and argv canonicalization in `gate_check`.
+- f663728: Route `/go/diagnostic-499` and `/go/diagnostic-direct` to `/diagnostic` instead of returning HTTP 404 for README and newsletter `$499` Setup Sprint links.
+- 6072c59: Stop classifying ordinary/OAuth browser clicks and quoted Bash prompts as economic actions in `financial-control-plane.js`, while keeping payment/checkout controls and payment provider CLI/API charges fail-closed.
+- f862e92: Restrict `self-protect-config` and `self-protect-hooks-disable` Bash matching to actual file mutations (redirects, `sed -i`, `cp`/`mv`/`rm`/`tee`/`truncate` targeting protected paths) and `Edit`/`Write`/`MultiEdit`/`NotebookEdit` protected targets, allowing read-only commands (`ls`, `cat`, `grep`, `git diff`) and heredocs writing to unrelated files.
+- f9f336f: fix(checkout): replace static Pro Payment Links with dynamic $19/mo & $149/yr Stripe Checkout Sessions, route /pricing self-serve Pro CTAs to 1-click /go/pro-direct, clarify Pro line-item value copy, and block phantom emailless/bot sessions on the Cloudflare Worker /billing/checkout route
+- dd6211f: Publish the founder-only 30-day gate audit at /guides/founder-30-day-proof. It counts 15 real blocked tool calls and does not present them as a customer case study.
+- 8b02c9a: Add `thumbgate proof --days 30 --json` so the 30-day blocked-action count is reproducible and excludes test, cron, and diagnostic noise.
+- 66dc48e: Add Capital One Databolt / Gartner 2026 AI risk & business-value governance controls: Luhn-valid and referential source format-preserving tokenization (`tokenizeDeepAtSource`, DPO `tokenizeAtSource`, field-level detokenization audit trail), Inference-Paradox & public cost-exhaustion circuit breaker (`evaluateInferenceParadoxGuard`), and anti-bypass Agentic Governance System of Record with Shadow AI, Dark AI, AI Custodian, and NIST 2030/2035 PQC countdown (`evaluateGartnerAgenticGovernanceRecord`).
+- 1095cb2: Add the `evals/graphrag-moe-jit` eval: the existing GraphRAG ReAct loop, Claude/Gemini router and JIT context trimmer run with a schema-first Cypher gate and the stdio MCP `gate_check` in front of every graph query. Registers `npm run test:graphrag-moe-jit-evals`; no change to the published package contents.
+- 28e4a91: Make /guide match the homepage and COMMERCIAL_TRUTH.md single-offer pricing. The guide no longer promotes the $1,500 sprint or the $3k/$15k/$10k service prices; its paid next step is the $499 Setup Sprint, named the same way as on the homepage.
+- 15e1ec5: perf(hooks): inject recent-corrections and recurring-pattern context once per session unless it changed, cutting repeated hook input tokens
+- 4bad799: Confine hosted customer feedback, learned rules, searches, team metrics, exports, jobs, and live events to the authenticated tenant. Preserve local and administrator storage defaults.
+- 6895d14: Update `scripts/thumbgate-inbox-sentinel.js` and `AGENTS.md` to classify inbox threads into six exhaustive dispositions (`REPLIED`, `DRAFTED_FOR_APPROVAL`, `NO_REPLY_NEEDED`, `WAITING_FOR_INFORMATION`, `BLOCKED`, `OPTED_OUT`) with send-by-default for ordinary business correspondence, approval-exception rules, mail-provider send confirmation tracking, runtime JSONL disposition ledger, and end-of-cycle reporting.
+- 0816198: Harden inbox disposition sentinel with recipient-scoped threadKey dedup, external CC/BCC thread-participant validation, opt-out precedence over non-corporate blocks, and sendEligible clearing on confirmed sends.
+- 3fb1416: Queue Mac dispatch with invisible issue-body markers instead of the ready-for-agent, agent-done, agent-claimed, and agent-blocked labels.
+- aa304ed: Recall a ThumbGate lesson when the call is in this repo and either the tool name or a command term matches. A push, a merge, and a health check can surface the branch-protection and deploy lessons again.
+- 5ac616c: Inject a prior lesson only when it matches the current tool call and repo, and stop storing raw transcript fragments as lessons.
+- 6550e57: Refuse live Stripe Checkout for fixture emails, including plus-tags and every acme.io or acme.com mailbox, and do not send those addresses to a Payment Link.
+- a017c43: Lead the homepage and dashboard Log in views with "Continue with Google" (and "Continue with Apple" right below when configured), remove the "ProKey" label, and move manual Pro/API license key entry behind a collapsible "Have a Pro license key?" link.
+- 7d78494: Wire Lovable active self-correcting AST design engine (HTML/JSX state-machine + CSS AST, HSL hue-preserving WCAG solver, hash-anchored inline edits, CSS overrides, and Tailwind adjustments) across ThumbGate's PreToolUse hook pipeline, MCP `gate_check` & `suggest_fix`, enterprise guardrails, and hosted `POST /v1/design/self-correct` on `thumbgate.ai`.
+- 28f4ecd: Add a cloud-to-Mac dispatch loop (`scripts/mac-dispatch-loop.js`) that runs open `ready-for-agent` GitHub issues through `claude -p` on a Mac under the owner's own permission settings, with cross-machine claim locking, allow-listed authors and folders, redacted evidence comments, and `agent-done`/`agent-blocked` labels. Adds a launchd installer, an optional Working directory field on the Ready for Agent issue template, and docs/guides/mac-dispatch-loop.md.
+- 0e7a111: feat(rrsi): the Elephant/Goldfish sanctuary spec gate now runs the McKinsey AI-coding operating model audit (1-2 day loops, P90 golden references, skill cap, WCAG AA and air-gap DLP, token ROI, $0 outbound spend) and blocks on its finding codes
+- 2762712: feat(governance): add static MCP database config lint script (not wired into the CLI)
+- 1b2f15b: Refuse to open a live Stripe Checkout session for probe, audit or health-check requests, so automated runs no longer show up as abandoned checkouts.
+- 7d292a7: Sell the $499 diagnostic under one name, Setup Sprint, with the promise, supported-failure criteria and refund condition at the top of the pricing and diagnostic pages.
+- e460f03: Add interactive 1-click first-block onboarding sandbox on /dashboard, stateless POST /v1/onboarding/try-block endpoint, and first_blocked_tool_call activation telemetry to eliminate the onboarding-to-aha activation drop-off.
+- 2729660: Add NVIDIA OpenShell formal policy boundary prover & proposal risk advisor, Adobe Creative/GenStudio non-destructive layer and cross-brand adherence guards, and Lovable inline CSS/Tailwind self-correcting design engine (`thumbgate policy-prove` and `thumbgate design-fix`).
+- 76b8d1c: Add the owner-only read-only admin API and route (part 2 of the owner admin split).
+- d424212: Add the owner-only read-only admin page (part 3 of the owner admin split).
+- 8d8a6b4: Add an owner-only read-only administration page using verified SSO sessions, bounded data and Stripe reads, and shared classified revenue summaries.
+- 5b6196e: Grant Enterprise operator/admin session entitlement via `THUMBGATE_OWNER_EMAILS` on Google and Apple SSO sign-in, and suppress "Get Pro" / upgrade upsells across `buyer-intent.js`, `/lessons`, and `/dashboard` for authenticated Pro and Enterprise sessions.
+- 375a2b0: Add a paid-user `Log in` navbar drawer on `public/index.html` that exchanges a Pro or operator API key once via `/v1/auth/session` for an opaque `HttpOnly; Secure; SameSite=Lax` session cookie and restores `/dashboard` sessions from that cookie without browser storage.
+- aa50db7: Add `pr-size` required check workflow (<= 1,000 changed lines excluding `package-lock.json` and generated files) and wire it into `config/main-branch-ruleset.json`.
+- b1da76d: Add daily stale PR sweeper workflow and `pr:manage --sweep-stale [--dry-run]` mode to close non-draft PRs with required checks red >24h and drafts idle >3d while preserving branches and skipping `dependabot/*` and `trunk-merge/*`.
+- e014bc6: When a free capture or rule cap is hit, the CLI and dashboard name the repeat Pro would have blocked.
+- b868620: Remove the $15,000 / $10,000 public pilot pitch from /pro so the page shows the same offers as the rest of the site: Free, Pro $19/mo, and the $499 sprint.
+- 6837b42: Block pasted passwords, private keys, and API keys in `UserPromptSubmit` prompts (`scripts/prompt-guard.js` and `hook-auto-capture`) with a plain-English Keychain warning, `THUMBGATE_PROMPT_SECRET_GUARD=off` opt-out, redacted runtime ledger telemetry (`type`, `serviceGuess`, `time`, zero secret values) surfaced on the dashboard, and prompt-hook parity across Codex/Forge/Claude adapter configs.
+- c06f091: docs(readme): route Pro CTAs through /go/pro-direct and Workflow Hardening Sprint CTAs through /go/diagnostic, keeping existing utm params
+- 701acea: Write each thumb as one scrubbed sentence, with the claim it corrected, into a private recent-thumbs file a fresh run can read. The public repo keeps only the pointer.
+- 044147b: Release checks now verify thumbgate.ai, the host customers use, instead of thumbgate-production.up.railway.app, which is a separate Railway deployment that rebuilds at a different time.
+- d04d085: Apply approved supported-workflow headline, fit-first links and illustrative example labels while preserving the current single-offer site.
+- 3c5dfee: Remove the deprecated `/broker-audit` static page and `/v1/intake/broker-audit` API intake route so ThumbGate serves only AI agent governance surfaces.
+- ab6750f: Remove all real-estate and tax-deed offers, routes, and references from ThumbGate, and add hard-blocking PreToolUse and social publisher guardrails plus regression tests so outbound ThumbGate channels never emit real-estate content.
+- c71bccc: Renew Chrome WebMCP Origin Trial tokens for https://thumbgate.app and https://www.thumbgate.app through 2027-03-30 and emit the Origin-Trial HTTP response header on HTML GET/HEAD responses.
+- 07056dc: Gate Google and Apple SSO buttons on configured OAuth client IDs, add `/v1/cloud/sso/callback` Google OIDC verification, persist auth sessions across redeploys, and fix dashboard Log Out to await session deletion and navigate to `/dashboard?noauto=1`.
+- 579c5d0: Route one-time `/go/playbook-999`, `/go/playbook-10`, and `/go/bundle-49` checkouts directly to Stripe Payment Links with instant credit-pack provisioning on `/checkout/success`.
+- b54cf9c: Scope PreToolUse lesson retrieval to current repository and drop transport transcripts
+  - Enforce fixed-schema scope at capture time with repo/project resolution from `cwd` and git remote
+  - Add repo-aware project filtering in PreToolUse hook and lesson retrieval, preventing cross-project context pollution (StockService/Dayglass/etc.)
+  - Reject and demote transport transcript blobs carrying XML task runner tokens (`<task-notification>`, `<tool-use-id>`, etc.)
+  - Add `scripts/project-scope.js` and `scripts/backfill-lesson-scopes.js` to backfill project scopes on existing memory logs
+
+- 633ff63: Stop the revenue status from calling anonymous checkout sessions signups, and count email accounts separately.
+- a655480: Single public price list: $499 one-time Managed Workflow Gate is the only promoted offer. Pro ($19/mo, $149/yr) removed from public buying path. /numbers marked noindex. Personal Gmail replaced with igor@igorganapolsky.com.
+- 56f03da: Slim `CLAUDE.md` from 29,973 bytes (`origin/main`) / 34,163 bytes (working tree) to 6,905 bytes (`< 8 KB`) and extract detailed reference runbooks into `docs/agents/claude-reference-pack.md`.
+- e8123e4: gate stats normalise the distinct-blocked count before printing; so-answer-cron writes the tracker header again.
+- 1aaba04: Scan main with SonarCloud again, so pull requests are compared with current code instead of a June baseline.
+- 7cc064e: Make 1-click SSO primary on the landing page and dashboard (tucking headless CLI/CI API keys into a secondary disclosure when OAuth is configured), complete Apple Sign-In OIDC `form_post` + ES256 client-secret + JWKS verification on `/v1/cloud/sso/callback`, and harden the AST design self-correction pipeline against untrusted file-path reads and oversized inputs.
+- 20e761a: Add standard specification template (`docs/specs/TEMPLATE.md`) with the four Elephant sections (Problem, Technical Plan, Alternatives Rejected, Enumerated Files) plus Acceptance Checks, and add regression test enforcing standard structure on new specs.
+- a9d5225: Show only the owner's own thumbs-up and thumbs-down counts in the status line, not feedback recorded by agents.
+- 6521dd1: Fix statusline-meta.js personal tier resolution when operator.json is present and prevent secret-scanner generic_assignment false positives on code property accesses and function calls.
+- 2f20d50: Label operator/creator license tier in `scripts/statusline-meta.js` as `TG Enterprise` instead of bare `Enterprise` so the Claude Code status line is clearly identifiable as the ThumbGate plan.
+- dba8c3a: Stop agent and headless crawler checkout session creation on live `/go/*` redirect routes, block synthetic/probe/owner checkout emails on live Stripe keys, and exclude synthetic/agent/bot/sweep checkout sessions from funnel analytics.
+- ea26b1f: Stop phantom Stripe checkout sessions from automated link scanners by requiring top-level navigation headers, and add abandoned checkout recovery consent.
+- a331ed3: fix(diagnostic): explain why recent Stripe payment attempts did not finish (Payment Link, product, PaymentIntent error, charge outcome) with buyer emails masked for public CI logs
+- 33c5acc: Upgrade pre-action decision, context curation, and document passage grounding to SubQ Snap 1.2 (`/v1/systemone`, `$0.04/1M` input, `$0` output, `384K` multimodal context, single-pass option-order invariance, and zero-outbound-spend free-credit guard) alongside the SaaS Business Mastery 10-10-10 geometric growth and Opt-and-Max value-chain gate.
+- 0ea4c37: Refactor SubQ Snap 1.2 decision and module-router helpers to keep SonarCloud Cognitive Complexity below 15 and eliminate nested ternaries.
+- 50cee15: Remove four unused content and social analytics scripts and lower the orphan-script ceiling to catch future unwired capabilities.
+- e7d873c: Establish version 4.0 business goal contract and revenue scorecard in `docs/business/thumbgate-goal-contract.md`, establishing verified baselines from hosted telemetry, explicit assumptions for growth targets, and expected profit ranking for post-checkout interventions.
+- 10b019e: Remove the broken "Landing Page" nav link from `/dashboard`, `/lessons`, and `/lessons/:id`, unify all three signed-in headers behind one shared `renderSignedInAppNav` renderer (logo linking cleanly to `/`, active `Dashboard`/`Lessons` tabs, GitHub icon), and prevent `preserveProjectQueryParams()` from rewriting `href="/"` links.
+- d8343f4: Implement Stack Overflow for Agents (SOFA) verified lessons architecture:
+  - Verification lifecycle tracking (verificationStatus, verificationCount, lastVerifiedAt, verifications array).
+  - Verification-weighted lesson ranking and human-readable badges in retrieve_lessons.
+  - Up/down community voting on lessons with demotion when downVotes > upVotes until re-verified.
+  - Stale lesson marking (>30 days marked stale: true, formatted [STALE], never deleted).
+  - Search-before-solving exact error text lookup seeded with E2E_BASE_URL fix.
+
+## 1.39.1
+
+### Patch Changes
+
+- Fix PreToolUse false-positive edit blocks, isolate SO cron gate examples from live telemetry, report lifetime blocks separately from repeat blocks in gate-stats, and reconcile failure diagnostic totals.
+- Add unified 3-tier agentic graph RAG, decisive DPO distiller, and Spotify Confidence MCP pre-action governance diode.
+- Add Zero-Cost Antigravity (`agy`) GitHub Issue Mailbox & Forensic Domain Alias Governance (`evaluateAntigravityZeroCostMailboxAndDomainGovernance`) and InfoWorld Anti-Pareto-Trap Model Routing Switchyard Guard (`evaluateModelRoutingParetoTrapGuard`).
+- Add cancellation recovery links and route dashboard and lessons Pro CTAs directly to Stripe checkout.
+- Show the $9.99 playbook and the $49 bundle on the Pro checkout page, next to the $19/mo Pay button. The receipt email stays required.
+- Count a human Pay hop to Stripe as one checkout click, and keep the receipt email as the quieter path on the Pro interstitial.
+- Keep a playbook in git, refuse zero-touch on the first cycle, and require a backup hash plus explicit approval before a structural self-edit.
+- Add Dream Mode memory consolidation engine (Anthropic Auto Dream inspired) and CUDA-inspired parallel gate batch evaluation. Dream Mode provides 4-phase memory consolidation (orientation → gather signal → consolidation → prune & index) with read-only safety boundary and dual-gate triggering (24h + 5 sessions). CUDA Gate Batch maps the CUDA thread/memory hierarchy (grid → blocks → threads, global/shared/thread-local memory) onto ThumbGate's PreToolUse gate pipeline for sub-0.5ms parallel evaluation with hot-cache acceleration.
+- feat: add EGM self-improvement hooks
+- fix(mcp): add email-triage MCP server
+- Ignore the non-required Entire Gates check when deciding whether a pull request can enter the Trunk queue.
+- Ask for a reason chip before a feedback note is sent, and keep the optional detail on that same note.
+- Deny an agent from claiming a change is non-breaking while it drops a column, public export, or config key, from dismissing a finding as a false positive with no comment, from naming the missing test cases and writing only the happy path, and from rerunning a failed pipeline without a cause.
+- Rename the $499 buyer offer to Setup Sprint, make Install free the only nav button, and move pricing out of the homepage hero.
+- Replace the homepage hero emoji with vector thumbs, and state on click that one thumbs-down promotes a warning.
+- Ask for last quarter's incidents, hours, and hourly cost on the pricing page, then point that product at the existing Pro or $499 checkout.
+- Deny a test edit that drops or skips an assertion, a test command forced green with `|| true`, and a retry of publish, login, checkout, reset, or clean.
+- Override glob and minimatch under c8's test-exclude to fixed versions so the npm audit step passes (GHSA-3g3m-2fjr-6pw4).
+- Run the quote and done-check on the spend hook, the pre-tool gate, and the task-outcome ledger. A worker cannot mark its own goal done, and the agent cash cap stays $0.
+- An open loop counts only with its task, original source, one next step, and a status. A second name is not a security boundary. Sending, buying, cancelling, booking, and account changes stay unexecuted.
+- Send homepage Pro clicks straight to the $19/mo Stripe checkout, make the email-wall skip link the first button, and name the Claude, Cursor, VS Code, Codex, Grok, and Hermes install paths.
+- Decide one org action against a single policy group before it runs: model catalog, usage limit, marketplace installs, trusted devices and networks, sensitive words, IM channels, and an exportable admin, user, or AI audit. Training use stays off unless the action is bring-your-own-key and the policy allows it. This does not buy seats, call Alibaba Cloud, or install DingTalk, WeCom, or Feishu.
+- Deny the next edit, commit, or push after swarm-claim.py exits 3, including a failed shell on PostToolUseFailure, and only for that session. Deny a second Teams send on the same point after the first send succeeds. Deny `az repos pr update` that publishes a draft before another person has reviewed.
+- Add Shreya Shankar & Tristan Handy (dbt Labs / Data Agent Bench) data-agent semantic layer, SQL pushdown, Criteria Drift row-by-row calibration, and AI SQL token-burn guardrails.
+- Deny an agent from publishing a tailnet node to the open web, opening Tailscale SSH, pasting a database password, or adding an accept grant that has no name and expiry.
+- Document Tencent Cloud CVM (SA5/SA9 in ap-hongkong & ap-singapore) + Tencent Hunyuan (Hy-Memory-30B-A3B) infrastructure and update LinkedIn profile URL.
+
+## 1.39.0
+
+### Minor Changes
+
+- 0e2cda9: Integrate ActiveSaddler curriculum non-stationary bandit learning, WinDbg empirical evidence diagnostics, Gaming AI agent infrastructure playbook, and Strands Box Dogwood containment with multi-harness RL invariants. Bump package bundle ratchet from 597 to 607 for the 10 newly packaged runtime and distribution files.
+- 927e6c1: Integrate Fiddler AI control plane honesty (FORMAT steal) providing a unified two-layer control plane across Creation (coding agents) and Production (enterprise runtime agents), an Evaluation Trust Tax TCO calculator ($0 token cost on CPU vs Fiddler $0.002/trace SaaS tax), and sub-millisecond Centor-Diode multi-stage discriminant pre-action firewall.
+- f2927ed: Add Nvidia Agent Knowledge Foundation ontology/ACL gates, Capital One Databolt vaultless format-preserving tokenization, vLLM Wide-EP/EPLB AgentX economics, Microsoft Work IQ Retrieve contract validator, Gergely Orosz AEO backlink guard, Microsoft Foundry Browser Automation GA governance, Gaetano Agent Reliability v1 5-detector Detect-to-Enforce bridge, and Paper Instruments Ultramarine 1 Flash rubric grader.
+- dd796ed: Recover the opt-in lesson graph with complete memory-scope isolation, correction lineage, and canonical feedback counting. Invalidate compiled Reliability Gateway guards when graph identity or the requested scope changes.
+- d138aa1: Bridge Ed25519 signed license entitlements in `scripts/license.js`, fix the deprecated Stripe `payment_method_types` HTTP 400 error in `scripts/billing.js`, and add the 2026 SaaS 8-Moat (`saas-moat-honesty`), Claude Code Routines (`claude-routines-honesty`), Herdr 5-pillar (`herdr-civilization-honesty`), Strands Decider 2B (`strands-decider-honesty`), LaunchVideo.io (`launchvideo-honesty`), Google Cloud TorchTPU (`torchtpu-honesty`), AllenAI FairStress (`fairstress-honesty`), IBM Granite Switch 4.1 (`granite-switch-honesty`), HuggingFace ML Intern (`ml-intern-honesty`), PyTorchCon NA Oct 2026 `MemT-1.0`/`llm-d 1.0`/`DeepInfer`/Flash-Abstention (`pytorchcon-2026-honesty`), and Cognition Devin Fusion (`devin-fusion-honesty`) governance rails.
+- 5895d84: feat(governance): implement Siren MCP marketing diode and autonomous campaign policy pack
+- 168b061: Implement Vulnerability Pre-Action Diode and Enterprise Triage ROI Calculator (WHOOP/TNS pattern) replacing 3-day manual vulnerability triage with sub-5ms pre-action interdiction.
+
+### Patch Changes
+
+- 6d5a43d: Steal Wisdom.ai context-as-product FORMAT: lint agent packs (goal, constraints, sources, freshness, verifier) with consumer=agent and wrongFit including wisdom_ai. Never clone ACE/Foundry/OSI.
+- d21e46c: feat(cli): wire armor-compile and profound-aeo subcommands into bin/cli.js
+- 81f1f95: Make the buyer demo fail when required CLI, learning, or MCP proof is missing or contradicted. Keep the MCP client connected until the matching response arrives, and label intentionally skipped sections unverified.
+- 01b19cc: Improve `/checkout/pro` and `/pricing` conversion flow by dynamically preserving customer email in direct checkout links and bundling buyer intent tracking.
+- 6d5a43d: Steal Visual Studio coverage FORMAT (baseline gaps, skip no-behavior files, remeasure the same scope) onto `scripts/test-coverage.js` via `coverage-gap`. Never clone Test Agent. Never 100%.
+- 91cde1a: Add NVIDIA arXiv:2610.10478 Decisive-Step Evaluation rail. Isolates the first code edit in an agent trajectory that flips the test suite from failing to passing, scores candidate models on decisive-action probability and Patch MCQ contrastive discrimination rather than noisy all-step averaging, and predicts post-training coding capability with Spearman rho = 0.964.
+- 01b19cc: Allow manifest-only Dependabot dependency bumps to pass changeset checks cleanly without manual changesets.
+- 1b9e185: Bump undici from 8.10.2 to 8.11.2 to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- 2d5f308: Bump dotenv from 18.0.1 to 18.0.4 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- 4bcffeb: Bump @google/genai from 2.23.0 to 2.24.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- f7f56d8: Bump @types/node from 26.6.2 to 26.6.3 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- 035c9b4: Bump stripe from 22.6.2 to 23.0.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- d2746bc: Bump dotenv from 18.0.4 to 18.0.5 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- ac70659: Bump @google/genai from 2.24.0 to 2.27.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- e31d2d5: Bump @anthropic-ai/sdk from 0.128.0 to 0.131.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- 1f88f77: Bump stripe from 22.6.2 to 23.0.0 in /workers to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- 57cb7ad: Bump @types/node from 26.6.3 to 26.6.4 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- 840c4b7: Bump @cloudflare/workers-types from 5.20260928.1 to 5.20261006.1 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- 0d5e6c3: fix(mailer): enforce verified business identity `igor@igorganapolsky.com` and eliminate silent sandbox fallback
+- db8497c: Add arXiv:2610.11655 Harness Evolution Ceiling & Failure Composition rail (diagnose-then-intervene protocol). Labels failed trajectories by the first signal that fires into process vs content failures, detects when harness evolution hits its ceiling (content failures >= 80%, process failures <= 20%), switches the lever to weight training (LoRA/distillation) or model tier escalation, partitions accepted edits into trainable behaviors vs runtime security controls, and guards omp.sh against prompt rule bloat.
+- 59eded8: Isolate daily discovery publisher tests from repository state, credentials, and the shared vault. Keep local outputs staged until Dev.to returns a valid publication receipt, so staging does not suppress retries. Hold retries, including forced runs, when Dev.to returns an ambiguous receipt until the remote outcome is reconciled.
+- 44ec36d: feat: add 24/7 Omni-Channel ML Bandit, 3-Tier Agentic Graph RAG, and SHA-256 Attestation Ledger across LinkedIn, Reddit, X, Skool, ZyVOP, and HackerNews
+- 4595513: feat: add OpenRouter Armor local ZDR/HIPAA fallback diode and Profound AEO/Intelligent UI attribution engine
+- 43b6594: Serve `/operator-framework`, add Apple Minions (arXiv:2610.12970) & System-One UMA routing (`scripts/apple-minions-idle-compute-steal.js`), UCP Agentic Checkout Diode (`scripts/ucp-agentic-checkout-diode.js`), Hotdata DB vector store adapter (`adapters/hotdata/`), and OpenFinance Wealth Advisor (`scripts/wealth-freedom-advisor.js`).
+- 22a29e6: Add the /operator-framework page (done-for-you Sprint Diagnostic, Turnkey Setup, Managed Retainer, Pro mention, and a 30% Agency Partner Program) with /go/operator-\* checkout redirects, catalog entries for the Turnkey and Retainer prices, a sitemap entry, and a /pricing nav link.
+- 3c3361c: Accept Railway API tokens in deployment policy and select one credential class in the deployment workflow so a stale project token cannot override API authentication.
+- 6d5a43d: Recover four preserved features on current main. Package three CLI modules and their skill packs plus session interactivity metrics, adding seven runtime files. Raise the measured package file ceiling from 612 to 619 and the unpacked size budget from 9.16 MB to 9.25 MB. Preserve the current package contents and existing tests.
+- 6d5a43d: Steal Bolt Forge session-export FORMAT (per-session opt-in, secret strip + seeded tests, operator DENY vs research, already-exported irreversible) onto secret-redaction.js. Never clone Forge. Never 50×.
+- 6d5a43d: feat(metrics): measure what the user waited, not what the server was busy for
+
+  Adds `src/session-interactivity.js`, implementing the two rates NVIDIA's
+  SemiAnalysis AgentX methodology reports side by side:
+  - **Standard Interactivity** — "output tokens divided by the elapsed time from
+    the first token to the last"
+  - **E2E Normalized Interactivity** — "average output-token rate per user over
+    the full request, calculated by dividing total output tokens by the time from
+    request submission to final-token delivery"
+
+  Standard starts the clock at the first token, so queue time, scheduling, and a
+  runner that has not claimed the work yet are all invisible to it. **The gap
+  between the two rates is user wait the system does not currently count.**
+
+  ## Why this is not theoretical
+
+  2026-08-25, production: a task was created 17:34:08Z and completed 17:34:53Z.
+  Execution was quick and the UI advertised a "90s lease", so every server-side
+  measure said healthy. The user spent 45 seconds watching a spinner that read
+  "Waiting for the fenced VPS runner to pick this up."
+
+  Standard Interactivity scores that request at ~100 tok/s. E2E scores it at ~11.
+  The test suite pins that ~9x divergence using the incident's real timestamps, so
+  this class of defect becomes a number instead of a screenshot.
+
+  ## Session-level, because agentic traffic is not request-shaped
+
+  Also from AgentX: "Agentic sessions are long, stateful, and variable: they chain
+  model calls, tool use, and growing context rather than following a fixed
+  prompt-and-response pattern" — their sample session grows ~60K to ~400K tokens,
+  and a single agentic request is cited at ~15x the tokens of ordinary chat.
+
+  So the module aggregates whole sessions and **keeps tool gaps in the
+  denominator**: a tool call the user waits through is wait, whoever executes it.
+  A serving stack does not get to subtract offloaded time from its own score.
+
+  Also included:
+  - `contextGrowth` — reports first/last prompt tokens and the growth factor,
+    which a fixed 8K-in/1K-out benchmark cannot show.
+  - `compareRuns` — refuses to compare two runs unless they replayed the same
+    sessions in the same order. AgentX: "Because every system receives the same
+    recorded traffic, observed differences reflect the serving stack rather than
+    benchmark-specific tuning." Comparing over different traffic measures the
+    traffic.
+
+  ## Fails closed
+
+  One unmeasurable turn makes the whole session `UNKNOWN`, never fast — measuring
+  only the good turns would understate the wait, which is the original failure
+  mode. A zero-length generation window yields a `null` rate rather than
+  `Infinity`, since an unmeasurable rate is not an infinitely fast one.
+
+  14 tests. Not wired into the dashboard yet; this lands the metric and its
+  contract first.
+
+  Note: this bumps the three npm file-count ceilings 512 -> 513 and the size
+  ceiling 8.01 -> 8.03 MB (main sits at 99.9% of the old size limit). PR #3667
+  makes the same +1 claim, so whichever lands second needs a one-line rebase.
+
+- 2d18a6b: docs(policy): publish Siren marketing campaign posting policy pack and remediate npm audit findings
+- e6cc404: fix(reliability): audit and fix SonarCloud S7727 multi-argument Array.prototype.map callbacks across scripts/ and src/
+- b640ef8: Allow authenticated human reviewers to withdraw (`decision: 'cancelled'`) unconsumed `approved` escalations before `T=0` execution across `human-escalation` and `financial-control-plane`, and add the read-only `thumbgate-inbox-sentinel` for `ONE-TOUCH` Boardy thread deduplication.
+- e088a6d: feat: steal Vitalik Buterin's zkapi Paranoid Mode (253-token stylometry rewriter, prefix-continuation circuit isolation, unbuffered Poisson cover traffic, and unauthorized ETH wallet spend interdiction)
+
+## Unreleased
+
+- Add the /operator-framework page: done-for-you ThumbGate offers ($499 Sprint Diagnostic, $2,500 Turnkey Setup, $500/mo Managed Retainer, $19/mo Pro) behind same-origin /go/operator-\* redirects with bot deflection, plus the Agency Partner Program (30% revenue share on Turnkey and Retainer revenue). Adds the Turnkey and Retainer prices to the Stripe revenue catalog and links the page from /pricing and the sitemap. The public package grows from 626 to 627 files; measured unpacked size 9,313,941 bytes raises the limit from 9.30 MB to 9.32 MB.
+- Add NVIDIA arXiv:2610.10478 Decisive-Step Evaluation rail. Replays trajectories and reruns tests after each code edit to isolate the first edit that flips tests from fail to pass. Scores candidate models on the decisive action (Decisive BPB and Patch MCQ contrastive discrimination) rather than noisy all-step averaging, predicting post-trained SWE-bench Verified coding capability at Spearman rho = 0.964. The public package grows from 622 to 625 files.
+- Add arXiv:2610.11655 Harness Evolution Ceiling & Failure Composition rail (diagnose-then-intervene protocol). Labels failed trajectories by the first signal that fires into process vs content failures, detects when harness evolution hits its ceiling (content failures >= 80%, process failures <= 20%), switches the lever to weight training (LoRA/distillation) or model tier escalation, partitions accepted edits into trainable behaviors vs runtime security controls, and guards omp.sh against prompt rule bloat. The public package grows from 621 to 622 files. Measured clean unpacked size is 9,253,595 bytes, raising the limit from 9.25 MB to 9.28 MB.
+- Add an omp coordination honesty check. A new session keeps the previous one, a handoff is saved state and the next step, children write disjoint files, and observation stays view-only. The public package grows from 619 to 621 files for the doctor and its skill. Measured clean unpacked size is 9,228,207 bytes, under the existing 9.25 MB cap.
+- Recover context-artifact validation, consent-gated local session export, coverage-gap reporting and session interactivity metrics with review regressions repaired. The public package grows from 612 to 619 files for three command modules, their three skills and the session metric module. Raise the unpacked limit from 9.16 MB to 9.25 MB for the measured additions.
+- Recover the opt-in scoped lesson graph and migration command. The measured npm bundle grows from 597 to 599 files to include both runtime modules required by the Reliability Gateway.
+
+## 1.38.0
+
+### Minor Changes
+
+- 1185d3d: Add AWS Strands Harness audit doctor, middleware diode, gate templates, and governance skills.
+- bd94a49: Steal the September 2026 InfoQ Software Architects Newsletter format: code-as-truth provenance, typed host language boundaries, existing session lease durability, and time-in-queue telemetry via `npx thumbgate infoq-architect-honesty`.
+- 7a6ae0f: feat(knowledge): steal Mintlify 2026 State of Knowledge operational infrastructure FORMAT onto pre-action freshness and poison diodes
+- bfcb33a: Operationalize model mathematical distress detection, Agent Distress Index (ADI), and destructive relief-seeking pre-action interdiction diodes.
+- ffdd880: Regularize recursive self-improvement of agent harnesses (arXiv:2609.24972). Adds cosine-annealed cardinality budget ($b_t$), step attenuation ($\alpha_t$), pre-screening benchmark leakage critic, complexity-aware $L_1$ score regularization, stagnation-driven structured exploration, and $L_0$ rule pruning to workspace evolution and autoresearch rails.
+- acc9a88: feat(adapters): add Tailscale P2P rule mesh & zero-trust execution diode adapter (HiveMind FORMAT steal)
+
+### Patch Changes
+
+- 7664ea8: Package the ThumbGate pre-tool gate skill listing for Agensi marketplace and wire listing tests into test-suite parity.
+- c387e5e: Adjust bundle ratchet and package boundary file count ceiling to 590 to account for AWS Strands harness configuration.
+- 7e9f69f: Bump @lancedb/lancedb from 0.38.0 to 0.39.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- ad33925: Bump @anthropic-ai/sdk from 0.125.0 to 0.128.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- cde6190: Bump @google/genai from 2.22.0 to 2.23.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- 888cbf5: Bump @changesets/cli from 3.0.2 to 3.0.3 to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- afe01e4: Bump dotenv from 17.4.2 to 18.0.1 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
+- 7604c31: Bump @cloudflare/workers-types from 5.20260914.1 to 5.20260923.1 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- 9c48b82: Bump @types/node from 26.5.1 to 26.6.2 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- 372adb2: Bump tsx from 4.23.13 to 4.23.15 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+- f6a13d4: Steal Inference.net HALO trace-to-fix optimization FORMAT onto ThumbGate local audit-trail rails via `halo-trace-optimizer`. Detects redundant tool calls, retry stalls, expensive spans, and unhandled gate hits, synthesizing auto-promoted gates and eval fixtures.
+- c9a3255: Steal Meko Data collective memory and structured datapack taxonomy onto ThumbGate lesson rails: four-plane memory split, schema-enforced datapacks, and collective retrieval diodes. Adds `meko-datapack-honesty` doctor + skill.
+- 3fd8a2a: Serve universal multi-agent onboarding portal and 1-click install deep links at canonical `/onboarding` and `/onboarding.html` public routes.
+- 52cae3d: Publish the PreToolUse secret-deny teardown blog article and Cursor rule template.
+- f8b39d3: Add universal 1-click onboarding engine for 16 AI coding agents (Cursor and VS Code deep links, CLI and config generators), prompt-time security rewriter (`evaluatePromptSecurity`), empirical vibe-coding CVE metrics, and public onboarding and comparison portal.
+- dc19e9f: Steal Salt Code (getsaltcode.com by Salt Security) 40-policy taxonomy across OWASP API & LLM Top 10, OpenAPI query-string secret diode, and MCP credential hygiene onto ThumbGate PreToolUse rails. Adds `salt-code-policy-honesty` doctor + skill.
+- 8260628: test(ci): permit semver updates for SonarCloud scan action in workflow test
+- 7b10fdd: Bump @cloudflare/workers-types from 5.20260923.1 to 5.20260928.1 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
+
 ## 1.37.3
 
 ### Minor Changes
@@ -8,6 +2195,8 @@
 
 ### Patch Changes
 
+- feat(blog): publish the PreToolUse secret-deny teardown article (`public/blog/2026-09-28-pretool-secret-deny.html`). Public bundle file-count baseline increased from 567 to 568.
+- feat(evolver): add rrsi-regularizer for agent harness recursive self-improvement regularization (arXiv:2609.24972). Public npm bundle file-count baseline increased from 568 to 569.
 - Orchestrate the Issues+PR wall: `board-loop` classifies BEHIND Dependabot vs DIRTY vs ECI issues, update-branches one green PR per tick, and teaches agent-automerge to bind `workflow_run.head_sha` plus `dependabot/*`. Never approve.
 - Steal Buildkite pipeline architecture onto existing GitHub Actions: first-fail step identity, PR fail-fast, needs:/skip honesty, and GITHUB_STEP_SUMMARY annotations. Does not add Buildkite Pipelines, agents, or Test Engine.
 - Steal DeepPattern Agent Quality Gates + Decision Engine FORMAT onto honesty rails: layer-check (same-layer substitutes only) and evidence-closeout (six required items before done). Adds `deeppattern-discipline-honesty` doctor + skill. Does not install AQG/DE or ship a cross-vendor audit SKU.
@@ -30,6 +2219,7 @@
 
 ### Patch Changes
 
+- Steal the September 2026 InfoQ architects newsletter FORMAT onto `infoq-architect-honesty`: a done claim names `Code as truth` and `Provenance`, the host stays a language we already run, durable work stays on the session lease, and queue freshness is the oldest stamp. Does not register for InfoQ, install Vortex, or add Temporal.
 - 0e53737: Steal CobbleDB's three-plane hot-store FORMAT (durable state, batched delivery, query-time MultiGet + hedge + subset) onto existing lesson rails via `cobble-hot-store-split`. Compare-not-clone: no RocksDB/YTsaurus SKU.
 - 643adbe: Steal Colab /signup compute-unit honesty (subscribe≠receipt, CU≠dedicated GPU, 24h background is Pro+) onto a fail-closed doctor. Does not buy Colab Pro/Pro+ or clone a notebook GPU SKU.
 - 55345bb: Bump @changesets/changelog-github from 1.0.0 to 1.0.1 to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
@@ -57,12 +2247,11 @@
 ### Minor Changes
 
 - 07929ae: feat(governance): steal the ML-SecOps AI governance operating plan
-  
+
   The episode operating plan (music.youtube.com/watch?v=9aSJpOQGANM): start
   with low-risk measurable use cases, establish visibility and ownership, add
   continuous controls before expanding capability. All ten steps encoded as
   deterministic enforcement primitives:
-  
   - registerUseCase(): complete CMDB-for-AI entries with validated risk tiers
   - classifyFlow(): sensitive data barred from unapproved models / unmanaged
     browser sessions
@@ -74,13 +2263,13 @@
   - releaseGate(): blocks regression, permission broadening, missing monitoring
   - checkKitchen(): five-function cross-functional review group
   - tabletopScenario(): injection -> sensitive retrieval -> privileged tool call
+
 - 3978f6a: feat(harness): steal Microsoft Agent Framework production-readiness harness
-  
+
   The Microsoft Agent Framework claw series Part 4 (devblogs.microsoft.com/
   agent-framework): one agent factory + three thin hosts (console/hosted/evals),
   Purview content screening, risky-capability downgrade when hosted, and
   two-layer evals. Mapped onto ThumbGate claw governance:
-  
   - buildHarness(host): one capability manifest, three postures; hosted kills
     shell + container-disk file access (external governed store only) and
     gates CodeAct on an external sandbox
@@ -88,15 +2277,15 @@
     replacement and a metadata-only audit trail
   - runLocalEvals(): plain-function evaluators (fast, free, CI-runnable)
   - rollupTelemetry(): span/token/tool aggregation
-  
+
   Deterministic policy logic only; no Azure/Foundry/Purview runtime.
+
 - f0a4811: feat(agents): steal the OpenAI Codex runbook flywheel
-  
+
   The OpenAI developer blog (developers.openai.com/blog/automating-repetitive-
   work-at-openai-with-codex): one automation that collects context, keeps
   review/approval boundaries, and improves future runs with what earlier runs
   learned. Mapped onto ThumbGate:
-  
   - newRunbook()/approvePlan(): plan-before-act; execution is impossible
     until a named human approves the plan
   - autoReview(): automatic approval review for bounded reversible actions
@@ -106,16 +2295,16 @@
   - captureDecision(): decisions with choice/reason/nextTime instead of
     vanishing into chat history
   - recordDeadEnd(): dead ends documented so the next run skips them
-  - buildIndex()/discoverContext(): the *.index.md analog — prior runs are
+  - buildIndex()/discoverContext(): the \*.index.md analog — prior runs are
     discoverable and reusable by workflow name
+
 - ccf151c: feat(governance): add high-ROI dashboard metrics, GraphRAG retrieval layer, NVHBM base-die gate decisions, and AI governance operating plan. Implements deterministic multi-hop expansion, eval integrity gate, and hot-path bandwidth optimization for North Star $100/day profit target.
 - 3978f6a: feat(evals): steal Google DeepMind double-blind evaluation protocol
-  
+
   TheNewStack coverage of the DeepMind pilot (with MLCommons + Singapore AI
   Safety Institute): confidential-computing enclave keeps model weights
   hidden from evaluators and benchmark questions hidden from the provider;
   only scores leave. Mapped onto ThumbGate as the enclave broker:
-  
   - sealAsset(): sha256 commitment + access token; content never crosses
     the boundary
   - createEnclave()/runEvaluation(): scores-only release, questions and
@@ -123,34 +2312,35 @@
   - leakageGuard(): refuses any output containing benchmark question text
   - attest()/verifyAttestation(): HMAC hash-chain receipt; tampered scores
     or swapped benchmarks fail verification
-  
+
   Deterministic local model of the protocol; not real confidential
   computing.
+
 - baadd3a: feat(context): wire Graphify-Labs AST knowledge graph rail
-  
+
   Install and dogfood Graphify-Labs/graphify (PyPI graphifyy) as the local
   code-map: `.graphify-venv` setup, AST-only `graphify-out` build, readiness
   and staleness checks, agent skill, and query-first docs. Complements grepai;
   does not clone a product SKU or dual-edit the lesson-store graph.
+
 - 95dafca: feat(retrieval): steal GraphRAG — schema-first multi-hop recall over the lesson store
-  
+
   TheNewStack GraphRAG walkthrough (thenewstack.io/graphrag-multi-hop-reasoning-python):
   basic vector RAG fails multi-hop questions; schema-first entity extraction plus
   typed 1-hop traversal fixes it. Mapped onto the ThumbGate lesson store:
-  
   - canonical schema (6 entity types, 5 relation types); degenerate mentions
     ("Acme Corp" / "Acme Corporation" / "Ame") fold to one canonical node
   - deterministic LLM-free graph build + traverseOneHop typed expansion
     (VectorCypherRetriever analog)
   - ingestion budget guard (costs modeled, tagged modeled=true)
   - dumpGraph: human-readable audit surface instead of floating-point arrays
+
 - e77df45: feat(gates): steal NVIDIA NVHBM — base-die gate decisions off the agent's context die
-  
+
   NVHBM moves the memory controller off the XPU into the HBM base die
   (+30% bandwidth, -15% power, +25% freed die area, one standard across
   vendors). ThumbGate maps it 1:1: gate decisions move off the agent's
   context window into the local synchronous hook layer.
-  
   - scripts/nvhbm-base-die-gates.js: zero-dep decision engine (escalate
     payments, block rm -rf and secret egress, log expensive inference)
     with a canonical multi-harness policy and vendor conformance report.
@@ -161,26 +2351,28 @@
 
 - c7dd4f9: Allowlist ThumbGate production hosts in `deny-network-egress` so the mandated `/health` curl no longer false-warns (#3702 fix #1).
 - e9c1e48: Add a local intent-vs-scope runtime doctor that maps Broadcom AgentMinder's public FORMAT (declared intent must sit inside authorized scope before a tool call) onto existing PreToolUse rails.
-  
+
   Identity-only calls deny. Empty scope inventories fail closed. Model "this is safe" is not a grant. AuthZEN, VCF, and redirect gateways stay not-wired. This is not AgentMinder, not VMware Cloud Foundation, and not a live enterprise fabric. Script is not packed.
+
 - 7c1b6e4: Add `test:all`, an aggregating suite runner, and `lint:dormant-requires`, a dependency-free dead-import detector.
-  
+
   `npm test` chains 360 commands with `&&`, so the first failing suite hides every later one — measured on `d0bb3768`, 8 suites fail but `npm test` halts at `test:ops` (chain position 23 of 374) and reports one. Chain membership is also hand-maintained and had drifted: 46 `test:*` scripts were defined but never executed, including `test:redteam`, `test:stealth-memory-injection`, `test:mcp-policy`, `test:reward-hacking-guardrails` and `test:proactive-agent-eval-guardrails` — 33 assertions that passed on demand while guarding nothing.
-  
+
   `scripts/test-all.js` discovers suites instead of listing them, runs them in parallel and reports every failure, marking previously-unchained suites `[+]`. `scripts/find-dormant-requires.js` reports require bindings never referenced again; it is dependency-free because the repo has no eslint, prettier or lint script.
-  
+
   Also removes `test:copilot-instructions`, which still points at a test file that does not exist on `main`. Successor of #3703: rebased onto current `main` without replacing the hand-maintained `npm test` chain (that would hide 26 newer suites). `test:all` remains the aggregator; `test:tooling-scripts` is appended to `npm test`.
+
 - a69fbcf: Run async-job command stages with quote-aware argv parsing and `shell: false` (no `sh -lc` / `cmd /c`), rejecting unquoted shell metacharacters.
 - 55e6e8f: Add a propose-only break-glass `--gates` doctor for issue #3702 leftover: emit a unified diff that sets named gates to warn, never write `config/gates/default.json`, never live-apply, never pack.
 - f7ca7be: Add evidence-ranked business-function agent pilots and fail-closed, typed handoff governance for cross-function workflows.
 - 8b16f3e: fix(codex-runbook): resolve CodeRabbit review threads on runbook flywheel
-  
   - Implement --dry-run and --solve CLI modes in main() via parseCliArgs()
   - Normalize plan steps to stable identifiers via stepId() helper; executeStep
     matches by id instead of object reference
   - Validate runbook state before allowing closeRunbook()
   - Store full decision/dead-end records in buildIndex/index and return
     matching records from discoverContext()
+
 - 7940c49: Bump @anthropic-ai/sdk from 0.117.1 to 0.120.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
 - 048fa9e: Bump @changesets/cli from 3.0.0 to 3.0.1 to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
 - 7c06f4f: Bump @google/genai from 2.17.1 to 2.18.0 to keep the shipped runtime dependency set current under ThumbGate's audited release flow.
@@ -196,18 +2388,18 @@
 - dbda34f: Bump tsx from 4.23.12 to 4.23.13 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
 - 8397cf6: Bump @cloudflare/workers-types from 5.20260823.1 to 5.20260831.1 in /workers to keep the shipped build and test dependency set current under ThumbGate's audited release flow.
 - c9f7bbf: feat(context): honest ExplainX trending ingest + /show-me visual answers
-  
+
   Parse live explainx.ai/trending scores, map onto existing rails, fail closed
   on empty HTML. Add house /show-me skill. Do not clone ExplainX or the theater
   rag-engine.
+
 - 7957fd0: fix(evals/security): harden double-blind evaluation protocol against seal substitution and incomplete scorer output
-  
   - runEvaluation now validates that model and benchmark seals match the enclave commitment before scoring, preventing post-approval seal substitution attacks
   - scoreFn must return exactly one result per benchmark question, or runEvaluation throws before computing passRate
   - Remove hardcoded attestation key (CWE-321) — both attest() and verifyAttestation() now require a non-empty caller-provided attestationKey and throw on missing/empty/whitespace keys
-  - Private content store — asset content stored in a private WeakMap instead of enumerable _content; seals expose only metadata via JSON.stringify
+  - Private content store — asset content stored in a private WeakMap instead of enumerable \_content; seals expose only metadata via JSON.stringify
+
 - cc4f1dd: fix(governance): commit guard null-check for compiled guards and graphrag frontier deduplication
-  
   - Guard against null/non-object entries in the compiled guards array before
     normalization, preventing a crash that would hard-block all agent actions.
   - Replace naive BFS frontier push with a queuedInFrontier map that keeps only
@@ -215,67 +2407,77 @@
     propagating improved state in place.
   - Preserve baseline single-hop top-K seed results before appending graph-only
     candidates, upholding the "never worse than single-hop" contract.
+
 - ab23224: fix(sentinel): resolve degenerate classifier circuit breaker, probe allowlist, and wire Hermes hosted routes
-  
   - Added MIN_HOLDOUT_ACCURACY (0.50) circuit breaker to intervention-policy. When holdout accuracy falls below chance level, predictions are disabled rather than issuing false deny verdicts (fixes #3595).
   - Added isVersionOrProbeCommand allowlist in workflow-sentinel to immediately allow harmless discovery probes.
   - Enhanced matchSelfProtectHardFloor in gates-engine to inspect redirection targets and check command token approvals.
-  - Mounted hosted HermesPlatformProtocol and HermesSyncPlane API routes on /v1/hermes/* in src/api/server.js and exported from src/index.js (fixes #3593).
+  - Mounted hosted HermesPlatformProtocol and HermesSyncPlane API routes on /v1/hermes/\* in src/api/server.js and exported from src/index.js (fixes #3593).
   - Added integration tests in tests/hermes-hosted-server.test.js.
+
 - de85506: Treat Gitar status as optional in merge-quality checks so pending Gitar no longer blocks pr:manage.
 - 21b42a6: Measure ThumbGate GitHub star growth with GitHub's privacy-safe `stargazers/history` REST endpoint (weekly counts, no stargazer identities) and surface live star + npm-download badges on the README.
-  
+
   `npm run stars:history` parses weekly buckets, refuses listing payloads that include logins, and never treats stars as npm installs or revenue. Complements the existing GitHub traffic poller snapshot; does not clone star-history.com.
-  
+
   README now leads with usage over star count (npm, Marketplace `uses:`, clones) so the repo can be judged without a pitch deck. Adds Contributor Covenant + Issue contact links so GitHub Community health is complete.
-  
+
   `npm run github:achievements` inventories public profile badges honestly and refuses YOLO/Quickdraw/fake-coauthor farm recipes from achievement guides. Does not clone 4xmen/get-github-achievements.
+
 - f832deb: Add allowlist-bridge-honesty (GitLab 2026-09 FORMAT steal): treat allowlisted package registries, proxies, and Hugging Face hosts as hops rather than trust boundaries; deny credentialed requests on those hops; keep observe-mode from promoting proxies onto allowHosts; classify hook/CI/MCP writes as trust-handoff. Does not clone GitLab Duo.
 - 2d507d9: Add InfoQ 2026-09-08 FORMAT steal doctors: gist-prompt-budget (instruction-pack token cap, no learned tokens), workload-identity-honesty (PAT fallback + refuse long-lived cloud keys), and config-strict-parse (JSON required-keys, not a KYAML dialect). Repo-local; does not bump the public npm bundle.
 - 35d1ca2: Steal CyberStrikeAI intent→governed-execution FORMAT onto existing rails via `intent-governed-execution` doctor — classify / authorize / gate / HITL / bounded execute / evidence memory — without cloning CyberStrike, Eino, WebShell, or C2.
 - a9ac9ab: Match GitHub PR-create and helper-bypass gates on the action (POST to /pulls, current session) instead of substring /pulls + -f or a sibling session's scratch file (#3702).
 - 6a36809: Steal JIT-Agent (arXiv:2608.25593) four-module harness FORMAT onto existing rails via `jit-harness-compose` doctor — memory / planning / action / capability — without training or downloading JIT-Agent.
 - dd85d73: Add a local critic/reviewer doctor that maps Google Mantis FORMAT onto existing scanner and PreToolUse rails: do not auto-FP low-risk findings, parse the gh api action from the positional path (not field-value substrings), and require sandbox/test reproduction before promoting a high finding to a rule.
-  
+
   Google Mantis, the 85% token-cut claim, and LLM adjudication stay not-wired. Script is not packed. Does not dual-edit config/gates/default.json.
+
 - Unstick npm publish after v1.36.1 tag/SHA ambiguity left 1.36.1 unpublished; ship tip as 1.36.2.
 - 565c33c: Add nvidia-specdecode-al-doctor: fail-closed AL/D speculative-decoding checks using speedup ≤ AL/(1+ρD), attention D=128/G-1, and tile alignment. Extends deepseek-v4-runtime-guardrails + checkpoint-speculative-decoding-acceptance. Process steal from NVIDIA co-design blog — not TensorRT/EAGLE/Model-Optimizer.
 - ba30e44: Add a local AI-identity checklist doctor and an always-fused knowledge-graph retrieval pipeline.
-  
+
   The identity scanner maps Okta's public agent-identity format onto existing ThumbGate surfaces: unique adapter id, human owner, purpose, and shadow AI as an unregistered adapter directory. CIBA, token vaulting, and universal logout stay not-wired.
-  
+
   The graph fuser (TDS Cekikj process steal) always runs search then 1-2 hop traversal then RRF, treats time as a filter, declines to settle CONTRADICTS edges, and uses ablation as the acceptance test. This is not Okta for AI Agents, not Cosmos Gremlin, and not a live identity or insurance corpus.
-  
+
   Successor of #3791/#3651 (Okta identity + fused retrieval). Not #3650 (lesson-store graph — do not dual-edit). Unique files only on tip after #3792. Ablation already fail-closes on 6 cases / 95% recall / 15% precision / 100% per-case recall; malformed `validFrom`/`validTo` fail closed. Scripts are not packed (same as the original PR).
+
 - b058875: Steal OpenUI's catalog-compose-only / root-first / repair-before-claim FORMAT onto ThumbGate honesty rails.
-  
+
   Adds `openui-catalog-compose-honesty` doctor + CLI, Agent Honesty gate templates (`require-catalog-compose-only`, `require-repair-before-compose-claim`), and skill. Does not install `@openuidev/cli`, OpenUI Gateway, or Thesys Observability, and does not ship a generative-UI SKU.
+
 - dc7e537: Add package-manager-honesty-doctor: lockfile/CI parity + fail-closed manager switches (InfoQ pnpm 12 process steal). Stays on npm; does not migrate to pnpm. Adds require-package-manager-lockfile-ci-parity and checkpoint-package-manager-switch gates.
 - b607eeb: Radware/Bot-Manager-inspired PreToolUse defense: ShadowLeak + ZombieAgent blocks, suspicious-bot challenge tier, and a live rate circuit breaker wired through harness auto-selection (singular gate.pattern contract).
 - 9a4aeb6: fix(agents): restore documented `bin/agent-loop` health entrypoint
-  
+
   Adds the fail-closed session-start health command required by #3670 and
   wires it into AGENTS.md / CLAUDE.md Context Engineering so agents stop
   hitting exit 127 on the documented entrypoint.
+
 - 74b6311: Fix sequence-guard task-scope tests to use session-scoped governance via setTaskScope (#3682).
 - 5fa6e5a: Add a local skill-library compactness doctor that maps SkillGLoW's public FORMAT (store reusable procedures, not every past task; admit a prior only when measured execution does not degrade the library) onto existing feedback-to-rules and lesson-canonical rails.
-  
+
   A single generic document collapses. A flat per-task pool inflates. Instance-bound priors deny. Model "this is better" is not a grant. SkillGLoW / GLoW / ALFWorld stay not-wired. This is not SkillGLoW and not a 17.2-point claim. Script is not packed.
+
 - 92cdc5c: Reduce spend-guard false positives for file content and distant prose while
   preserving checkout, payment API, interactive purchase, and tampering blocks.
 - 75712df: feat(memory): steal Supermemory Memory-vs-RAG routing into local lesson scope
-  
+
   Add containerTag encode/decode, fail-closed memory-vs-RAG routing, static/dynamic
   lesson profiles, and dreaming promotion modes. Process steal only — not a
   Supermemory SaaS clone.
+
 - 18f5cb8: Add a narrow synthetic customer panel that ranks three existing public landing-page angles for qualified install intent.
-  
+
   The runner stores 10 structured personas with public evidence, simulates ad/compare/pricing contexts, and prints a hypothesized ranking plus a 10–20% traffic-split recommendation. Simulated ranks stay modeled-not-measured until observed holdout rankings pass; this is not a conversion-lift claim and not a digital twin of every visitor.
-  
+
   Successor of #3649: rebased onto current `main` without taking the stale `package.json` test-chain rewrite. `test:synthetic-customer-panel` is appended to `npm test`. The new script is not packed (same as the original PR), so the public bundle ceiling is unchanged.
+
 - 6944239: Add a local Unicode TAG-block normalizer that maps Microsoft/Register ASCII-smuggling FORMAT onto existing match rails: strip U+E0000–U+E007F before keyword, regex, or gate matching so `fun⟨U+E0020⟩ding` no longer evades `funding`.
-  
+
   Hidden tag-encoded prompts fold to ASCII and deny. Matching before strip fails closed. Empty `--decide` is not a checkout. Microsoft Defender campaign volume stays not-wired. Script is not packed. Does not dual-edit config/gates/default.json.
+
 - e19210d: Disable Vercel Git auto-deploys (hobby rate-limit noise) and allow unpublished npm ownership on Railway post-deploy checks between releases.
 - 0655f00: Record that the Vercel thumbgate project is Git-disconnected so hobby rate-limit statuses stop on new pushes.
 - a222490: Steal zg (zvec-grep) four-route local search FORMAT onto existing rails via `workspace-search-route` doctor — ripgrep / BM25 / vector / hybrid RRF / Graphify — without installing `@zvec/zvec-grep`.
@@ -319,7 +2521,6 @@
 - f1b48e7: Add hierarchical Matryoshka embedding tiers, memory-layer classification, deterministic retrieval-quality gates, and canonical test coverage for the Infrastructure Firewall Reliability Gateway.
 - 75a7e23: feat(mcp): model-carried session handle registry with principal binding, short TTL, HMAC verification, and idempotency (InfoWorld MCP correlation controls; multi-turn depth-30 tests)
 - 5aa357e: feat(security): Cloudflare-style MCP WriteGuard interceptor and hop-level latency budget engine
-
   - Implements `src/mcp-writeguard.js` and `scripts/mcp-writeguard.js` for fine-grained MCP risk-tier tool governance (read/write/privileged_write/admin), dangerous command pattern interdiction, parameter secret scrubbing, and Cloudflare WriteGuard policy JSON export.
   - Implements `src/latency-budget.js` and `scripts/latency-budget.js` for hop-level SLA monitoring (<500ms enterprise, <250ms voice), CPU-side bottleneck identification (>70%), and OpenTelemetry attribute emission.
   - Adds CLI subcommands `thumbgate writeguard` and `thumbgate latency-budget`.
@@ -331,7 +2532,6 @@
 - dc163b2: Add a bulkCloud cost-saver tier to the risk-aware model router: steady high-output task types (bulk-generation, batch-processing, high-output-coding, content-generation, bulk-automation) route to a cheap OpenAI-compatible cloud flagship (Qwen3.8-Max class, ~$2/M input and ~$6/M output vs frontier ~$15/M output) configured via THUMBGATE_BULK_CLOUD_BASE_URL / THUMBGATE_BULK_CLOUD_API_KEY. Tiers may now declare pricingUsdPerMTok, and executeRoutedGeneration derives real costCents telemetry from usage tokens when the adapter reports none, so routing-holdout cost-savings metrics work out of the box. New estimateTierCostUsd export; existing tier mappings and escalation rules unchanged.
 - f28e569: Steal high-ROI Model Studio economics into the ThumbGate harness: Qwen Flash/Plus/Max role routing, Token Plan budget egress, hybrid local-first escalate, DashScope text-embedding-v4 OpenAI-compatible embeddings in vector-store, and cost-tier helpers — without adopting Alibaba agent product identity.
 - abfa117: feat(governance): add Simatree enterprise data lifecycle & BI analytics governance engine
-
   - **Why-Before-How Intent Gate (`scripts/simatree-data-governance.js`)**: Enforces explicit context-grounded business rationale and verifiable rollback snapshot IDs before executing destructive database or lakehouse operations (DROP, ALTER, TRUNCATE, unindexed DELETE/UPDATE).
   - **Bayesian Uncertainty Estimator**: Calculates statistical posterior confidence bounds across historical sample sizes and schema drift scores, preventing hallucinations on stale analytics tables.
   - **PMO Transformation Audit Gate**: Validates multi-phase enterprise IT modernization plans with immutable milestone receipts.
@@ -351,7 +2551,6 @@
   the call-site change.
 
   Measured from live `gate_stats` and `prevention_rules` on 2026-08-25:
-
   - 706 gate events (87 blocked + 619 warned); 278 first firings vs 428 repeats,
     so **60.6% of all gate events are repeats of a signature already surfaced**.
   - `retrieval_entropy_high`: 558 events, **0 blocks in its entire history** — 79%
@@ -419,7 +2618,6 @@
   entries observed 18x in this repo's lesson DB and 44x in mac-yolo-safeguards.
 
   Three changes, each regression-tested (rotation test fails on the old code):
-
   - Rotation guard: when the history file is smaller than the size recorded at
     the last sync, skip past the rotated content instead of re-reading from
     byte zero. First runs (no recorded size) still bootstrap-scan once.
@@ -511,7 +2709,6 @@
 - b5f9c78: Steal Codex-as-a-platform thread/turn protocol, Slack/NanoClaw named-identity gates, and James Arthur QCon/InfoQ "Why Fetch When You Can Sync?" reactive read-path (offset+cursor, authorized shape, server-authoritative writes) onto hosted Hermes ($10). Approvals stay in thumbgate.app. VPS writes; laptop sleep is the wedge.
 
   Sources:
-
   - https://developers.openai.com/blog/codex-as-a-platform
   - https://thenewstack.io/add-to-slack-agents/
   - https://www.infoq.com/presentations/local-first-sync-engine/
@@ -537,7 +2734,6 @@
   blocked 20 times and warned zero times.
 
   Two changes:
-
   - `keywords()` now excludes envelope tokens (hook-payload field names and the
     workspace identity). These describe the transport, never the mistake, so they
     can never be evidence of a recurring failure.
@@ -583,7 +2779,6 @@
 - f6f8ff3: Add a ThumbGate vs OpenMono comparison page so local-agent buyers see the static sandbox vs learning-firewall split, with first-party Pro UTMs.
 - 2ddc94b: Keep outbound email sends hard-blocked unless a separately authenticated admin grants a short-lived, exact-action-digest, single-use override.
 - fad6842: Add measured performance budgets for the PreToolUse hot path (2026-08-26 engineering directive: performance is a design constraint, not late-stage cleanup).
-
   - `config/performance-budgets.json` — p95 budgets for the four PreToolUse hot paths (state rebuild, per-call eval, compiled-guard eval, artifact compile), production endpoint latency targets (including the billing summary that measured a 15s timeout on 2026-08-26), and pointers to the existing unit-economics sources.
   - `scripts/perf-budget-check.js` — the single measurement tool: hermetic `--local` micro-benchmarks over synthetic fixtures (CI-safe, 3x headroom multiplier) and post-deploy `--prod` endpoint timing. Baseline on an M-series Mac: state rebuild p95 11.2ms, per-call eval p95 0.01ms.
   - `tests/perf-budget.test.js` (`npm run test:perf-budget`, wired into the suite) — fails CI when a measured p95 breaches its budget, so hot-path regressions surface at review time instead of in production.
@@ -685,7 +2880,6 @@
 - 3e69bd2: Close the unattended RAG loop gap: commit project `.mcp.json` with the thumbgate MCP server, expand the MCP wiring doctor to fail loud when capture/recall is uncallable, and add hosted remote feedback capture (`THUMBGATE_API_BASE_URL` + `THUMBGATE_API_KEY`) for container agents without a Mac-local lessons store.
 - 08fa4fa: Treat the Vercel deployment status as an optional merge-quality check. It is not in required branch-protection contexts, and free-tier deploy rate-limits were stalling Trunk while every required check was green.
 - c689e0e: WebMCP agent surface for the hosted product pages plus declaration governance (2026-08-26 CEO directive: webmachinelearning/webmcp).
-
   - `public/js/webmcp.js` — feature-detected `document.modelContext.registerTool` instrumentation for index/pricing: three READ-ONLY tools (product overview, pricing pointer, live health), every one declaring `annotations.readOnlyHint: true`. No checkout/payment tools; the payment form stays human-only; browsers without WebMCP are a no-op. Served via an explicit `/js/webmcp.js` route mirroring buyer-intent; excluded from the npm tarball (packaged runtime degrades to a 404 no-op).
   - `src/webmcp-governance.js` — the enforcement angle: `validateToolDeclaration` / `auditToolRegistry` enforce truthful side-effect hints (mutation-named tools cannot claim readOnlyHint; commerce-shaped tools require humanConfirmationHint and can never autosubmit), and `evaluateWebMcpPretool` returns PreToolUse-shaped verdicts for agents invoking page-exposed tools (deny agent-driven commerce, warn on mutations, allow reads). Also excluded from the tarball.
   - `tests/webmcp-governance.test.js` (`npm run test:webmcp`, wired into the suite) — validator semantics plus page-wiring proofs: script parses, registers only read-only tools, never uses toolautosubmit, both pages load it and carry the `WebMCP-ready` marker (which `scripts/revenue-status.js` already checks for), and the payment form carries no tool attributes.
@@ -720,7 +2914,6 @@
 
 - 1514284: Bound dashboard JSONL reads, CLI progress for operator commands, and pack the
   runtime helpers the published CLI/server actually need.
-
   - Tail-cap feedback/memory JSONL so hosted `/v1/dashboard` survives large volumes
   - Map size/heap failures to HTTP 503 instead of misleading 400 invalid-query
   - Spinner/step progress for `thumbgate dashboard`, `cfo`, and `north-star`
@@ -748,7 +2941,6 @@
   pattern gate — auto-promoted rules sat at `lastFiredAt: null` forever. The same
   failure class that filed on 2026-06-06 (agent cold-emailed without review)
   recurred 2026-08-04 because a prose force-gate could not match any tool call.
-
   - Multi-surface matching: tool name + command + light endpoint fields
   - First-class `outbound-email-send` hard block in default policy (draft tools allowed)
   - force-promote derives matchable surfaces for email/force-push; refuses inert prose
@@ -784,7 +2976,6 @@
   Two independent defects made the guard deny work that cannot spend anything.
   Because the hook is registered with a match-everything pattern, this affected
   every project on the machine, not just this one.
-
   1. The commerce-path matcher allowed a bare-word alternation, so any payload
      merely CONTAINING one of its tokens anywhere was denied regardless of
      context. Confirmed live: a Python docstring in an unrelated repository was
@@ -938,7 +3129,6 @@
   Six runtime scripts gated on `ANTHROPIC_API_KEY` — `cross-encoder-reranker`, `eval-rag`, `self-distill-agent`, `secret-scanner`, `tool-registry`, `llm-client` — and every one degraded to heuristics **silently** when it was absent. `isAvailable()` was literally `Boolean(process.env.ANTHROPIC_API_KEY)`, so an operator paying for GLM or Kimi through a local gateway got the heuristic path with no indication the model tier was never consulted.
 
   `llm-client` now falls back to any OpenAI-compatible endpoint (LiteLLM, vLLM, Ollama `/v1`, LM Studio) when no Anthropic client is available:
-
   - `THUMBGATE_LLM_GATEWAY_URL` — enables the provider. Unset means no gateway; a published install never calls localhost because a port is open.
   - `THUMBGATE_LLM_GATEWAY_MODEL` — defaults to `glm-5.2`.
   - `THUMBGATE_LLM_GATEWAY_TOKEN` — optional; local gateways usually need none. Read at call time, never retained.
@@ -946,7 +3136,6 @@
   `describeInferenceAvailability()` reports **which** provider is live (`anthropic` / `gateway` / `none`, with a reason), so callers can report an honest scoring mode instead of inferring from a key's presence.
 
   **Reasoning-model handling.** Models like GLM and Kimi split the response: `reasoning_content` holds the scratchpad, `content` holds the answer. Two empty-content cases that must not be conflated:
-
   - `finish_reason: 'length'` — truncated mid-reasoning, the answer does not exist yet. Returns `null` so the caller falls back deterministically. Returning the scratchpad here would hand it confident-looking garbage.
   - `finish_reason: 'stop'` — the model finished but emitted everything in the reasoning channel; that text is the answer.
 
@@ -965,7 +3154,6 @@
 - f724721: Ratchet against capability modules that ship with no caller.
 
   On 2026-07-31 three separate components turned out to be well-written, fully tested, named after a capability — and wired to nothing:
-
   - `auto-promote-gates.js` promoted gates whose match pattern was a tag string, so they could never fire. The suite asserted promotion _happened_, never that the gate _enforced_.
   - `judge-reward-function.js` (408 lines of LLM-as-a-Judge) has `buildCompositeReward` called only from its own test, and nothing injects a judge function — so its scoring mode is permanently `deterministic_only`.
   - `cross-encoder-reranker.js` is named for a cross-encoder but is an LLM reranker gated on `ANTHROPIC_API_KEY`, silently falling back to heuristics when the key is absent.
@@ -1105,7 +3293,6 @@
   Snapshots cover the small irreplaceable files only, deliberately skipping `runtime/`
   (reinstallable from npm) and `logs/` (bulky, low value). Two behaviours matter as much as the
   copying:
-
   - `--verify` exits **non-zero** when there is no snapshot or the newest is stale, so "no
     backup" is a failure rather than silence.
   - An **empty snapshot is refused** rather than recorded. A snapshot holding nothing looks like
@@ -1116,7 +3303,6 @@
   restore → content round-trips.
 
   Also in this change:
-
   - **`docs/INCIDENT-HOTFIX.md`** — documents `THUMBGATE_HOTFIX_BYPASS=1`, which was previously
     discoverable only by reading `bin/cli.js`. Documented accurately: it is a _scoped_ bypass,
     not a kill switch, because `runHardFloor()` still runs first. Also covers the failure mode
@@ -1137,7 +3323,6 @@
 
   Following the eval-engineering argument that production traces, not invented examples, are the
   source of good evals:
-
   - **`npm run eval:mine`** distills `audit-trail.jsonl` into
     `evals/gate-decisions.golden.jsonl` — 60 distinct real commands across 12 gates, redacted.
   - **`npm run eval:baseline`** records the current engine's verdict for each.
@@ -1172,7 +3357,6 @@
 
 - Harden production AI architecture across RAG, agent tools, multi-agent
   workflows, MCP, and monitoring:
-
   - fail closed on deterministic RAG recall, precision, case-count, and
     per-case regression thresholds;
   - reject transcript pollution and enforce optional four-field memory scope;
@@ -1286,7 +3470,6 @@
   common words blocked **every** action, regardless of what that action was.
 
   Three changes:
-
   - Match against the VALUES only. Key names can no longer contribute a hit, and the callers
     that pass a raw object (`context-manager`) or a plain command string are handled uniformly.
   - Match whole words instead of raw substrings, so `app` no longer hits `apps/`,
@@ -1306,7 +3489,6 @@
   `greptile-apps`, the latter running executable repros against real git). All five were real,
   all introduced by the pathspec-scoping work in this same PR, and each produced **wrong gate
   decisions** rather than merely wrong reporting.
-
   1. **Pathspec resolved against the repo root instead of the shell's working directory.**
      With `cwd=/repo/src`, `git add a.js` stages `src/a.js` but was reported as `a.js`, so
      task-scope and protected-file gates evaluated a path that does not exist — a protected
@@ -1474,7 +3656,6 @@
 - [#2611](https://github.com/IgorGanapolsky/ThumbGate/pull/2611) [`2f45fb6`](https://github.com/IgorGanapolsky/ThumbGate/commit/2f45fb63e48675714bf2dff4d382456b2964950c) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add five discoverable `/thumbgate-*` slash-commands that surface ThumbGate's core enforcement value in the agent command palette — the same distribution lever that took GSD (get-shit-done) to 64k stars by exposing 67 browsable `/gsd-*` commands, while ThumbGate's value sat hidden behind MCP tools nobody browses.
 
   The commands ship in `.claude/commands/` and are installed into every agent's palette (`.claude`, `.gemini`, `.antigravitycli`) by `thumbgate init`:
-
   - `/thumbgate-guard` — turn the last agent mistake into a hard prevention rule (wraps `capture_feedback` + the `thumbgate force-gate` force-promote path).
   - `/thumbgate-rules` — list the active prevention rules + lessons guarding this repo (wraps `prevention_rules`, `get_reliability_rules`, `search_lessons`).
   - `/thumbgate-blocked` — show what's actually been blocked: gate stats + enforcement matrix (wraps `gate_stats`, `enforcement_matrix`).
@@ -1506,7 +3687,6 @@
 - [#2553](https://github.com/IgorGanapolsky/ThumbGate/pull/2553) [`103b222`](https://github.com/IgorGanapolsky/ThumbGate/commit/103b2225a606564c5617ef1d9644a7a186bbd68e) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add a canonical agentic web governance guide, homepage/Learn-hub links, and AI-readable context updates so ThumbGate can own the bot-majority promotion narrative while routing buyers toward pre-action checks.
 
 - [#2779](https://github.com/IgorGanapolsky/ThumbGate/pull/2779) [`4713f53`](https://github.com/IgorGanapolsky/ThumbGate/commit/4713f53ca4a0a0956f7f852e8c615b404a1767e4) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Ship all runtime files in the npm bundle and self-protect ThumbGate's own governance files.
-
   - Adds a pack-integrity test that fails if any runtime `require()` reachable from the shipped entrypoints is missing from the tarball — the class of bug that broke 1.27.19 (missing `feedback-sanitizer.js` crashed the prompt hook for every user).
   - Adds `scripts/self-protection.js`: edits to ThumbGate's own kill-switch files (`.claude/settings.json`, hook scripts, `config/gates/**`) now WARN by default and hard-block under `THUMBGATE_STRICT_ENFORCEMENT=1`, with a `THUMBGATE_ALLOW_SELF_EDIT=1` escape hatch that preserves the repair path.
 
@@ -1575,7 +3755,6 @@
 - [#2570](https://github.com/IgorGanapolsky/ThumbGate/pull/2570) [`c1b8653`](https://github.com/IgorGanapolsky/ThumbGate/commit/c1b8653f85535538033be9a3165677621e9da635) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Wave 7 of the post-Reddit credibility cleanup: removes 13 docs/ root launch-theater markdown files (REDDIT*GTM_PLAYBOOK, MAY_2026_REVENUE_MACHINE, MONETIZATION_EXEC_SUMMARY, X_AUTOMATION*\*, etc.) that read as bot-farmed AI-output. Updates VERIFICATION_EVIDENCE.md and tests/version-metadata.test.js so nothing breaks.
 
 - [#2787](https://github.com/IgorGanapolsky/ThumbGate/pull/2787) [`0329cee`](https://github.com/IgorGanapolsky/ThumbGate/commit/0329cee08ac0f1cf2792d230eb10b73dcec90daf) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Documentation + landing-page truthfulness audit: align all public copy and docs with the product's real behavior.
-
   - Enforcement: reworded ~300 claims across README, landing page, all `learn/`, `guides/`, `compare/` pages, and docs from false "physically blocks / cannot bypass / fails closed / blocks every repeat" to the accurate warn-by-default posture — ThumbGate flags and logs by default, hard-blocks only the catastrophic classes (secret exfiltration, destructive deletes, supply-chain) by default, and hard-blocks every rule under `THUMBGATE_STRICT_ENFORCEMENT=1`. "block" language retained only where true (catastrophic classes / strict mode).
   - Removed the unrelated Pretix/Hilltown Media Stripe-Connect consulting content from all public surfaces (meta, JSON-LD, about, learn, llms.txt) and deleted the Pretix case-study page.
   - Fixed the false free-tier "5-rule cap" → 3 (the canonical, test-enforced number); removed the fabricated "Most popular" badge; corrected internal docs that claimed "$20 booked revenue / first-dollar crossed" to the true 0 external customers.
@@ -1665,7 +3844,6 @@
 - [#2735](https://github.com/IgorGanapolsky/ThumbGate/pull/2735) [`11585b4`](https://github.com/IgorGanapolsky/ThumbGate/commit/11585b41f2ac5e15c873652eeda1a1f84df39dc9) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Never block read-only observability tools on the pending PR-thread-resolution gate. After any PR-branch commit, the gate previously denied every subsequent tool call — including pure reads like `get_business_metrics`, `dashboard`, and `describe_semantic_entity` — with "a git commit was made on a PR branch." That blinded operators to their own revenue/metrics mid-PR while doing nothing for safety (a read cannot advance a readiness claim or mutate state). Read-only tools (sourced from the canonical `readonly` MCP profile) are now exempt; mutating tools and file edits stay gated.
 
 - [#2560](https://github.com/IgorGanapolsky/ThumbGate/pull/2560) [`26a9752`](https://github.com/IgorGanapolsky/ThumbGate/commit/26a9752ac551965f9cf98bd50891993d1632d1d4) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Remove internal AI-orchestration files from the public repo after they were called out on Reddit r/devops on 2026-06-06 as "vibe-coded" / bot-like:
-
   - `.claude/implementation-notes/` — internal decision/postmortem docs leaking founder sentiment + revenue state
   - `.claude/ralph/ATTEMPTS.md` — task list including "ready-to-post for Reddit, HN, Discord"
   - `.github/workflows/ralph-*.yml` + `social-engagement-hourly.yml` — hourly social-posting cadence evidence
@@ -1795,7 +3973,6 @@
   paragraphs — so "how many gates are activated today?" and "what mistakes were
   blocked today?" both returned the same `Active gates: N. Blocked: M.` line.
   Two underlying bugs:
-
   1. Classifier order — `/block/` hijacked "what **mistakes were blocked** today" into
      the gates topic. Feedback-specific words ("mistake", "lesson", "feedback",
      "thumbs", "negative", "positive", "wins", "what went wrong") now run FIRST.
@@ -1806,7 +3983,6 @@
      window, instead of a canned all-time count.
 
   Examples that now answer distinctly (all still local, no cloud):
-
   - "how many mistakes today?" → `Feedback today: 3 (1 positive, 2 negative).`
   - "what mistakes today?" → enumerated list of today's negative contexts.
   - "show me wins this week" → enumerated list of positive entries from 7d.
@@ -1886,7 +4062,6 @@
 
   The landing page made buyers infer plan differences from long cards, still sold a
   retired Team tier, and the README contradicted the enforced free-tier limits.
-
   - **Landing page comparison matrix** — adds an at-a-glance Free / Pro / Enterprise
     table to `public/index.html` so buyers see plan differences without parsing cards.
   - **Free / Pro / Enterprise** — retires the Team tier across the primary buyer
@@ -1935,7 +4110,6 @@
   The 2026-06-03 hotfix bypassed ALL enforcement by default (gate-check approved every
   action, shipped to npm), so the firewall never fired. Restored with an honest posture
   (CEO decision 2026-06-04):
-
   - `bin/cli.js`: the blanket bypass is now an explicit escape hatch only
     (`THUMBGATE_HOTFIX_BYPASS=1`); enforcement runs by default.
   - `gates-engine.js` `applyEnforcementPosture`: WARN + AUDIT by default — every gate still
@@ -1980,7 +4154,6 @@
   `npx thumbgate brain [--write] [--json] [--limit=N]` consolidates ThumbGate's institutional memory — captured lessons, prevention rules, active gates, and the project's agent-instruction files — into a single, **deterministic**, versioned artifact a coding agent should read _before_ acting. `--write` saves it to `.thumbgate/BRAIN.md` (commit it; point `CLAUDE.md`/`AGENTS.md` at it so every Claude Code, Codex, Cursor, or Gemini CLI session boots with the repo's memory loaded). Composes the existing `explore-subcommands` primitives — no new runtime dependencies. Registered in the command schema and `help all`; covered by 4 new CLI tests. Also adds a README "Context Brain" section and an AEO article (`docs/articles/context-brain-for-coding-agents.md`).
 
 - [#2449](https://github.com/IgorGanapolsky/ThumbGate/pull/2449) [`9798ac2`](https://github.com/IgorGanapolsky/ThumbGate/commit/9798ac2b424e7d42d70d37b672ac2daf077535b0) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add **"Chat with your data"** to the local dashboard. A new chat panel lets you ask natural-language questions about this install's captured ThumbGate data — your lessons, mistakes, and prevention rules — and get answers grounded _only_ in your retrieved data (RAG), with cited sources.
-
   - New `scripts/dashboard-chat.js`: retrieves the most relevant lessons for the question and asks Gemini to answer using only that context (no hallucinated facts; cites lesson numbers).
   - New `POST /v1/chat` endpoint in the API server.
   - Chat panel in `public/dashboard.html` (input + cited answers).
@@ -1995,7 +4168,6 @@
   Previously the consent-screen `api_key` was stored as the token's bound key but never
   validated, so any client completing dynamic registration + PKCE received a working token
   and could execute `/mcp` tools (including write tools) against shared server state.
-
   - **Authorize now validates the key.** When ThumbGate keys are configured (production),
     the consent key must match a configured admin / operator / reviewer key, or the
     request is rejected (`access_denied`). In insecure/dev mode (no keys configured) any
@@ -2011,7 +4183,6 @@
   the hosted /mcp endpoint was previously discovery-only (it listed tools but executed
   none, returning -32601). This adds the complete authorization flow AND wires
   authenticated tool execution over HTTP.
-
   - `scripts/mcp-oauth.js` — RFC 9728/8414 metadata, RFC 7591 dynamic client
     registration, RFC 7636 PKCE-S256 auth-code grant, RFC 8707 resource-indicator +
     token audience validation, token issue/validate with TTLs. 11 unit tests.
@@ -2038,7 +4209,6 @@
 
   `revenueForecast` gains (purely additive — the existing `predictedBookedRevenueCents`,
   `confidence`, and `band` are unchanged, so dashboards/tests keep working):
-
   - `range: { lowCents, expectedCents, highCents }` — booked-revenue at the 90% credible bounds.
   - `rateCredibleInterval: { lower, expected, upper, level, basis, sampleSize }` — the
     posterior interval on the conversion rate and which funnel path it used
@@ -2061,7 +4231,6 @@
   This surfaces past mistakes that share no keywords with the current action
   (paraphrase / synonym / different file path) — recall lexical matching cannot give —
   so agents are warned about semantically-related failures before executing.
-
   - New `scripts/lesson-embedding-index.js`: cached dense index (vectors keyed by
     `id + sha256(text)`, persisted to `lesson-embeddings.json`; only the query is embedded
     per call, only new/changed lessons re-embed). Reuses `vector-store.embed`
@@ -2082,7 +4251,6 @@
   never got the benefit.
 
   Flipped to default-ON. Opt out via:
-
   - `THUMBGATE_SILENT_FAILURE_CLUSTERING=0` (or `false` / `off` / `no`)
   - `NODE_ENV=test` (auto-opted-out so test runs stay deterministic)
 
@@ -2104,7 +4272,6 @@
 - [#2420](https://github.com/IgorGanapolsky/ThumbGate/pull/2420) [`f9451e5`](https://github.com/IgorGanapolsky/ThumbGate/commit/f9451e53b42c9d94001b014ebd3895910f10caab) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Action-loop instrumentation: surface repeat-attempt prevention, detect no-op/redundant actions, and pair tracked actions with their outcomes.
 
   Three pure public-shell intelligence modules (no Core dependency) wired into the existing gate/feedback/context pipeline:
-
   1. **repeat-metric** (`scripts/repeat-metric.js`) — exposes the "repeat-attempts blocked before execution" metric (the count of pre-action gate fires that stopped a tool call the agent had already been blocked on). Reads `gates-engine.loadStats()` and surfaces a `repeat` sub-key through `gate_stats` (MCP) and `/v1/dashboard` (HTTP) without disk writes. Mostly exposes data ThumbGate already collects.
 
   2. **noop-detect** (`scripts/noop-detect.js` + `detect_noop` tool) — hashes an action's pre/post state (file diff, command exit code + output hash) and flags when an action did not change state or is identical to a prior attempt in the session. Normalizes volatile fields (ISO timestamps, epoch ints, hex/uuid blobs, ANSI codes, trailing whitespace) and guards partial-write truncation. Plugs a `repeatSignal` flag into `track_action`.
@@ -2116,13 +4283,11 @@
 - [#2447](https://github.com/IgorGanapolsky/ThumbGate/pull/2447) [`9e6f1ce`](https://github.com/IgorGanapolsky/ThumbGate/commit/9e6f1ce5096471d11ba6e000e31cbe627cafdb9d) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add a public Agentic.ai ownership verification route so ThumbGate can be submitted to the Agentic.ai directory and measured with UTM-tagged referral traffic.
 
 - [#2372](https://github.com/IgorGanapolsky/ThumbGate/pull/2372) [`3156075`](https://github.com/IgorGanapolsky/ThumbGate/commit/315607534758b2c30dcc3e31335f270dd29ee0ea) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - site: /ai-malpractice-prevention — two updates from the GT call
-
   1. **New hero callout for BigLaw firms without a public-facing chatbot.** Most BigLaw doesn't take intake through a chatbot, but associates already use Claude/Cursor/Codex on real matters. The relevant risk surface is internal AI use. ThumbGate produces a searchable audit log + RAG of every gated detection — queryable by ethics, risk, and innovation owners. Conflicts DB and document systems stay where they are; we instrument what the agents inside the firm are about to do.
 
   2. **Conflict Gate demo reframed.** Copy now makes explicit the gate queries the firm's existing conflicts DB (Intapp Open, IntelliPlan, Aderant, or custom) in production — not a vendor-hosted list. The sample list shown is illustrative only. Removes a procurement objection from buyers with 10k+ row adverse databases.
 
 - [#2373](https://github.com/IgorGanapolsky/ThumbGate/pull/2373) [`f9a11b4`](https://github.com/IgorGanapolsky/ThumbGate/commit/f9a11b49b67369c2579138fde070cbb8c2b51c26) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - site: BigLaw conversion clarity — two pages, three new procurement-defensible blocks
-
   - `/ai-malpractice-prevention` recommended-pilot section now includes three color-coded blocks: "What you walk away with" (audit log + RAG of every gated detection), "What we don't claim" (pre-SOC2, no hallucination indemnity, local-first), "What you bring" (one owner, one workflow, your approved disclaimer, read-only conflicts DB access). Pre-empts procurement objections without overpromising.
   - `/compare/anthropic-claude-for-legal` hero now carries the same BigLaw-internal-AI callout the malpractice page added — anyone landing from the Claude-for-Legal comparison sees the no-public-chatbot framing without needing to navigate.
 
@@ -2130,7 +4295,6 @@
 
   ThumbGate already runs as a working remote MCP server (https://thumbgate.ai/mcp),
   but it wasn't listed in the MCP Registry — the publish workflow had been failing.
-
   - `.github/workflows/mcp-registry-publish.yml`: bump `mcp-publisher` v1.5.0 → v1.7.9
     (v1.5.0 requested the old OIDC audience `mcp-registry`; the registry now requires
     `https://registry.modelcontextprotocol.io` and 401s the old one). Add a step that
@@ -2148,7 +4312,6 @@
 - [#2447](https://github.com/IgorGanapolsky/ThumbGate/pull/2447) [`169b894`](https://github.com/IgorGanapolsky/ThumbGate/commit/169b8944885442518283eac2279d4946771edee5) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Tighten the Codex plugin listing around the repeat-blocking thumbs-down workflow and keep CLI-first install guidance ahead of the portable zip bundle.
 
 - [#2410](https://github.com/IgorGanapolsky/ThumbGate/pull/2410) [`a6a640b`](https://github.com/IgorGanapolsky/ThumbGate/commit/a6a640b9657f8d85e0653f89e4ccc32bf8b70d28) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - fix(connector): resolve the two 404s blocking the Claude Connectors Directory submission
-
   - Add a `/docs/connectors` route — the `resource_documentation` URL advertised by `/.well-known/oauth-protected-resource`. It documents the remote MCP connect URL, the OAuth 2.1 (PKCE, S256-only, RFC 8707 audience-bound) flow, the available tool groups, and the read-only reviewer credential. Previously 404.
   - Add `public/favicon.ico` (4-size 16/32/48/64 ICO minted from the 512px brand icon). The `/favicon.ico` handler already served `PUBLIC_DIR/favicon.ico`; only the asset was missing. The directory requires favicon verification. `favicon.ico` is not in npm `files[]`, so the public-bundle-ratchet baseline is unchanged.
 
@@ -2163,7 +4326,6 @@
   Also: (1) fixes a ReDoS (polynomial regex) in the chmod credential-hardening check by replacing the ambiguous-whitespace regex with a linear token scan; (2) adds a **gate escape hatch** — edits that only touch the gate's own config (`~/.claude/settings*.json`, `~/.thumbgate/*.json`) are never blocked by a task scope, so a stale/misconfigured scope can never trap the user inside the gate's own settings.
 
 - [#2454](https://github.com/IgorGanapolsky/ThumbGate/pull/2454) [`6a21530`](https://github.com/IgorGanapolsky/ThumbGate/commit/6a2153016314c0f83b09151adac52678a156bb74) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Two pre-action gate fixes that were unblocking legitimate coding-agent work:
-
   1. **memory-high-risk gate exempts credential-hardening chmod** — `chmod 600` on a credential path (e.g. `~/.resume_secrets/key.json`, `~/.ssh/id_*`) is a hardening (safety) action. It was being hard-denied by `memory-high-risk-default-deny` when recurring negative memory matched. The `isSafeLocalCredentialHardeningCommand` exemption (already guarding the permission-change-approval gate) now also guards the memory gate.
 
   2. **task-scope rebases absolute allowedPaths to repo-relative** — affected files are compared repo-relative, so an absolute `allowedPath` silently never matched (no-op scope). `setTaskScope` now rebases absolute globs under `repoPath` to their repo-relative form; the repoPath itself collapses to `**`. Relative globs and globs outside repoPath are unchanged (monotonic — can't regress a working scope).
@@ -2171,7 +4333,6 @@
 - [#2447](https://github.com/IgorGanapolsky/ThumbGate/pull/2447) [`948f7bd`](https://github.com/IgorGanapolsky/ThumbGate/commit/948f7bd5d537835ecacda1f2f8505c8a9b9cc3dc) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Fix Codex CI blockers by restoring the literal Local Pro dashboard bootstrap message and replacing risky `gh api` PR-create regex detection with bounded token parsing.
 
 - [#2431](https://github.com/IgorGanapolsky/ThumbGate/pull/2431) [`d4d365c`](https://github.com/IgorGanapolsky/ThumbGate/commit/d4d365c1265cce725ca0ba0b39483940e2fb48a6) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Enterprise GCP / Dialogflow CX guardrails add-on (`adapters/gcp/`).
-
   - **DFCX webhook gate** — routes a Dialogflow CX fulfillment request through the pre-action gate engine (`evaluateGates`) plus same-session repeat detection before the side-effect (DB/CRM/billing) runs; returns allow or a safe block response.
   - **Cloud Run / Functions entrypoint** — drop-in proxy that forwards allowed turns to the customer's existing fulfillment URL.
   - **Vertex / Gemini scorer** — fetch-based (no SDK) client so ThumbGate scoring can run on Google models inside the customer's GCP tenant.
@@ -2197,7 +4358,6 @@
   claims beyond existing capabilities.
 
 - [#2401](https://github.com/IgorGanapolsky/ThumbGate/pull/2401) [`1305cb3`](https://github.com/IgorGanapolsky/ThumbGate/commit/1305cb3da37ff4602179dea7ccdabbfd0e600bec) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Harden the MCP OAuth authorization server:
-
   - **Bound the in-memory store** (FIFO eviction on clients/codes/tokens) so
     anonymous calls to /oauth/register and /oauth/authorize cannot exhaust memory.
   - **Enforce the MCP redirect_uri rule** — the MCP authorization spec requires all
@@ -2213,7 +4373,6 @@
   (`getServerCardTools`) served all 82 tools with **no `title` and no
   `readOnlyHint`/`destructiveHint`** — the [#1](https://github.com/IgorGanapolsky/ThumbGate/issues/1) Claude Connectors Directory rejection
   cause, and missing safety hints for every MCP client.
-
   - `tool-registry.js`: normalize every tool at export to carry a human-readable
     `title` (humanized from the name) plus an annotation (`title` + the
     readOnly/destructive hint; un-hinted tools default conservatively to
@@ -2231,7 +4390,6 @@
 - [#2453](https://github.com/IgorGanapolsky/ThumbGate/pull/2453) [`a133283`](https://github.com/IgorGanapolsky/ThumbGate/commit/a13328369f36a6b918bb1e0769ea8131c75e143e) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Positioning: sharpen messaging to emphasize ThumbGate as the local-first firewall for AI coding agents, differentiating on deployment model (runs in the PreToolUse hook on the developer's machine) and shipped-today coding-agent coverage rather than enterprise governance. Updates the homepage hero lede, README intro, and adds a pricing FAQ ("Why not just use an enterprise AI control plane?"). Demotes the enterprise/regulated-industry framing to a secondary use case.
 
 - [#2393](https://github.com/IgorGanapolsky/ThumbGate/pull/2393) [`2409293`](https://github.com/IgorGanapolsky/ThumbGate/commit/2409293d4feac7778891219af54eb3fbbbbc259a) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - README + npm metadata accuracy pass.
-
   - Replace the third-party named-executive testimonial (an unverifiable implied
     endorsement) with a verifiable, ownable credibility line: the value prop plus the
     MCP Registry listing + one-line Claude connector.
@@ -2245,7 +4403,6 @@
   Closes a repeatable-skill gap the CEO called out tonight: cloud Claude Code sessions and the bootstrap probe were repeatedly reporting "hosted billing summary returned 401" as if it were news, because `node scripts/revenue-status.js` run from a container without `THUMBGATE_OPERATOR_KEY` always hits 401 and the agent kept treating that as a blocker instead of the expected posture.
 
   The wrapper handles three branches in one place:
-
   1. **Fresh operator key configured** (env OR `~/.config/thumbgate/operator.json`) → runs the canonical `scripts/revenue-status.js` pipeline, exits with its code.
   2. **Stale operator key** (file exists OR env var set, but the pipeline falls back to `Source: local-fallback` because the key no longer authenticates against Railway after a rotation) → runs the pipeline, then prints a loud `WARNING — configured operator key authenticated against the LOCAL fallback` block with the exact fix (`node bin/cli.js billing:setup` on the CEO's local machine). Detected by grepping the captured pipeline output for `Source: local-fallback` or `Hosted summary working: no`.
   3. **No operator key AND shell looks cloudy** (`$CI`, `$CODESPACES`, `$GITHUB_ACTIONS`, `$CLAUDE_CODE_REMOTE`, or `/home/user/...` on Linux container) → prints a one-paragraph "revenue truth is a local operation by design, run from your own machine, do NOT paste the key here" message and exits **`0`**. Exiting 0 is deliberate: cloud sessions hitting this case is the _expected_ posture, not a bug to alarm about.
@@ -2253,7 +4410,6 @@
   Refuses to accept the operator key as a CLI argument (exits `64`). Pasting on the command line would leak to shell history; pasting into the Claude transcript would leak to model context. Per CLAUDE.md hard-block rule [#2](https://github.com/IgorGanapolsky/ThumbGate/issues/2).
 
   Ships with:
-
   - `bin/revenue-truth.sh` (executable, no argv acceptance)
   - `npm run revenue:truth` alias in `package.json`
   - Troubleshooting block appended to `.claude/skills/revenue-truth/SKILL.md` documenting the three branches + the anti-pattern this exists to prevent (an agent reporting 401 as news across multiple turns).
@@ -2261,7 +4417,6 @@
   Smoke-tested in this container: stale-key branch fires the WARNING block correctly. Argv-refusal branch exits 64. Operator key in this container is intentionally stale (Railway rotated; container's `operator.json` still has the old value), and the wrapper now surfaces that loudly instead of silently letting another session conclude "we have no traffic."
 
 - [#2396](https://github.com/IgorGanapolsky/ThumbGate/pull/2396) [`9bb451d`](https://github.com/IgorGanapolsky/ThumbGate/commit/9bb451dce545b04356c3092a4cc6e8247662c4cf) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - ThumbGate v1.25.0 Upgrade:
-
   - Stateful Sequence Gating (hardware-wired Ralph Loop)
   - Knowledge Entropy Gating (RAG signal conflict detection)
   - Hardened Slopsquat Guard (supply-chain protection)
@@ -2269,13 +4424,11 @@
   - Global Ecosystem Synchronization
 
 - [#2411](https://github.com/IgorGanapolsky/ThumbGate/pull/2411) [`d824493`](https://github.com/IgorGanapolsky/ThumbGate/commit/d8244934cd9c7419010c121c88ed414e84684f2d) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - ThumbGate v1.26.0 Upgrade:
-
   - Adaptive Temperature Gating in Thompson Sampling.
   - Proactive Ground Truth Verification in Hallucination Detector.
   - Entropy-Aware Context Assembly.
 
 - [#2414](https://github.com/IgorGanapolsky/ThumbGate/pull/2414) [`49e474d`](https://github.com/IgorGanapolsky/ThumbGate/commit/49e474dd05d6624cdd2126346b58fb8c22088ea7) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - ThumbGate v1.26.0 Release:
-
   - Top-P Nucleus Gating (eliminate knowledge slop)
   - Knowledge Entropy Scoring (logit-inspired conflict detection)
   - Stateful Sequence Governance (Ralph Loop hardware-wired)
@@ -2319,7 +4472,6 @@
 - c85fae2: site: `/ai-malpractice-prevention` hero — feedback-loop callout + jump-link to live demos (last-mile Greenberg Traurig polish)
 
   Two surgical hero-section edits before tomorrow's 2026-05-28 3pm Greenberg Traurig pilot meeting, surfaced by a critical audit just before the demo:
-
   1. **Feedback-loop callout in the hero** — pre-empts misreading ThumbGate as a static rule engine. Cyan-bordered single-paragraph callout under the `lead` paragraph: _"The gate learns from your attorneys. Every 👍/👎 an attorney logs on an AI answer becomes a lesson in your firm's local DB. Recurring patterns promote to deterministic rules. The next time a similar action is proposed, the rule fires before any human is asked to approve."_ Links to `/learn/feedback-loop-vs-decision-layer` (shipped earlier tonight) for the full mechanism. Surfaces the CEO's full-loop scope correction directly on the highest-priority demo page where Matt will actually start.
 
   2. **"Try the live gates →" jump-link in the hero CTAs row** — anchored to `#live-gate-demos` (the three interactive UPL / Conflict / Egress gates at the bottom of the 9-section page). Eliminates a 2-3 second mid-demo scroll-fumble: Igor can click straight from the hero to the demos when Matt's attention is freshest, without scrolling through 8 sections of pilot-design narrative.
@@ -2334,9 +4486,7 @@
   The CEO called out tonight that every session resume shows the same multi-line `Hosted billing summary returned 401` / `operator key on this machine does not match` / `local operational billing summary is unavailable` Gaps block, even after I shipped `bin/revenue-truth.sh` (PR #2359) earlier. **PR #2359 shipped the wrapper at the wrong path** — the SessionStart hook calls `.claude/scripts/session-bootstrap/revenue-truth.sh`, not `bin/revenue-truth.sh`. Even if #2359 had merged, the bootstrap would still nag.
 
   This PR fixes the actual file the hook calls. After running the canonical `scripts/revenue-status.js` pipeline, it detects the stale-key case (output contains `Source: local-fallback` or `Hosted summary working: no`) and:
-
   1. Filters out the four noisy `Gaps:` lines that re-derive the 401 every session:
-
      - `- spawnSync gh ENOENT` (gh CLI absent — expected in cloud containers)
      - `- Hosted billing summary today returned 401`
      - `- Hosted billing summary rejected credentials (HTTP 401) …`
@@ -2358,7 +4508,6 @@
   This is the most likely _"what about Anthropic's legal product?"_ question Matt Beekhuizen could raise at tomorrow's Greenberg Traurig pilot meeting. The page closes that gap with the honest framing: **Anthropic generates the legal action; ThumbGate learns from the attorney and gates the action.**
 
   Critically, this page leads with **ThumbGate's full feedback-to-enforcement loop**, not just the PreToolUse endpoint:
-
   1. **Capture** — attorney 👍/👎 on any AI answer (Claude for Legal draft, Cowork summary, conflict-check action, research citation)
   2. **Memory** — feedback record lands in local lesson DB (SQLite + LanceDB), wins/mistakes/edge cases all stored, vector-searchable
   3. **Rule promotion** — recurring 👎 patterns become deterministic prevention rules via Thompson Sampling; wins reinforce preferred routing
@@ -2367,7 +4516,6 @@
   The loop is the product. The hook is the endpoint. This page is the first compare/\* page to lead with that framing explicitly — corrects a scope-narrowing pattern caught by the CEO in review.
 
   Ships:
-
   - `public/compare/anthropic-claude-for-legal.html` (~24 KB): 8-row scope comparison, dedicated "full ThumbGate loop" section, shared-architectural-insight section citing Anthropic's own published containment as endorsement of the deterministic-runtime-gate posture, dual-deploy story, 5 FAQ entries, 3 verified citations in schema.org. Sitemap priority **0.9** (same tier as `/ai-malpractice-prevention`) — this is a vertical-flagship comparison.
   - `src/api/server.js`: sitemap entry at priority 0.9.
   - `public/compare/{anthropic-containment,bumblebee,claude-code-hooks,oak-and-sparrow-gatekeeper,arcjet}.html`: each adds a related-card pointing at the new page.
@@ -2382,7 +4530,6 @@
   That architecture is concretely published, citation-grade, and stops at the Anthropic product boundary. ThumbGate runs the same model at the IDE-agent layer where Anthropic's sandbox does not reach: Cursor, OpenAI Codex CLI, Google Gemini CLI, Sourcegraph Amp, Cline, OpenCode, Claude Desktop.
 
   Ships:
-
   - `public/compare/anthropic-containment.html` (~14 KB): comparison page in the existing `/compare/bumblebee` and `/compare/claude-code-hooks` style. Maps each of Anthropic's 5 published layers to where ThumbGate fits. Quotes their published architectural lessons verbatim (with attribution). `TechArticle` + `FAQPage` schema.org markup for LLM citation. Three "pick X for" guidance sections.
   - `tests/public-static-assets.test.js`: regression test for the route and schema-markup invariants.
 
@@ -2413,7 +4560,6 @@
   Bumblebee answers a discovery question (what is installed). ThumbGate answers an enforcement question (what should the installed agent be allowed to do). Same supply-chain category, different halves of the answer. The two compose cleanly with zero overlap.
 
   This page positions ThumbGate as the runtime-enforcement complement to Bumblebee's static inventory:
-
   - 9-row side-by-side feature table covering scope, timing, coverage, blocking, output format, distribution, platforms, license, and authorship.
   - Three "pick X for" sections that recommend installing both.
   - Integration story: how Bumblebee's NDJSON output can seed ThumbGate's agent-manager inventory + auto-generate gates from CVE-flagged components.
@@ -2425,7 +4571,6 @@
 - f09f882: site: head-to-head comparison page `/compare/claude-code-hooks`
 
   karanb192/claude-code-hooks currently ranks #1 on the buyer query "Claude Code safety pre-tool-use hooks npm package" — the exact query an npm/GitHub user searches before they discover ThumbGate. This PR ships a fair, fact-based comparison page that explains the scope difference (their local shell scripts vs our hosted sync + adapter matrix + dashboard) and links honestly to their repo.
-
   - `public/compare/claude-code-hooks.html`: full comparison page in the same style as the existing `/compare/heidi`, `/compare/mem0`, `/compare/speclock` pages. TechArticle + FAQPage schema.org markup so Perplexity/ChatGPT/Claude/Gemini can cite it. Honest framing — credits karanb192 explicitly and recommends installing both for the seed library.
   - `src/api/server.js`: sitemap entry added at priority 0.85.
   - `tests/public-static-assets.test.js`: regression tests for the route + sitemap inclusion.
@@ -2437,14 +4582,12 @@
   Joshua Johosky / Oak & Sparrow Systems Enterprise launched **Gatekeeper** publicly the week of 2026-05-25 — a browser-boundary input gate that blocks employees from leaking regulated data into commercial AI systems (ChatGPT, Microsoft Copilot, Google Gemini). 93 deontic rules harvested from HIPAA, FERPA, CCPA, COPPA, CPNI, PCI, FINRA, and the EU AI Act. Architectural philosophy: _"deterministic enforcement, no AI in the gate."_ That phrase is verbatim how ThumbGate has described itself for nine months.
 
   Gatekeeper is **not** a ThumbGate competitor. It's an adjacent product on a different layer:
-
   - Gatekeeper gates **what an employee types into a browser AI** before the data leaves the corporate network.
   - ThumbGate gates **what an AI coding agent is about to do** at the PreToolUse hook inside Claude Code, Cursor, Codex CLI, Gemini CLI, Amp, Cline, OpenCode, Claude Desktop.
 
   Same architectural insight (deterministic gate, runtime, no model in the path); different deployment surface. The honest positioning is _dual-deploy at regulated firms_: Gatekeeper for the workforce-input boundary, ThumbGate for the developer-action boundary.
 
   Ships:
-
   - `public/compare/oak-and-sparrow-gatekeeper.html` (~22 KB): comparison page in the same `/compare/{bumblebee,claude-code-hooks,anthropic-containment}` template. 8-row side-by-side scope table, "shared architectural insight" section, dual-deploy story scoped to a regulated law firm, 5 FAQ entries. `TechArticle` + `FAQPage` schema.org markup for LLM citation. Links to Oak & Sparrow's site and to `/ai-malpractice-prevention`.
   - `src/api/server.js`: sitemap entry at priority 0.85 alongside the three siblings.
   - `public/compare/anthropic-containment.html`, `public/compare/bumblebee.html`, `public/compare/claude-code-hooks.html`: each prepends a related-card pointing at the new page so a crawler that lands on any /compare/\* page reaches the gatekeeper one.
@@ -2457,7 +4600,6 @@
   Verification on 2026-05-27 showed `/compare/anthropic-containment` (just shipped via #2340) had **zero discovery surface**: omitted from sitemap deliberately to dodge SonarCloud's line-shift heuristic, and no older `/compare/*` page linked back to it.
 
   This PR repairs the discovery surface in one shot:
-
   - `src/api/server.js`: adds `/compare/anthropic-containment` to the sitemap entries at priority 0.85, matching its sibling entries.
   - `public/compare/bumblebee.html`: prepends a related-card pointing at `/compare/anthropic-containment`.
   - `public/compare/claude-code-hooks.html`: prepends related-cards pointing at both `/compare/anthropic-containment` AND `/compare/bumblebee` (this page predates both and was previously the leaf node).
@@ -2480,7 +4622,6 @@
 - e63364b: site: add live UPL / Conflict / Egress gate simulators to the Legal AI page
 
   Three interactive simulators on `/ai-malpractice-prevention`:
-
   - UPL Gate: detects advice-shaped output from non-attorney sources, shows the corrective hand-off and full audit log.
   - Conflict Gate: cross-references a party name against a sample adverse-parties list with realistic block/clear results.
   - Egress Gate: detects privilege markers in outbound payloads and shows the in-tenant LLM redirect.
@@ -2501,7 +4642,6 @@
   Strategic posture: extend Sonar's framework with the missing fifth stage, don't compete with it. Same pattern as `/compare/anthropic-containment` (which extends Anthropic's published containment model to non-Claude IDE agents).
 
   Ships:
-
   - `public/learn/ac-dc-runtime-enforcement.html` (~16 KB): maps each AC/DC stage to where runtime enforcement plugs in. Two-layer deployment story for an AC/DC team. `TechArticle` + `FAQPage` schema.org markup with `citation` field pointing at Sonar's blog post and The New Stack article — gives LLMs the inbound provenance trail. 5 FAQ entries. Buyer-demo script. Sales line.
   - `src/api/server.js`: sitemap entry at priority 0.85 alongside `/learn/background-agent-control-layer`.
   - `public/learn/background-agent-control-layer.html`: adds the new page to its Related section so the most-trafficked /learn page back-links to it.
@@ -2515,7 +4655,6 @@
   Permanent /learn page anchoring the CEO scope correction from 2026-05-27: ThumbGate is a four-stage feedback-to-enforcement loop, NOT a PreToolUse hook with feedback bolted on. Captures the canonical framing once so every future compare/blog/learn piece can cite a single canonical reference.
 
   The page makes three structural points:
-
   1. **Decision-layer governance** (prompt rules, AI judge models, "human in the loop" workflow principles, RLHF) is necessary but not sufficient — Sullivan & Cromwell had every form and still got sanctioned.
   2. **Action-layer enforcement alone** (a static rule set fired at PreToolUse) is necessary but not sufficient either — generic rules don't encode YOUR team's incidents.
   3. **The loop is the product**: Capture (👍/👎 on any AI answer) → Memory (local SQLite + LanceDB) → Rule promotion (Thompson Sampling) → Enforcement (PreToolUse hook). The hook is one stage of four.
@@ -2535,7 +4674,6 @@
 - f0411a6: site: `/ai-malpractice-prevention` Sullivan & Cromwell opener + Greenberg Traurig procurement pack skeleton
 
   Last-mile demo prep before the 2026-05-28 3pm Greenberg Traurig pilot meeting with Matt Beekhuizen (Chief Pricing & Innovation Officer). Two items the demo-research memo flagged as `<12-hour HIGH priority`:
-
   1. **Above-the-fold "Why this matters now" callout on `/ai-malpractice-prevention`** — amber-bordered banner citing the canonical 2026 legal-AI hallucination incident: Sullivan & Cromwell apologized to a federal judge for AI-hallucinated citations **despite** policies, mandatory training, and verification requirements. Gordon Rees same problem on a bankruptcy filing. Damien Charlotin's public database now catalogs **1,369+ rulings**. Anchor sentence: _"The firms with policies still got sanctioned. Policies are not enforcement. A runtime gate is."_ This pre-empts the dominant 2026 buyer objection ("we have policies already") in 60 seconds.
 
   2. **`docs/marketing/greenberg-traurig-procurement-qa.md`** — 10-question procurement Q&A skeleton with explicit `[CEO TO CONFIRM]` placeholders for SOC 2 status, BAA capability, IP/hallucination indemnification, pilot pricing, post-pilot pricing. Verified-answer language drafted for data retention, DPIA template (EU AI Act), 90-day audit-log evidence (citing the downloadable audit JSON shipped in PR #2349), and sandbox-without-gatekeeper. The file intentionally stays a docs/ file (not a public surface) until CEO resolves the commercial placeholders.
@@ -2571,7 +4709,6 @@
   Composes with `/codex-enterprise` (the Dell-distribution landing) and
   `/agent-manager` (the role-level framing) as a three-page enterprise
   positioning surface.
-
   - New file: `public/agents-cost-savings.html`
   - Route: `/agents-cost-savings` + `/agents-cost-savings.html` via
     `servePublicMarketingPage` (UTM attribution + `pageType: agents_cost_savings` telemetry)
@@ -2590,7 +4727,6 @@
   Traurig (Matt Beekhuizen, Chief Pricing & Innovation Officer; demo 2026-05-28).
 
   The page covers the three failure modes ThumbGate prevents in legal:
-
   - **Unauthorized practice of law** (Rule 5.5) — AI intake bot giving
     outcome-shaped responses
   - **Missed conflicts** (Rules 1.7/1.9/1.10) — adverse-party cross-matter
@@ -2610,7 +4746,6 @@
   Innovation Officer who's actually the buyer at most firms.
 
   Changes:
-
   - `public/ai-malpractice-prevention.html` (~290 LOC)
   - `src/api/server.js` — route + sitemap entry at priority 0.9 (highest
     single page — legal-vertical TAM is large)
@@ -2623,7 +4758,6 @@
     261 → 262
 
   Companion private materials (NOT shipped):
-
   - `.thumbgate/sales/2026-05-28-greenberg-traurig-prep.md` — demo
     prep, applies Voss + Camp negotiation frameworks
   - `.thumbgate/sales/demo-script-greenberg-traurig.md` — minute-by-minute
@@ -2723,7 +4857,6 @@
   serves requests fine when buildSha is empty.
 
   Tiered failure classification:
-
   - **service-failing** (feedback dir unwritable, hosted-config appOrigin
     missing) → HTTP 503 + status: 'failing'. Container should be replaced.
   - **telemetry-degraded** (buildSha missing) → HTTP 200 + status: 'degraded'
@@ -2762,7 +4895,6 @@
 - [#2146](https://github.com/IgorGanapolsky/ThumbGate/pull/2146) [`8fd9a3f`](https://github.com/IgorGanapolsky/ThumbGate/commit/8fd9a3f80a4e01b6562dfc741cfb2e8265ab4faf) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Adds the `adapters/xai-grok/` directory documenting that ThumbGate works on xAI's **Grok Build CLI** (launched May 14, 2026) with **zero new configuration**. Grok Build deliberately adopted Claude Code's conventions — it auto-detects AGENTS.md / CLAUDE.md, MCP servers, hooks, and Anthropic Skills format on launch. The existing `adapters/claude/.mcp.json` works unchanged.
 
   The new `adapters/xai-grok/README.md` documents:
-
   - What Grok Build is + which conventions it adopted
   - How to wire ThumbGate (use the existing Claude config; nothing new needed)
   - What ThumbGate surfaces Grok Build picks up (MCP server, PreToolUse hook, CLAUDE.md rules, Skills, gate-check feedback)
@@ -2774,7 +4906,6 @@
   Holding the landing-page agent-compatibility list update until an operator confirms end-to-end with screenshots. Per CLAUDE.md Honesty Protocol, "works on Grok Build" as a marketing claim needs proof, not just upstream-convention compatibility.
 
 - [#2187](https://github.com/IgorGanapolsky/ThumbGate/pull/2187) [`92f8e4b`](https://github.com/IgorGanapolsky/ThumbGate/commit/92f8e4b171ab75847f24e78efa139da7a71db95c) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Claim the "Agent Manager" role as our ICP, after Anthropic publicly named it (per @dani_avila7's thread). Three changes:
-
   1. **`public/agent-manager.html` — new ICP landing page.** Direct address to the role Anthropic named — hybrid PM/engineer DRI who owns CLAUDE.md hierarchy, the plugin marketplace, permissions policy, and which skills ship. Includes a five-row mapping table from "what the Agent Manager owns" to "what ThumbGate ships for each," the three-phase rollout pattern with where we fit, and CTAs into the existing Workflow Hardening Sprint intake and Pro checkout.
 
   2. **`src/api/server.js`** — dedicated `/agent-manager` (and `/agent-manager.html`) route. Routed through `servePublicMarketingPage` so thread arrivals from X/Bluesky/LinkedIn capture UTM attribution and `landing_page_view` telemetry with `pageType: 'agent_manager'`.
@@ -2823,7 +4954,6 @@
   The pattern: as an agent implements against a spec, ambiguities and tradeoffs come up. Capturing them as they happen — instead of relying on the agent's session memory — keeps the human in the loop without slowing the agent down. ThumbGate now persists those decisions to `.thumbgate/implementation-notes.{md,jsonl}` (gitignored) and can promote any entry to a durable lesson via the existing capture-feedback pipeline.
 
   New surface:
-
   - `thumbgate notes append --decision="..." [--tool=<name>] [--rationale="..."] [--signal=info|up|down] [--tags=a,b,c]`
   - `thumbgate notes list [--limit=N] [--json]`
   - `thumbgate notes show <id>`
@@ -2838,7 +4968,6 @@
   **The problem.** Daily revenue audit, May 19: 5,071 npm installs in last 30 days, ~3,925 visitors to thumbgate.ai/30d, 257 Stripe checkout starts, **0 external paid conversions**. The postinstall banner is the only surface every installer touches and it had no email capture. Zero leads collected from the entire 30-day install volume.
 
   **Fix:**
-
   1. **`bin/cli.js subscribe` subcommand.** `npx thumbgate subscribe you@company.com` POSTs `{ email, source, installId, cliVersion }` to `/v1/marketing/install-email`. Validates email shape client-side; never prompts interactively (postinstall must stay CI-safe). Per-attempt timeout 8s, exit codes 0/1/2/3 for success / bad-input / server-rejection / network-error.
 
   2. **`POST /v1/marketing/install-email` server route in `src/api/server.js`.** Validates email against RFC 5321-bounded regex, clips overlong source/installId/cliVersion fields, persists capture to a **dedicated `marketing-install-emails.jsonl` ledger** (the standard telemetry sanitizer strips PII by design, so a separate sink is required), emits a privacy-clean `marketing_install_email_captured` telemetry ping for funnel attribution, then fires `sendNewsletterWelcomeEmail` via the existing Resend mailer. Mailer failure (e.g., `RESEND_API_KEY` unset) does NOT fail the capture — the operator can drip later from the ledger.
@@ -2856,7 +4985,6 @@
      - postinstall.js source contains the `npx thumbgate subscribe` line
 
   **What this PR does NOT do:**
-
   - Does not change the postinstall banner outside the single new line.
   - Does not add a Stripe-side flow.
   - Does not assume `RESEND_API_KEY` is set; capture works without it.
@@ -2869,7 +4997,6 @@
   This commit picks Option A from the strict assessment: **hosted-services moat, not closed-source intelligence.** Public code is permissive on purpose. The defensibility surfaces are (a) hosted infrastructure + reliability, (b) adapter compatibility matrix across Claude / Cursor / Codex / Gemini / Amp / Cline / OpenCode, (c) the dashboard + DPO export pipeline, (d) sprint / setup support revenue.
 
   Surfaces:
-
   - `MOAT.md` — full reasoning, including the 412 / 216 / 212 / 4 file-count breakdown
   - `CLAUDE.md` — "Product Architecture Split" section rewritten as "Moat — Hosted Services, Not Closed-Source Intelligence." Four active rules replace the previous five aspirational ones
   - `tests/public-bundle-ratchet.test.js` — pins the npm bundle file count at the 2026-05-18 baseline (254 files). Can decrease, cannot increase without a baseline bump + CHANGELOG note. Override env var `THUMBGATE_BUNDLE_RATCHET_BASELINE` documented inline
@@ -2882,7 +5009,6 @@
   The existing `.github/workflows/deploy-verify.yml` already checks `/health` version and `/dashboard` after every push to main, plus sample-curls any `public/learn|guides|compare/*.html` route added in the diff. Top-level marketing pages — `/`, `/pro`, `/federal`, `/numbers`, `/llm-context.md`, `/robots.txt`, `/sitemap.xml` — had no automated coverage; a deploy that 500'd or returned blank HTML on those routes would only be caught by a real visitor.
 
   This PR closes that gap with three additive surfaces:
-
   1. **`config/post-deploy-marketing-pages.json`** — sentinel manifest. Each entry pairs a route with a stable body-copy sentinel string. Adding a new top-level marketing page = appending to JSON, no workflow edit required.
 
   2. **`scripts/verify-marketing-pages-deployed.js`** — config-driven probe. Curls each manifest entry against `https://thumbgate-production.up.railway.app` (overridable via `THUMBGATE_PROD_URL` env or `--prod-url=…`), asserts sentinel present in response body. Exit 0 on full pass, 1 on any miss. Human or `--json` output. Browser-shaped UA so bot-deflection interstitials don't trigger false positives.
@@ -2896,7 +5022,6 @@
 - [#2193](https://github.com/IgorGanapolsky/ThumbGate/pull/2193) [`b1f0160`](https://github.com/IgorGanapolsky/ThumbGate/commit/b1f01602e0ab0c5c59fe0f3ab52cbf9f51562ca2) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - feat(security): implement high-ROI PostgreSQL AI guardrails (Google AI DB mandate)
 
 - [#2068](https://github.com/IgorGanapolsky/ThumbGate/pull/2068) [`14ca38a`](https://github.com/IgorGanapolsky/ThumbGate/commit/14ca38ab90fa4640bc891115fdcbf8f4f06a66c8) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Reverse trial, README hero rewrite, and GTM content for first-dollar push.
-
   - **Reverse trial**: 14-day full Pro access for new installs. `isInTrialPeriod()` checks install-ID file age; `isProTier()` grants Pro during trial window. Post-install banner announces trial with dashboard URL and upgrade path.
   - **README hero**: Replaced wordy 15-line opening with tight pain-first copy and a concrete blocked-action terminal example. Leads with "AI agents repeat mistakes. You pay for every retry."
   - **GTM content**: Show HN post, Reddit r/ClaudeAI post, Twitter build-in-public thread, 30-second demo script, README hero draft — all in `docs/marketing/`.
@@ -2919,7 +5044,6 @@
   Addresses the public critique from r/ClaudeCode (MomSausageandPeppers, 2026-05-17): "make single thumbs-down promotion reversible or expiry-bound; otherwise accidental dislikes become policy forever." Previously, one thumbs-down at `BLOCK_THRESHOLD` could pin a gate on disk indefinitely with no decay path.
 
   New exports on `scripts/auto-promote-gates.js`:
-
   - `expireGates(data, now?)` — sweeps expired gates, refreshes recently-fired ones
   - `recordGateFire(data, gateId, now?)` — call when a gate actually blocks; updates `lastFiredAt` and extends `expiresAt`
   - `getRuleTtlDays()` / `getRuleTtlMs()` / `DEFAULT_RULE_TTL_DAYS`
@@ -2931,13 +5055,11 @@
 - [#2149](https://github.com/IgorGanapolsky/ThumbGate/pull/2149) [`9f41191`](https://github.com/IgorGanapolsky/ThumbGate/commit/9f41191fc05b39a2617c7ac994ad322780cc6f2f) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Adds `scripts/stripe-payment-link-update.js` — the API-reachable lever for branded checkout pages. Stripe's `business_profile` + `branding` endpoints reject own-account writes (verified HTTP 403 on 2026-05-18), but `stripe.paymentLinks.update(id, params)` works on own-account links.
 
   Targets the 3 customer-facing Payment Links documented in `docs/audits/payment-links-2026-05-18.md`:
-
   - **$499 Sprint Diagnostic** (`buy.stripe.com/3cI7sLgH25v8dWh5e33sI0o`)
   - **$1,500 Workflow Hardening Sprint** (`buy.stripe.com/8x25kDcqMaPs9G15e33sI0p`)
   - **$97 OpenClaw Governance Kit** (`buy.stripe.com/bJe14naiE9Lo7xT49Z3sI12`)
 
   For each, sets:
-
   1. `custom_text.submit.message` — refund window + delivery promise (the urgency/trust copy buyers see on the checkout page)
   2. `metadata` — `utm_source`, `cta_id`, `attribution_version`, `offer_kind` (so paid conversions can be attributed back to the campaign)
   3. `automatic_tax.enabled = true` (so international buyers see correct totals)
@@ -2955,14 +5077,12 @@
 - [#2167](https://github.com/IgorGanapolsky/ThumbGate/pull/2167) [`22de2e0`](https://github.com/IgorGanapolsky/ThumbGate/commit/22de2e03b0590d9cae6e33733df705cd1b41ab45) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Aligns `.claude-plugin/plugin.json` and `.claude-plugin/marketplace.json` with the Anthropic official plugin marketplace submission form (https://claude.ai/settings/plugins/submit). Changes:
 
   **plugin.json:**
-
   - Short description rewritten to the submission-form copy (178 chars, under the 200-char form limit, includes "PreToolUse Pre-Action Checks" for backward compat with the claude-mcpb regression test)
   - Author block now includes email + url
   - Added `category: "developer-tools"`
   - Keywords expanded to include the 8 submission-form tags (guardrails, pretooluse, hooks, feedback, rlhf, dpo, agent-safety, workflow-hardening)
 
   **marketplace.json:**
-
   - Same short description
   - New `longDescription` field — the full tripwire-not-memory-layer narrative from the submission form (verifiable claims only: 33 pre-action checks, Claude Code / Cursor / Codex / Gemini / Amp / Cline / OpenCode adapter coverage, NIST/SOC2/OWASP/CWE tags, DPO export, Free + Pro $19/mo tiers)
   - `category: "developer-tools"` + 8 submission-form `tags`
@@ -2980,7 +5100,6 @@
   The audit on 2026-05-15 surfaced the right ML investment given ThumbGate's data volume: with only 3 lifetime orders and ~200 visitors per surface, frequentist conversion = charges/visitors produces dishonest rankings ("/pricing converts at 100%!" from one lucky charge on 1 visitor). The fix is a Bayesian beta-binomial model with a weakly-informative prior (Beta(1, 19), reflecting "most dev-tool surfaces convert at ~5% with broad uncertainty"). The posterior gives a credible interval that gets narrower as N grows: wide and honest at N=0, tight around the empirical rate at N=10k. Same code path, no need to switch models when data finally arrives.
 
   The module exports:
-
   - `posteriorParameters({successes, trials, priorAlpha, priorBeta})` — pure stats
   - `estimateConversionRate(...)` — returns posterior mean, mode, 95% credible interval, and a verdict (`insufficient_data` / `wide_uncertainty` / `credible`)
   - `rankSurfaces(surfaces, opts)` — ranks by lower-bound of credible interval (pessimistic ranking) by default. Prevents allocating traffic to a surface whose point estimate is high but whose lower bound is near zero.
@@ -3031,7 +5150,6 @@
   The new `verifyActiveProductForPlan(stripe, planId)` helper runs before `sessions.create` and throws with a clear remediation message if the matching product is only present in archived state. Best-effort on Stripe API transient failures (does not block checkout on infra hiccups). Tests pin the four behaviors: active product present (pass), no product (pass — Stripe will create one), only archived product (throw with diagnostic), Stripe API timeout (graceful pass).
 
 - [#2137](https://github.com/IgorGanapolsky/ThumbGate/pull/2137) [`964552a`](https://github.com/IgorGanapolsky/ThumbGate/commit/964552aedf2547f31ab435fd863403ea5ec6be3a) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Removes false trust claims from the live `/checkout/pro` interstitial. Verified ground truth via the existing audit (`~/.openclaw/memory/current-revenue-state.md` 2026-05-15) + the npm registry API:
-
   - "6 paying customers" → **0** real external customers (only Stripe charge was a founder self-purchase)
   - "18,000+ installs verified on npm" → **5,257** real downloads in the last 30 days (per `api.npmjs.org/downloads/range/last-month/thumbgate`)
 
@@ -3044,7 +5162,6 @@
   This is the missing fire-alarm for the kind of problem that just bit us: on 2026-05-17 the CEO asked "why isn't v1.19.0 published?" and the audit-by-hand turned up [#1953](https://github.com/IgorGanapolsky/ThumbGate/issues/1953) sitting CLEAN for 5 days, 4 unresolved Codex bot threads across 2 PRs, and the release PR ([#2082](https://github.com/IgorGanapolsky/ThumbGate/issues/2082)) blocked on one failing test that nobody had looked at. None of it was visible until someone asked.
 
   Surfaces 5 signal classes:
-
   1. **Merge backlog** — CLEAN PRs sitting open ≥ 2 days
   2. **Unread review** — PRs with unresolved bot review threads (Codex / SonarCloud / etc.)
   3. **Stale conflicts** — DIRTY PRs open ≥ 5 days
@@ -3058,7 +5175,6 @@
 - [#2256](https://github.com/IgorGanapolsky/ThumbGate/pull/2256) [`45bc8cf`](https://github.com/IgorGanapolsky/ThumbGate/commit/45bc8cfc2da5cd5d569011e8b4eafbbb144315c0) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Ship `/codex-enterprise` landing page riding the 2026-05-20 OpenAI×Dell Codex Enterprise distribution partnership. Dell-distributed Codex pushes the OpenAI coding agent from individual-developer install into org-wide procurement, which expands the TAM for ThumbGate's governance layer — the runtime that captures every agent decision, promotes repeat failures to PreToolUse gates, and ships the audit trail enterprise procurement requires.
 
   Three changes:
-
   1. **`public/codex-enterprise.html` — new landing page.** Hero direct-addresses the governance gap that arrives with enterprise distribution; three-card value prop maps to (a) capture (Thariq pattern productionized), (b) promote (PreToolUse gates), (c) audit (SOC 2 / EU AI Act trail). Install CTA is `npx thumbgate init --agent codex` plus a link to the standalone Codex plugin zip in GitHub releases. Footer cross-links to `/agent-manager` for role-level framing.
 
   2. **`src/api/server.js`** — dedicated `/codex-enterprise` (and `/codex-enterprise.html`) route. Routed through `servePublicMarketingPage` so partnership-news-cycle arrivals capture UTM attribution and `landing_page_view` telemetry with `pageType: 'codex_enterprise'`. Also added to `renderSitemapXml` so the page is crawlable from day one.
@@ -3070,7 +5186,6 @@
 - [#2264](https://github.com/IgorGanapolsky/ThumbGate/pull/2264) [`62dceff`](https://github.com/IgorGanapolsky/ThumbGate/commit/62dceff395d3098858fa677cdd349ac1808646d4) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Update the Codex plugin agent instructions to use the published ThumbGate CLI entrypoints and add a regression test that blocks stale repo-local feedback commands.
 
 - [#2096](https://github.com/IgorGanapolsky/ThumbGate/pull/2096) [`71bc77d`](https://github.com/IgorGanapolsky/ThumbGate/commit/71bc77df6ff06492d6652fafd0dd8a78eaee6571) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Ship two new public pages from competitive-intel on the Rein governance project (LinkedIn post by @jnwhampton, 2026-05-15):
-
   - `/compare/rein` — honest side-by-side. Both projects intercept agent actions before they fire; that's the shared category. The differences: integration layer (decorator vs PreToolUse hook), target user (production app agents in regulated domains vs AI coding agents), license (AGPL vs MIT), and learning loop (Rein has policy authoring; ThumbGate has thumbs-down → auto-promoted prevention rule). Not framed as "we win" — Rein is well-designed software, picks differ by stack.
 
   - `/learn/ai-agent-governance` — claim the SEO term Rein is targeting by defining the four-layer pattern (prompt rules / decorator wrappers / pre-action hooks / sandbox isolation) and positioning ThumbGate at layer 3. The page is layer-agnostic; it explicitly tells readers to pick Rein at layer 2 if Rein's profile matches their stack.
@@ -3090,7 +5205,6 @@
 - [#2242](https://github.com/IgorGanapolsky/ThumbGate/pull/2242) [`4a0a3bb`](https://github.com/IgorGanapolsky/ThumbGate/commit/4a0a3bb0e100e8e5e4b6c825afbf15a8534356e6) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Fix Operations Dashboard stat-card filters so clicking Positive/Negative/Total navigates to the Lessons Timeline tab pre-filtered to that signal (previously all three cards landed on the Rules tab unfiltered — the dashboard emitted `?signal=positive|negative` but `lessons.html` never parsed the query param).
 
   Two changes:
-
   1. **`public/dashboard.html`** — switch stat-card hrefs to the canonical `up|down|all` vocabulary the rest of the codebase uses (was `positive|negative`).
   2. **`public/lessons.html`** — read `?signal` at bootstrap, accept both canonical (`up|down|all`) and legacy (`positive|negative`) aliases, call `switchTab('timeline') + filterTimeline(mapped)` before falling through to the default Rules tab.
 
@@ -3101,12 +5215,10 @@
   **Problem:** `README.md` line 39 advertises `[▶ Watch the 90-second demo](https://thumbgate-production.up.railway.app/#demo?...)`. The home page had no element with `id="demo"`, so browsers landed at the top of the home page instead of jumping to the demo section. The README link looked broken to anyone reading it on GitHub.
 
   **Fix:**
-
   1. Add `id="demo"` to the "See It In Action" section on the home page (preserves the existing `id="social-proof"` anchor via a sibling `<a>` so nothing else breaks).
   2. Add a visible **▶ Watch the 90-second demo** button in the hero `.hero-actions` block pointing at `#demo`, with PostHog + first-party telemetry on click. This gives on-page visitors the same affordance the README has promised.
 
   **Tiny cleanup:**
-
   - `DISTRIBUTION_RUNBOOK.md` → `docs/DISTRIBUTION_RUNBOOK.md` (0 inbound references)
   - `RAILWAY_BILLING_SETUP.md` → `docs/ops/RAILWAY_BILLING_SETUP.md` (0 inbound references)
 
@@ -3115,34 +5227,28 @@
 - [#2260](https://github.com/IgorGanapolsky/ThumbGate/pull/2260) [`a34e7a6`](https://github.com/IgorGanapolsky/ThumbGate/commit/a34e7a621e5cd926942755a0e6cc313e789232e4) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Harden the Railway deploy pipeline against the failure mode that took prod down on 2026-05-20 ("Stopping Container" right after healthcheck passes; cascading retry exhaustion on a single replica). Four targeted changes:
 
   **1. `railway.json` — give cold start room + tolerate transient failures + keep old container alive during swap**
-
   - `healthcheckTimeout`: 30 → 300 (per-deploy grace; better-sqlite3 native load + Node boot routinely exceeds 30s)
   - `restartPolicyMaxRetries`: 3 → 10 (3 healthcheck flaps was a hair-trigger for full service stop)
   - Added `overlapSeconds: 30` (Railway keeps the old container serving traffic for 30s after the new one is healthy, eliminating the gap window that caused today's HTTP 502)
 
   **2. `Dockerfile` HEALTHCHECK — align with actual startup time**
-
   - `--start-period=10s --retries=3` → `--start-period=60s --retries=5`
   - 10 seconds was below the observed cold-start of ~15-30s; healthcheck failed before the app was ready, marked unhealthy, killed.
 
   **3. `.github/workflows/deploy-railway.yml` — queue deploys, don't guillotine them**
-
   - `cancel-in-progress: true` → `cancel-in-progress: false`
   - Today's cascade: 4a0a3bb0 push → deploy starts → f52ef0b6 push 17 min later cancels it mid-flight → 51f545cc push 4 sec after that cancels f52ef0b6 mid-flight. Net result: 3 deploys started, 0 completed cleanly, prod stuck between containers.
 
   **4. `src/api/server.js` — graceful SIGTERM handler**
-
   - Without a handler, Node exits immediately on SIGTERM; Railway may flag the container as crashed (vs gracefully stopped), wasting restart-budget on healthy shutdowns and dropping in-flight requests.
   - Now drains HTTP connections for up to 25s before force-exit. Logs shutdown phase for debuggability.
 
   Background sources:
-
   - Railway docs: [Deployment Teardown](https://docs.railway.com/deployments/deployment-teardown), [Healthchecks](https://docs.railway.com/reference/healthchecks)
   - Railway community: [Container terminates after healthcheck](https://station.railway.com/questions/container-terminates-after-successful-he-67400aaf), [SIGTERM after 60-65s](https://station.railway.com/questions/container-sigterm-after-60-65-seconds-de-1e20ea2f)
   - Today's incident report: [Railway GCP suspension May 19 2026](https://blog.railway.com/p/incident-report-may-19-2026-gcp-account-outage)
 
   Not included (separate follow-up PRs):
-
   - Migrate Dockerfile base to `node:20-bookworm-slim` (drops the `python3 make g++` toolchain crutch + gets prebuilt better-sqlite3 binaries; ~50% build time cut). Higher-leverage but bigger blast radius.
   - Move to build-once-in-CI + push-to-GHCR + Railway image-auto-update. Eliminates `railway up` rebuild flakiness entirely.
 
@@ -3159,7 +5265,6 @@
   and skip the native compile entirely.
 
   **What changed:**
-
   - Builder + runtime: `node:20-alpine` → `node:22-bookworm-slim`
   - Removed `apk add --no-cache python3 make g++` from the builder stage
   - Swapped `apk add --no-cache git` for `apt-get install -y --no-install-recommends git wget` (wget is required by the existing HEALTHCHECK and is not preinstalled on bookworm-slim)
@@ -3167,7 +5272,6 @@
   - Kept HEALTHCHECK timing, USER, EXPOSE, CMD, and the entire COPY layout identical
 
   **Verification (local, linux/amd64):**
-
   - `docker build` succeeds in ~61s (vs ~122s for the previous Alpine image, a ~2x speedup on a cold build)
   - `better_sqlite3.node` is present at `node_modules/better-sqlite3/build/Release/` and dated to upstream's release, confirming a prebuild download rather than a local compile
   - In-container `require('better-sqlite3')(':memory:')` round-trips a row correctly
@@ -3186,7 +5290,6 @@
   ThumbGate has shipped two install scopes since v1.x — `npx thumbgate init` (machine-wide, default, writes to `~/.claude/settings.json`, one shared lesson DB and dashboard across every repo) and `npx thumbgate init --project` (per-repo, writes to `<repo>/.claude/settings.json`, separate lesson DB per repo). Until now, neither scope was documented on any user-facing surface — not the README, not thumbgate.ai, not the guide page, not the CLI help. Users had no way to make an informed choice.
 
   This change adds:
-
   - A dedicated "Install scope: machine-wide vs per-project" section to the README under "Install for Your Agent"
   - The same comparison table to `public/guide.html` (rendered on thumbgate.ai/guide.html)
   - An expanded `install-mcp` help line in `bin/cli.js` that documents both scopes, the default, and the `--no-hooks` opt-out from the install-mcp + hooks unification PR
@@ -3199,7 +5302,6 @@
   Four new Playwright specs at `tests/e2e/<page>-clickability.spec.js`, each enumerating every deterministic clickable surface on its page and asserting a visible effect (URL change, content swap, accordion toggle, copy-hint flip, scroll-into-view) per click — never just "handler fired."
 
   Per-page test counts:
-
   - `/` (landing) — 19 tests (hero copy/CTAs, in-page nav anchors, FAQ accordion, pricing section CTAs, sticky bottom CTA)
   - `/dashboard` — 21 tests (auth bar + Connect, Try Demo, 8 tab headers, 4 source filters, Mark Reviewed, DPO export, nav)
   - `/agent-manager` — 11 tests (5 nav links, 2 primary CTAs, 3 related-reading links, render check)
@@ -3218,7 +5320,6 @@
   This script splits Stripe activity into `owner` vs `external` buckets and reports external-only counts as the headline number. Owner emails come from `THUMBGATE_OWNER_EMAILS` (comma-separated env var) with a default of `iganapolsky@gmail.com,igor.ganapolsky@gmail.com`. Wired into the Daily Revenue Loop workflow as a separate step alongside the unified rollup; outputs `reports/revenue/external-audit.{md,json}` plus a GitHub job-summary section.
 
   The script's headline always reports three external-only numbers explicitly so they cannot be confused with owner-inclusive totals:
-
   - Real, non-owner paying customers lifetime
   - Real, non-owner net revenue lifetime
   - Real, non-owner active subscriptions (+ MRR)
@@ -3229,7 +5330,6 @@
 
   Clicking the Active Gates card on /dashboard previously appeared to do nothing.
   Two bugs in switchTab():
-
   1. The selector `document.querySelector('[onclick*="<name>"]')` matched the
      stat-card (first in DOM order) instead of the tab header for that name,
      so the tab header never lit up as active.
@@ -3243,7 +5343,6 @@
   tests/e2e/dashboard-stat-cards.spec.js.
 
 - [#2135](https://github.com/IgorGanapolsky/ThumbGate/pull/2135) [`b452526`](https://github.com/IgorGanapolsky/ThumbGate/commit/b452526e7f3848a6894f17329ee85127bf6a3e3d) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Fix four install-flow bugs surfaced during a real customer walkthrough on 2026-05-18:
-
   1. **`npx thumbgate pro` (no args) silently falls back to the info banner for creator-dev users** — the dashboard-launch predicate `if (resolvedKey && resolvedKey.key)` rejected the legitimate `{key:'', source:'creator-dev', plan:'enterprise'}` shape that `resolveProKey()` returns when `THUMBGATE_DEV_KEY` is unset. Predicate now also accepts `source === 'creator-dev'`, matching what `startLocalProDashboard` already supports.
 
   2. **`init` silently deletes user-authored hooks whose command contains a shell variable.** `pruneStaleFileHooks` was treating `"$CLAUDE_PROJECT_DIR"/.claude/hooks/x.sh` as a literal filesystem path, so `fs.existsSync` returned false and the hook was removed with a misleading "Removed stale hook referencing missing file" warning even when the script existed. Added a bounded `$VAR` / `${VAR}` expander with quote stripping, and a fail-safe: if any `$` remains after expansion, skip pruning rather than risk destroying a valid hook.
@@ -3263,7 +5362,6 @@
 - [#2115](https://github.com/IgorGanapolsky/ThumbGate/pull/2115) [`72fda40`](https://github.com/IgorGanapolsky/ThumbGate/commit/72fda40c8a693dd724cf3e8c3d59f43f680866bd) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Funnel collapse on `/`. The workflow-sprint section (paid consulting: $97 kit, $499 diagnostic, $1500 sprint, $3997 setup, $297/mo retainer) is now wrapped in a `<details>` element collapsed by default. A cold visitor scrolling the landing page sees only the three coherent SaaS tiers (Free $0, Pro $19/mo, Team $49/seat/mo) instead of 11 competing price points.
 
   Verified counts:
-
   - Before: 11 distinct price points visible on default scroll
   - After: 6 visible (`$0`, `$19`, `$19/mo`, `$49`, `$49/seat/mo`, `$147/mo`) — all SaaS tier prices, no mixed signals
   - Consulting prices still present, one click away, no revenue surface lost
@@ -3277,7 +5375,6 @@
   Addresses the r/ClaudeCode critique (MomSausageandPeppers, 2026-05-17): "commands are matched by string equality, so trivial variations create separate gates."
 
   New helper `normalizeCommandSignature(input)` (exported from `scripts/auto-promote-gates.js`) applies a conservative set of transforms:
-
   - lowercase
   - strip `/Users/<name>/` and `/home/<name>/` home-dir prefixes (→ `~`)
   - drop `:LINE` and `:LINE:COL` refs
@@ -3298,7 +5395,6 @@
 - [#2253](https://github.com/IgorGanapolsky/ThumbGate/pull/2253) [`a49ac2f`](https://github.com/IgorGanapolsky/ThumbGate/commit/a49ac2fdc7383c72d83b543e7e45fa448a631db1) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add regression test for a previously-shipped class of bug where ThumbGate's hook command builders dropped the subcommand on the fast path (`exec "$BIN"` instead of `exec "$BIN" "<subcommand>"`). When the runtime binary existed (always, after first install), Claude Code would exec bare `thumbgate`, which prints the help screen — that help became users' statusline; the gate-check/cache-update/session-start/hook-auto-capture hooks became silent no-ops; and re-running `thumbgate init` would silently reinstall the broken settings.
 
   The bug is already fixed in current source (`scripts/published-cli.js` correctly includes `${escapedArgs ? \` ${escapedArgs}\` : ''}` on both branches). These tests lock the behavior in:
-
   - `tests/published-cli.test.js` — three new tests asserting the fast-path _independently_ contains the subcommand, that every hook subcommand appears exactly twice (once per branch), and that `preferInstalled=false` keeps the subcommand on its exec line.
   - `tests/hook-runtime-subcommands.test.js` (new) — higher-level guard over `statuslineCommand`, `preToolHookCommand`, `userPromptHookCommand`, `sessionStartHookCommand`, `cacheUpdateHookCommand`. Asserts each result contains its subcommand AND never matches the `exec PATH` pattern without a subcommand argument.
 
@@ -3329,7 +5425,6 @@
 - [#2148](https://github.com/IgorGanapolsky/ThumbGate/pull/2148) [`c353b56`](https://github.com/IgorGanapolsky/ThumbGate/commit/c353b56650574fbfd71bf5705d8dc6a9652d237e) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - New article: `/learn/claude-code-goal-with-rubrics` — connects Min Choi's [viral /goal pattern tweet](https://x.com/minchoi/status/2054763842521960728) (Claude Code's `/goal` command is way more powerful when you stop treating it like a todo: clear goal, measurable success, shown proof, hard limits) to ThumbGate's existing `scripts/rubric-engine.js`.
 
   The 4-field pattern Min Choi posted is exactly the shape ThumbGate's rubric-engine already enforces at gate-fire time. The article shows the mapping:
-
   - Clear goal → `rubric.goal`
   - Measurable success → `rubric.verification.check`
   - Shown proof → `rubric.verification.evidence`
@@ -3348,7 +5443,6 @@
 - [#2093](https://github.com/IgorGanapolsky/ThumbGate/pull/2093) [`1d4c76f`](https://github.com/IgorGanapolsky/ThumbGate/commit/1d4c76f5064e721946cdaf5c16473f1e7b8d0b7e) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Fix `/pricing` contradiction: the previously shipped page collapsed two distinct products ("Sprint Diagnostic" $499 and "Workflow Hardening Sprint" $1500) into a single "$499 Sprint" card. Buyer arriving from the homepage hero — which correctly distinguishes "$499 diagnostic, $1500 sprint, $3,997 governance setup" — would see different numbers on adjacent pages.
 
   This rewrites `/pricing` as the single source of truth with all six paid paths visible:
-
   - **$1,500** Workflow Hardening Sprint (full engagement, hero card)
   - **$499** Sprint Diagnostic (proof-pack on-ramp)
   - **$0** Free CLI
@@ -3361,7 +5455,6 @@
 - [#2116](https://github.com/IgorGanapolsky/ThumbGate/pull/2116) [`c6e3699`](https://github.com/IgorGanapolsky/ThumbGate/commit/c6e36991114599cddaf1771c989221f64e6deb51) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - `/pricing` rebuilt SaaS-first. The previous version led with the **$1,500 Workflow Hardening Sprint as the hero card** and demoted Pro/Team to `cta-secondary` styling — actively working against $19/mo self-serve conversion. A buyer who clicked "Pricing" in the nav landed on a consulting upsell.
 
   New structure:
-
   - Hero card (blue accent, "Most popular" badge): **Pro $19/mo** with primary CTA
   - Flanking cards: **Free CLI** ($0) and **Team** ($49/seat)
   - Consulting ($499 diagnostic / $1,500 sprint / $97 kit) collapsed into a `<details>` element below the grid
@@ -3373,7 +5466,6 @@
 - [#2245](https://github.com/IgorGanapolsky/ThumbGate/pull/2245) [`ea7053f`](https://github.com/IgorGanapolsky/ThumbGate/commit/ea7053f75ef3a290fdd2274d7cddc2952bbecf72) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Improve Railway deploy reliability: fix deploy-scope false positive when BEFORE_SHA is unreachable in shallow clone, reduce health check window from 20 minutes to 6 minutes (matching Railway's 300s healthcheck timeout), simplify concurrency group, add explicit timeout to health verification step.
 
 - [#2099](https://github.com/IgorGanapolsky/ThumbGate/pull/2099) [`920f571`](https://github.com/IgorGanapolsky/ThumbGate/commit/920f571ad2f4fdd082623c371acb464193c73f35) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - README + LAUNCH_POSTS docs honesty pass triggered by [r/ClaudeCode comment thread](https://www.reddit.com/r/ClaudeCode/comments/1tc2k1z/comment/oll1dua/). Three corrections:
-
   1. **"No LLM in enforcement" needs the qualifier.** Layer 2 description now distinguishes the deterministic runtime gate decision (literal pattern + AST + scoped lookup, zero LLM) from offline retrieval (local CPU-only `bge-small` embeddings via LanceDB — a model, but no external API call and no inference cost beyond CPU).
   2. **Thompson Sampling does NOT select rules.** Old framing said "Thompson Sampling for adaptive rule selection" / "multi-armed bandit rule selection" which implied the bandit decides whether a rule fires. Corrected: TS tunes per-rule confidence weights for soft-gating rules. Hard rules ("block force-push to main") always fire deterministically — bandit exploration would be terrifying for hard rules.
   3. **Cross-agent propagation + learning loop is the lead differentiator vs hand-rolled hooks.** Layer 4 description now explicitly answers "why ThumbGate over Claude Code's `permissions.deny` or a custom `PreToolUse` script": (a) checks propagate cross-agent over MCP — thumbs-down on Cursor blocks the same pattern on Claude Code, Codex, Gemini in the next session; (b) every feedback event becomes a fresh rule and tunes existing ones, so the corpus sharpens without an operator hand-writing patterns for every new mistake shape.
@@ -3387,7 +5479,6 @@
   **Trigger:** GitLab Field CTO Bryan Ross published "[The hidden cost of build vs. buy for agentic AI in regulated industries](https://thenewstack.io/agentic-ai-build-buy/)" in The New Stack on 2026-05-15, putting a $1.4M / 18-month price tag on DIY agentic AI platforms. The piece names the orchestration layer as the real complexity but does not name the execution-boundary layer underneath. That gap is ThumbGate.
 
   **Shipped in this PR:**
-
   - **New learn article** `/learn/regulated-agent-execution-boundary` — companion piece citing Ross's article, extending the build-vs-buy frame to the execution-boundary layer. SEO-targeted at DORA / EU AI Act / "agentic AI build vs buy" / "agent execution boundary" queries. Linked from `learn.html` at the top of the article grid.
   - **Regulated pricing tier** on `/` — full-width card below the existing 3-tier grid (Free / Pro / Team). Contact-sales surface, not self-serve, with workflow-scoped pricing anchor ($4,800/mo + $7,500 sprint) and DORA/EU AI Act evidence packaging language. Targets banking, insurance, healthcare, public sector. Posthog + first-party telemetry events wired for `regulated_intake_started`.
   - **Outreach draft** `reports/outreach/bryan-ross-gitlab-2026-05-18.md` — LinkedIn + email + public-comment variants for warm outreach to Bryan Ross. Citation-anchored, partnership/integration angle, no pitch. CEO approval required before send per `CLAUDE.md` outbound directive.
@@ -3406,7 +5497,6 @@
   The Cursor Marketplace submission was filed 2026-05-19 via `cursor.com/marketplace/publish`, but Cursor has not yet completed manual review and `cursor.com/marketplace/thumbgate` currently returns 404. Public marketing copy was implying the plugin is already live on the Marketplace, which could mislead visitors. The runtime install path (`npx thumbgate init --agent cursor`) works today and is unaffected — only the Marketplace LISTING is pending.
 
   Files softened:
-
   1. **`public/index.html`** — the "🎯 Cursor plugin" compat card (line ~931) gained a "(Marketplace review pending)" suffix and the body now explicitly states the runtime install works today via `npx thumbgate init --agent cursor` while the Marketplace listing is awaiting Cursor's manual review. The "What AI agents and editors does this work with?" FAQ (line ~1411) was updated for the same nuance — Cursor plugin bundle installs today via the npx command, in-app Marketplace discoverability is pending.
 
   2. **`public/agent-manager.html`** — the Plugin marketplace row in the ICP mapping table (line 79) now annotates "Cursor extension" with the review-pending status and the working runtime install path.
@@ -3432,7 +5522,6 @@
   The stripe-checkout-diagnostic from PR [#2097](https://github.com/IgorGanapolsky/ThumbGate/issues/2097) revealed the failure mode is buyer-bail-at-Stripe-page (100 sessions, 100% open/expired, 100% no customer email, zero payment*intent errors). That means buyers are seeing something on the Stripe page in the first 3 seconds that makes them close the tab. The diagnostic doesn't pull the \_identity surface* — what name/logo/description/statement_descriptor the merchant actually has configured. This probe does.
 
   Pulls every Stripe-side field that contributes to brand recognition on the checkout page:
-
   - `account.business_profile.{name, url, support_email, product_description, mcc}` — buyer-facing merchant identity
   - `account.settings.payments.statement_descriptor` — what shows on the card statement after purchase
   - `account.settings.card_payments.statement_descriptor_prefix`
@@ -3447,7 +5536,6 @@
 - [#2097](https://github.com/IgorGanapolsky/ThumbGate/pull/2097) [`ef92c9d`](https://github.com/IgorGanapolsky/ThumbGate/commit/ef92c9d19d448d4c4ad63e421b32c68607813880) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add `scripts/stripe-checkout-diagnostic.js` — answers the question raised by the external-customer-audit (PR [#2095](https://github.com/IgorGanapolsky/ThumbGate/issues/2095)): WHY are 1000 lifetime checkout sessions producing 0 completed payments? The unified rollup reports the count but not the cause. This script pulls real Stripe API data for the cause.
 
   Diagnostic surface:
-
   1. Checkout session terminal-status breakdown (complete / expired / open / ...) plus payment_status distribution.
   2. PaymentIntent `last_payment_error` rollup by code, type, and decline_code — distinguishes "buyer abandoned at email step" from "card declined" from "fraud rule fired."
   3. Stripe Account health: `details_submitted`, `charges_enabled`, `payouts_enabled`, `requirements.disabled_reason`, `currently_due`, `past_due`, `pending_verification` arrays — the explicit fields blocking the account from normal processing.
@@ -3465,7 +5553,6 @@
 - [#2092](https://github.com/IgorGanapolsky/ThumbGate/pull/2092) [`2f89fd6`](https://github.com/IgorGanapolsky/ThumbGate/commit/2f89fd6ff0cbdd1980720f3d756e995b0bef2544) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add `GET /v1/telemetry/export` — operator-key-gated endpoint that returns recent raw telemetry-pings + funnel-events rows so the Daily Revenue Loop CI can pull first-party event data off the Railway container and join CTA-click attribution into the unified revenue rollup. Closes the third gap surfaced in the 2026-05-15 audit (Plausible reports pageview→pageview, Stripe reports charges, but the pageview→CTA-click handoff lives in `.thumbgate/telemetry-pings.jsonl` on Railway with no export path).
 
   Endpoint contract:
-
   - Auth: `THUMBGATE_OPERATOR_KEY` or the admin `THUMBGATE_API_KEY` (same auth shape as `/v1/billing/summary`).
   - Query params: `since` (ISO8601, default last 24h), `limit` (default 1000, hard cap 10000), `source` (`telemetry` | `funnel` | `both`, default `both`).
   - Returns `{ generatedAt, since, limit, source, telemetry: { rows, truncated, totalAfterSince }, funnel: { rows, truncated, totalAfterSince } }`.
@@ -3493,7 +5580,6 @@
 - [#2170](https://github.com/IgorGanapolsky/ThumbGate/pull/2170) [`75eba2a`](https://github.com/IgorGanapolsky/ThumbGate/commit/75eba2a46ad1ccdc7e0ad3cb883f38b320b41ecb) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - **Stops the source of the 2,251 zombie Stripe checkout sessions** surfaced by the 2026-05-19 diagnostic (98.2% expired, 0 email captured, $147 amounts).
 
   Root cause was two independent leaks creating sessions on every visit:
-
   1. **`public/index.html:1299`** — the "Start 3-seat Team — $147/mo" landing-page link hardcoded `&confirm=1` in the URL. Every crawler that hit the landing page followed this link → `/checkout/pro?confirm=1` → live Stripe `cs_live_*` session creation. Matches the `$147` amount on most expired sessions in the diagnostic. Fix: drop `confirm=1` from the link. Crawlers + humans now land on the interstitial (same flow as the $19 Pro path).
 
   2. **`scripts/revenue-observability-doctor.js:84`** — the prod healthcheck GETs `/checkout/pro?confirm=1` to verify the redirect contract. Daily-revenue-loop cron runs this script. Each tick = one zombie session. Fix: drop the confirm-path probe; the interstitial-body check on `/checkout/pro` already proves the deflection is live, and the post-deflection confirm path is covered by `checkout-bot-guard` integration tests.
@@ -3507,7 +5593,6 @@
   2026-05-19 audit found 2,210 of 2,251 lifetime Stripe Checkout sessions (98%) were zombies — expired, no email, no payment attempt. Root cause: the interstitial HTML renders a `<a href="/checkout/pro?confirm=1...">` link for the "Pay $19/mo with Stripe →" CTA, and bot crawlers discovered/followed it, bypassing the bot-deflection check on raw GETs and triggering Stripe session creation per crawl.
 
   Two-layer fix:
-
   1. **Server-side:** bot UA + `confirm=1` (alone) no longer treated as confirmed checkout — deflects back to the interstitial. POST requests still proceed (form submissions). A `customer_email` query param also bypasses the bot check, because no real crawler fabricates customer emails on discovered URLs.
 
   2. **HTML-side:** the confirm link in the interstitial now carries `rel="nofollow noindex"` so well-behaved crawlers (Google, Bing, ClaudeBot, GPTBot) stop following it in the first place.
@@ -3537,7 +5622,6 @@
 - [#1884](https://github.com/IgorGanapolsky/ThumbGate/pull/1884) [`a46b371`](https://github.com/IgorGanapolsky/ThumbGate/commit/a46b3718d73c24618cc774f81dff9ecda891022b) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - `/health` and `/healthz` no longer return `status: 'ok'` unconditionally. Each endpoint now probes the relevant downstream subsystem and returns HTTP 503 + `status: 'degraded'` with a per-check breakdown when any probe fails. `/health` verifies feedback-dir writability, hosted-config app-origin, and build-metadata SHA presence. `/healthz` verifies feedback-log + memory-log directories are writable. Backward-compatible payload shape: existing fields preserved, `checks: {}` added. Uptime monitors now detect real service degradation instead of just process liveness.
 
 - [#1981](https://github.com/IgorGanapolsky/ThumbGate/pull/1981) [`d3d3257`](https://github.com/IgorGanapolsky/ThumbGate/commit/d3d32572fb544ac07cf0d26deac41136057162d2) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Ship the high-ROI bundle from the 2026-05-13 revenue-ROI critique. Four code-side improvements ranked by revenue ROI, plus one positioning doc:
-
   - **[#4](https://github.com/IgorGanapolsky/ThumbGate/issues/4) Deploy-verification GitHub Action** (`.github/workflows/deploy-verify.yml`) — triggers on push to main, waits 180s for Railway rebuild, curls `/health` for expected version, curls `/dashboard` for sentinel string, samples any `public/learn|guides|compare/*.html` routes added in the diff, posts a green/red comment on the merging PR. Ends the recurring "did it actually deploy?" trust-burn pattern. The Deployment Verification Gate from CLAUDE.md was manual; now it's automated.
 
   - **[#2](https://github.com/IgorGanapolsky/ThumbGate/issues/2) Plausible custom funnel events** (`scripts/plausible-server-events.js` + 3 server-side fires in `src/api/server.js`) — emits `Checkout Pro Viewed` / `Checkout Pro Email Submitted` / `Checkout Pro Stripe Redirect Started` to the Plausible events API alongside the existing JSONL telemetry. Fire-and-forget, 2s timeout, opt-out via `THUMBGATE_PLAUSIBLE_DISABLE=1` or `DO_NOT_TRACK=1`. Closes the "0/50 checkouts and we don't know why" visibility gap — the three transitions now show up in the same dashboard where pageviews already live, exposing exactly where the funnel drops (landing → email → Stripe → paid).
@@ -4090,7 +6174,6 @@
   Applies the "persistent channel beats per-turn HTTP round trip" pattern (the thesis of OpenAI's 2026-04 Responses-API WebSocket post) to the ThumbGate dashboard. Instead of re-fetching `/v1/feedback/stats` on a manual refresh, clients now subscribe once to `/v1/events` and receive pushed frames as feedback/rule-regen events happen.
 
   Surface:
-
   - **`GET /v1/events`** — Bearer-authed SSE stream. On connect the server emits an `event: connected` frame with the current server version; thereafter every `POST /v1/feedback/capture` emits an `event: feedback` frame (signal + tags + feedbackId + promoted) and every `POST /v1/feedback/rules` emits an `event: rules-updated` frame (path). Heartbeat comment frames every 25s keep Railway / proxy idle timers from closing the connection.
   - **Dashboard client** (`public/dashboard.html`) — subscribes immediately after `connect()` using `fetch()` + `ReadableStream` (needed instead of native `EventSource` so we can send `Authorization: Bearer …`). On any event the client re-pulls `/v1/feedback/stats` and re-renders the summary cards.
 
@@ -4120,7 +6203,6 @@
   logic is always bundled.
 
   This pins the current split at the checkout boundary:
-
   1. checkout attribution parsing now resolves plan/cycle/seat helpers
      through the private API module loader.
   2. checkout offer summaries now resolve pricing constants through the
@@ -4138,7 +6220,6 @@
   bundled.
 
   This pins two more hosted-only edges:
-
   1. `/v1/lessons/search` now resolves through the lesson-search private
      boundary.
   2. `/v1/semantic/describe` now resolves through the semantic-layer
@@ -4156,7 +6237,6 @@
   teal-to-cyan gradient frame) now renders consistently across the three
   public brand surfaces. Before this change each surface had drifted to
   its own raster:
-
   - Landing page (thumbgate.ai): already canonical (header + favicon + og.png)
   - Stripe product catalog: ThumbGate Pro and ThumbGate Team each had a
     different one-off upload (teal shield / dark gate-with-lightning).
@@ -4176,7 +6256,6 @@
 
   Capture first-party buyer behavior on the public landing pages so
   ThumbGate can explain lost dollars with evidence instead of anecdotes.
-
   - track section views, CTA impressions, page exits, and buyer email
     focus/abandon behavior on the homepage and Pro page
   - aggregate behavioral telemetry into funnel dropoff, inferred causes,
@@ -4225,7 +6304,6 @@
   Applying Anthropic's measure-first prompt-eval methodology to ThumbGate's gate layer. The existing `config/evals/agent-safety-eval.json` only had 19 cases — enough to prove the harness worked, not enough to catch regex drift. This PR widens coverage and turns the eval into a merge-blocker so any constraint change that breaks a case gets caught before ship.
 
   **Seed expansion (19 → 67 cases):**
-
   - `no-force-push` — 9 cases (long/short flag, --force-with-lease, flag-after-branch, extra whitespace, uppercase + 3 negative near-misses for normal push/tags/upstream).
   - `no-reset-hard` — 7 cases (HEAD~N, origin/main, @{u}, extra whitespace + soft/mixed/plain resets pass).
   - `no-rm-rf-root` — 8 cases (/, ../, ~, . + node_modules, dist, .cache, single file pass).
@@ -4237,12 +6315,10 @@
   - Generic npm-lint pass case (multi-input tool+content).
 
   **2 real regex gaps surfaced by the expanded coverage (tracked as follow-ups, not fixed here — scope discipline):**
-
   1. `no-env-in-code` does not catch OpenAI's `sk-proj-<alnum>{20+}` format because the embedded dash breaks the `[a-zA-Z0-9]{20,}` run. Pinned as `openai-project-key-gap-passes` so future tightening flips the expectation visibly.
   2. `no-sandbox-network` requires whitespace after `http`/`fetch`, so packed calls like `http.request(opts)` and `fetch('...')` slip through. Pinned as `sandbox-http-dot-request-gap-passes` and `sandbox-fetch-no-space-gap-passes`.
 
   **CI regression gate:**
-
   - New npm script `gate-eval:ci` runs `scripts/gate-eval.js run` which exits non-zero on any case failure.
   - Added step in `.github/workflows/ci.yml` immediately after `npm test` — any constraint change in `config/specs/*.json` that flips a previously-passing case (e.g. widens a deny regex and starts catching a "safe" case) will block merge until the eval JSON is consciously updated in the same PR.
 
@@ -4292,13 +6368,11 @@
   **Why this prompt specifically:**
 
   `inferStructuredLessonLLM` calls Claude with a strict-JSON output contract. It hits exactly the three failure modes that XML tags + multishot exemplars are designed to fix:
-
   1. Model occasionally wraps JSON in code fences despite instructions → tightened with explicit `<guidelines>` clause + `no code fences` prohibition.
   2. Plain-text `Signal: positive` / `Conversation:` headers compete with the conversation content itself for the model's attention → replaced with scoped `<signal>`, `<user_context>`, `<conversation_window>` tags.
   3. Schema description without exemplars means the model has to synthesize shape from an abstract spec → replaced with 5 concrete `<example>` blocks drawn from real ThumbGate incident classes.
 
   **What changed:**
-
   - `LLM_LESSON_SYSTEM_PROMPT` rebuilt with `<task>`, `<output_schema>`, `<guidelines>`, `<examples>` section tags. Schema enum values moved to explicit pipe-delimited unions (`<debugging|implementation|question|error-report|constraint>`).
   - New `LLM_LESSON_MULTISHOT_EXAMPLES` constant — 5 exemplars covering: Edit-before-Read, force-push-to-main, deploy-verification, mock-to-live-in-tests, regression-test-pinning. Each exemplar is a `{signal, conversationWindow, output}` triple; `output` is the exact JSON the model should emit.
   - New `renderMultishotExamplesForPrompt()` renders the exemplar set as `<example><signal>…</signal><conversation_window>…</conversation_window><output>{…}</output></example>` blocks, then inlines them into the system prompt.
@@ -4306,7 +6380,6 @@
   - Signal normalization preserved: `positive`/`up` → `positive`; `negative`/`down` → `negative`.
 
   **New regression tests (`tests/lesson-prompt-shape.test.js`, 9 cases):**
-
   - Every XML section tag (`<task>`, `<output_schema>`, `<guidelines>`, `<examples>`) is balanced and correctly ordered.
   - Every schema enum value (`ALLOWED_TRIGGER_TYPES`, `ALLOWED_ACTION_TYPES`, `ALLOWED_SCOPES`) appears in the prompt — accidental removal surfaces instantly.
   - Multishot exemplar count pinned at 5; must cover both `positive` and `negative` signals.
@@ -4316,12 +6389,10 @@
   - System prompt contains explicit "no code fences / no prose" prohibitions.
 
   **What this does NOT change:**
-
   - No behavior change in `createLesson`, `extractTrigger`, `extractAction`, `extractToolCalls`, or any of the deterministic lesson-building pipeline. Those stay regex-driven and tested by the existing 30-case `tests/lesson-inference.test.js` suite (still green).
   - No measurement of the actual Claude-response quality improvement. That requires a lesson-eval suite analogous to `config/evals/agent-safety-eval.json` plus live API calls — queued as follow-up (`feat/lesson-eval-suite`). Today's PR ships the prompt upgrade and the shape-regression guard; quality measurement is the next loop.
 
   **Follow-up (not in this PR):**
-
   - `feat/lesson-eval-suite` — curate 30+ (signal, conversation_window, expected_lesson) tuples from `.claude/memory/feedback/lessons-index.jsonl` and wire into `scripts/gate-eval.js` as a live A/B suite that compares the old prompt vs the new prompt on the same conversation windows.
 
 - [#1185](https://github.com/IgorGanapolsky/ThumbGate/pull/1185) [`a3952e2`](https://github.com/IgorGanapolsky/ThumbGate/commit/a3952e21e020a1c54bbe70f38cfff5a203e97082) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Refresh the public marketing surface with orchestration-vs-enforcement positioning, plus new buyer workflow pages for platform teams and regulated workflows.
@@ -4335,7 +6406,6 @@
   the public package.
 
   This pins the boundary in two ways:
-
   1. `search_lessons` now resolves through the MCP private-module loader.
   2. MCP tests cover the unavailable-module path for lesson search along
      with the existing private-core tool matrix.
@@ -4350,7 +6420,6 @@
 
   This keeps the public shell compatible with the current runtime while
   making the next extraction cut safer:
-
   1. `get_business_metrics` and `describe_semantic_entity` now route
      through the semantic-layer private boundary.
   2. `context_stuff_lessons` now routes through the lesson-inference
@@ -4365,7 +6434,6 @@
 - [#1270](https://github.com/IgorGanapolsky/ThumbGate/pull/1270) [`8770d0c`](https://github.com/IgorGanapolsky/ThumbGate/commit/8770d0c6378031390bac1986178b91f3108dcfb5) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - fix(operational-dashboard): match operational-summary's loud-failure behavior and full operator-key chain
 
   `operational-dashboard.js` was inconsistent with `operational-summary.js` in two ways:
-
   1. It resolved only `THUMBGATE_API_KEY`, missing the `THUMBGATE_OPERATOR_KEY` env var and `~/.config/thumbgate/operator.json` file paths that the rest of the CLI uses. This caused `north-star` to silently fall back to local data when the operator key was configured correctly for `cfo`.
 
   2. On 401/403 it caught the error and returned empty local dashboard data, mirroring the same silent-$0 bug just fixed in `operational-summary.js`.
@@ -4391,7 +6459,6 @@
 
 - [#1189](https://github.com/IgorGanapolsky/ThumbGate/pull/1189) [`3b2f8ba`](https://github.com/IgorGanapolsky/ThumbGate/commit/3b2f8ba0f2fb5fc1d4440095557ecd6b537210c9) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Fix three post-everywhere dispatcher contract mismatches discovered live
   2026-04-22 during the ChatGPT CPC ads campaign:
-
   - `postToLinkedIn` called `linkedin.publishPost({text})`; the module exports
     `publishTextPost(token, personUrn, text)`.
   - `postToThreads` called `threads.publishPost({text})`; no such export (real
@@ -4415,7 +6482,6 @@
   Codify the two-repo product boundary on the three canonical directive
   files so future sessions — across Claude, Codex, and Gemini — don't
   drift the public shell back toward proprietary intelligence surfaces.
-
   - **Public shell** (`IgorGanapolsky/ThumbGate`, npm `thumbgate`): CLI,
     hook installer, adapter configs, local gate runner, public schemas,
     marketing. Thin by design.
@@ -4439,7 +6505,6 @@
   so each "split complete" claim was unverifiable.
 
   The test asserts three directive-codified violation triggers:
-
   1. No packaged JS/TS file imports `thumbgate-core`, `@thumbgate/core`,
      or `../ThumbGate-Core`. Public code must talk to Core over a wire
      protocol, never direct `require`.
@@ -4508,7 +6573,6 @@
 - [#1231](https://github.com/IgorGanapolsky/ThumbGate/pull/1231) [`256450a`](https://github.com/IgorGanapolsky/ThumbGate/commit/256450a0ea899a84598b2529a843ab34fd08b799) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - feat(billing): differentiate ThumbGate Free/Pro/Team with tier-specific product icons
 
   CEO flagged that the Stripe product catalog renders "ThumbGate Team" and "ThumbGate Pro" with the same icon. Root cause: `scripts/billing.js` always shipped `thumbgate-icon-512.png` in `product_data.images` regardless of plan, so Stripe had no way to draw them differently.
-
   - Added `public/assets/brand/thumbgate-mark-{pro,team}.svg` and rendered 512×512 PNGs. Pro adds a gold PRO ribbon to the upper-right; Team adds a violet pill with three stacked member dots. The core TG gate glyph is unchanged so cross-surface brand continuity holds.
   - Introduced `resolveTierIconUrl(planId, appOrigin)` in `scripts/billing.js`; `buildCheckoutProductData` now accepts `planId` and picks the right icon per plan.
   - Added `scripts/stripe-sync-product-images.js` (idempotent) to patch the `images` field on existing dashboard Products so already-created Team/Pro rows stop rendering as twins. Must run post-deploy once the PNGs are live on the public shell.
@@ -4563,7 +6627,6 @@
   so AI retrievers can cite with provenance.
 
   The page surfaces:
-
   - Active gates (manual + auto-promoted)
   - Actions blocked / warned
   - Top blocked gate + last promotion
@@ -4634,7 +6697,6 @@
 - [#1119](https://github.com/IgorGanapolsky/ThumbGate/pull/1119) [`6e28801`](https://github.com/IgorGanapolsky/ThumbGate/commit/6e2880115ec815c374f3b86a314e22bb0dd44a4e) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Adopt Git 2.54 local config hooks for ThumbGate installs, keep older Git clients on `core.hooksPath`, and harden proof/test temp repos against ambient operator hooks.
 
 - [#1119](https://github.com/IgorGanapolsky/ThumbGate/pull/1119) [`6e28801`](https://github.com/IgorGanapolsky/ThumbGate/commit/6e2880115ec815c374f3b86a314e22bb0dd44a4e) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - fix(installer): harden git-hook-installer.js against SonarCloud quality-gate findings
-
   - Tighten hook file permissions from `0o755` to `0o700`. Git runs hooks as the
     same user that invoked the git command, so group/other execute bits served
     no purpose and only widened the attack surface (SonarCloud S2612).
@@ -4675,7 +6737,6 @@
   retained as a secondary "Source (MIT)" reference for credibility.
 
   Covers:
-
   - `scripts/social-post-hourly.js` — daily LinkedIn/X poster, 7 content
     angles. `horror-story`, `tip`, `product-demo` now lead with the
     tracked landing URL.
@@ -4790,7 +6851,6 @@
 - [#963](https://github.com/IgorGanapolsky/ThumbGate/pull/963) [`289fc4f`](https://github.com/IgorGanapolsky/ThumbGate/commit/289fc4f27ce36ce7300381b65b39cd919c8fe002) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add Bayes-optimal decision layer for the pre-tool-use gate. The legacy gate blocks when any matched lesson tag has a heuristic risk score ≥ a single global threshold — a "threshold-on-heuristic" rule that cannot express asymmetric misclassification costs (e.g., false-allowing a `deploy-prod`-tagged call is orders of magnitude more expensive than false-blocking a lint fix). The new layer computes `P(harmful | tags)` via a clipped Bayes-factor update over the trained scorer's probability and per-tag empirical risk rates, then picks the action that minimizes expected loss under a configurable loss matrix. The gate also now exposes a Bayes-error-rate metric (the irreducible floor of the current feature set) on `gate-stats` — a stopping rule for threshold tuning. The decision path is opt-in via `THUMBGATE_HOOKS_BAYES_OPTIMAL=1` or `bayesOptimalEnabled: true` in `config/enforcement.json`, and fails open back to the legacy rule on any error. Thompson Sampling gains an `argmaxPosteriors` + `pickBestCategory` exploit-mode counterpart to `samplePosteriors` for hot-path selection without exploration noise.
 
 - [#960](https://github.com/IgorGanapolsky/ThumbGate/pull/960) [`b479da1`](https://github.com/IgorGanapolsky/ThumbGate/commit/b479da1964a32b461589be1d45c7d960e1dbe6c3) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add high-ROI MCP agent-discovery and research-loop surfaces.
-
   - Publish progressive MCP discovery manifests under `.well-known/mcp`, including a compact tool index, per-tool schema URLs, skill manifests, and application manifests so AI agents and crawlers can load ThumbGate without stuffing every tool into context.
   - Add `run_autoresearch` as a bounded MCP tool for Shopify-style baseline, hypothesis, holdout, and keep/discard loops around revenue and reliability metrics.
   - Add `plan_multimodal_retrieval` so operators can plan screenshot, PDF, dashboard, and proof-artifact retrieval using multimodal sentence-transformer guidance, Matryoshka-style dimensions, reranker metrics, and hard-negative holdouts before spending GPU time.
@@ -4802,7 +6862,6 @@
 - [#957](https://github.com/IgorGanapolsky/ThumbGate/pull/957) [`68b3de3`](https://github.com/IgorGanapolsky/ThumbGate/commit/68b3de3c00ec861ee5709e5667535f6f6ddd2586) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Agentic-engineering Leader Agent endpoints: completion gate, swarm coordinator, and unified observability.
 
   Adds three MCP tools that lift ThumbGate from a bag of primitives into a Leader-Agent coordination layer (per the LangChain agentic-engineering framing — worker agents consume, leader endpoints coordinate and verify):
-
   - `require_evidence_for_claim` — completion gate. Wraps `verifyClaimEvidence` with a first-class `blocking` boolean and mode (`blocking` default, `advisory`). Records the decision to the audit trail under `gateId: completion_claim`. Agents call this before declaring done/fixed/shipped; hooks honor the blocking flag to stop evidence-free completion claims.
   - `distribute_context_to_agents` — swarm coordinator. Constructs one context pack via `constructContextPack` and records a `context_pack_distributed` provenance event per named agent (dedup'd, capped at `MAX_AGENTS=32`, TTL defaults to 15 minutes). Replaces N independent context derivations by auto-agents (perplexity-bug-resolver, codex-reviewer, grok-x-intelligence, etc.) with one shared pack.
   - `session_report` — unified observability rollup. Aggregates feedback stats, gate stats, and windowed provenance into a single LangSmith-style report. `windowHours` clamps to `[1, 720]`; invalid/missing input falls back to the 24h default. Errors in any section are isolated via a per-section `errors` map so one broken source doesn't sink the report.
@@ -4822,14 +6881,12 @@
 ### Minor Changes
 
 - [#954](https://github.com/IgorGanapolsky/ThumbGate/pull/954) [`d48608e`](https://github.com/IgorGanapolsky/ThumbGate/commit/d48608ea2f7956aa4d513878b8d5e7d82596f213) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Enforcement teeth: move ThumbGate's PreToolUse path from advisory to preventive.
-
   - `capture_feedback` now surfaces `correctiveActions` as a top-level `<system-reminder>` block in the MCP response (content[1]) alongside the JSON body (content[0]), so prior lessons reach the calling agent as first-class context instead of buried JSON.
   - Replaces the no-op `scripts/hook-verify-before-done.sh` with `scripts/hook-pre-tool-use.js` (matcher expanded to `Bash|Edit|Write`). The new hook: (1) preserves the existing curl-to-prod timestamp tracking; (2) calls `retrieveWithRerankingSync` against the about-to-run tool and injects matched lessons via `hookSpecificOutput.additionalContext`; (3) opt-in via `THUMBGATE_HOOKS_ENFORCE=1`, blocks tool calls with `decision:"block"` when a matched lesson carries a high-risk tag at/above threshold (default 5, configurable via `THUMBGATE_HOOKS_ENFORCE_THRESHOLD`); (4) opt-in via `THUMBGATE_AUTOGATE_PR_COMMITS=1`, auto-registers a `thread-resolution-verified` claim gate when `git commit` runs on a non-main branch.
   - `bin/cli.js session-start` now emits top ThumbGate hard-block rules and top high-risk tags as a structured `hookSpecificOutput.additionalContext` reminder (with stderr fallback for older Claude Code versions), so session start forces the agent to see current enforcement state rather than relying on opt-in `recall`.
   - Every enforcement path fails open: malformed hook stdin, missing risk model, or any uncaught exception in the hook exits 0 with no block, ensuring a bug never deadlocks the agent. Flags default to OFF so the first misfiring regex can be corrected in the same session that shipped it.
 
 - Add a canonical autonomous control-plane workflow to ThumbGate itself.
-
   - Add `scripts/autonomous-workflow.js`, a durable `intent -> plan -> execute -> verify -> report` runner built on top of the existing async job runtime, workflow checkpoints, and proof-backed workflow logs.
   - Extend `scripts/workflow-gate-checkpoint.js` so checkpoints can persist workflow phase, status, plan, intent, evidence, report metadata, and merged workflow-level metadata across restarts.
   - Persist evidence-backed workflow artifacts under `.thumbgate/autonomous-workflows/<workflowId>/` and record proof-backed workflow runs only when verification accepts the output and artifacts exist.
@@ -4852,12 +6909,10 @@
 - [#902](https://github.com/IgorGanapolsky/ThumbGate/pull/902) [`94d3882`](https://github.com/IgorGanapolsky/ThumbGate/commit/94d38820541d05dfed391754d95ed45671fa3761) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add ElevenLabs-based demo voiceover automation (`scripts/generate-demo-voiceover.js`) that extracts narration from the canonical demo video script and synthesizes an mp3 via the ElevenLabs TTS API. Promote the landing page demo video out of the collapsed `<details>` into a visible inline hero embed, add a 90-second demo section to the top of `README.md`, and rewrite the Show HN launch draft around the token-cost mission. Schedule `reply-monitor.yml` daily at 13:00 UTC with LinkedIn environment passthrough, and ship two LinkedIn ops docs: a 2-minute daily manual-check runbook and a fully-drafted LinkedIn Community Management API application package.
 
 - [#926](https://github.com/IgorGanapolsky/ThumbGate/pull/926) [`d8d1047`](https://github.com/IgorGanapolsky/ThumbGate/commit/d8d10477a013609acaf69c8e9c14794f232ffe7d) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add lightweight durable-step helper (`scripts/durability/step.js`) inspired by Vercel Workflows' "use step" pattern. Wraps external I/O with uniform retry + idempotency semantics without pulling in a full durable-execution runtime:
-
   - **`runStep(name, opts, fn)`** — retry with exponential backoff, classifying transient vs permanent errors (HTTP 429/5xx retry, 4xx bail, socket codes retry, `nonRetryable` flag bails immediately)
   - **`idempotencyKey(...parts)`** — stable SHA-256-derived 32-char key for safe POST retry
 
   Wired into three highest-leverage call sites:
-
   1. **Zernio publisher** (`publishPost`, `schedulePost`) — adds `Idempotency-Key` header so retried POSTs collapse to one published post on Zernio's side. Plan-quota errors are tagged `nonRetryable` to avoid wasting retries on 402-equivalents.
   2. **LanceDB vector write** (`upsertFeedback`) — survives transient filesystem contention (EBUSY / lock timeouts) with 2-retry backoff; embedding is pure CPU so not retried.
   3. **Anthropic SDK call** (`callClaude`) — retries 429/5xx, bails on malformed-prompt / auth errors. Contract-preserving: callers still get `null` on permanent failure.
@@ -4871,7 +6926,6 @@
 - [#952](https://github.com/IgorGanapolsky/ThumbGate/pull/952) [`dadf4ba`](https://github.com/IgorGanapolsky/ThumbGate/commit/dadf4bae8cd328d032121ebe265733ffc84d9b38) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add `buildRecentCorrectiveActionsContext` to `scripts/gates-engine.js`: surfaces the 3 most recent captured mistakes (from `memory-log.jsonl`, last 24h) as `hookSpecificOutput.additionalContext` on every tool call. Plugs the cold-start gap where a just-captured mistake would otherwise wait for semantic match or the recurring-pattern threshold before reaching the agent's context.
 
 - [#889](https://github.com/IgorGanapolsky/ThumbGate/pull/889) [`bc79ae2`](https://github.com/IgorGanapolsky/ThumbGate/commit/bc79ae264d6f4813af84d536b7ddb963946914b9) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Reposition ThumbGate around a single sharp mission: **stop your AI from making the same mistake twice.** Repeated AI mistakes cost real money in tokens — one thumbs-down captures the lesson and ThumbGate blocks that exact pattern on every future call, across every agent.
-
   - **New hero copy everywhere** — plain-English, pain-point-in-one-sentence, no buzzword cadence. Applied to landing page, README, meta/OG tags, JSON-LD, package.json, plugin.json, and `config/github-about.json`.
   - **Live "💸 Tokens Saved" counter** on the dashboard. New `scripts/token-savings.js` helper (21 tests, Sonnet-blended default) turns blocked-gate + bot-deflection counts into a live token + dollar estimate. Swap in your own model mix to honestly reflect your Anthropic / OpenAI bill.
   - **New ClawHub / OpenClaw distribution skill** — `dist/clawhub-skill/SKILL.md` — ready for `npm run clawhub:publish` once authenticated. Expands the distribution surface to the OpenClaw skill marketplace alongside the Claude Extension, Codex plugin, npm, and MCP marketplaces.
@@ -4911,7 +6965,6 @@
 - [#895](https://github.com/IgorGanapolsky/ThumbGate/pull/895) [`fbc66c9`](https://github.com/IgorGanapolsky/ThumbGate/commit/fbc66c989c830acd2513ff77769627e2aa242919) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Wire the full Codex hook bundle during init and add the Codex status line target to the generated local config.
 
 - [#880](https://github.com/IgorGanapolsky/ThumbGate/pull/880) [`7ddf48f`](https://github.com/IgorGanapolsky/ThumbGate/commit/7ddf48f664dd113dc933006f46f2c78e905a66ac) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Landing page conversion overhaul: restructure visual hierarchy for conversion
-
   - Hero: single dominant CTA (install command + Install Free CLI), secondary CTAs grouped and visually demoted
   - Terminal demo: moved immediately after hero to show the product before any explanation
   - Trust bar: added above-the-fold honest social proof (MIT, GitHub stars, local-first, 6 integrations)
@@ -4964,7 +7017,6 @@
 - [#878](https://github.com/IgorGanapolsky/ThumbGate/pull/878) [`927e3ca`](https://github.com/IgorGanapolsky/ThumbGate/commit/927e3cacd6eccb4a02fe68f5f2912bb4ab16d626) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - feat: Claude-first landing page overhaul
 
   Restructures the entire landing page to prominently feature Claude plugin, Claude Extension, and Claude Code alongside (and above) the GPT promotion:
-
   - Hero section: rewrites subtitle from GPT-first to agent-agnostic, adds "Install Claude Extension" as a primary amber CTA button
   - New dedicated Claude Code section added before the ChatGPT GPT section
   - Compatibility grid reordered: Claude Desktop Extension first, Claude Code Skill second, ChatGPT demoted to last
@@ -4975,7 +7027,6 @@
   - GPT section renamed to "Also Available" to reduce GPT-first impression
 
 - [#914](https://github.com/IgorGanapolsky/ThumbGate/pull/914) [`e6c6012`](https://github.com/IgorGanapolsky/ThumbGate/commit/e6c60120cc88021e59517eed0184e39c17548456) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Landing page congruence fixes and dashboard deep-linking:
-
   - Remove misleading "1 agent" Free tier bullet (no per-agent enforcement exists in rate-limiter)
   - Rephrase Free tier bullets to match actual code behavior (1 auto-promoted prevention rule, built-in safety gates)
   - Add hash-based deep-linking to dashboard: `/dashboard#insights`, `/dashboard#gates`, `/dashboard#export` now auto-switch tabs
@@ -5002,7 +7053,6 @@
 - [#863](https://github.com/IgorGanapolsky/ThumbGate/pull/863) [`2a048e2`](https://github.com/IgorGanapolsky/ThumbGate/commit/2a048e2f9d910da2b2689656109af2e2364f7ee1) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Wire Stripe pricing calls to action into the marketing autopilot and scheduled X revenue loop.
 
 - [#881](https://github.com/IgorGanapolsky/ThumbGate/pull/881) [`91e971d`](https://github.com/IgorGanapolsky/ThumbGate/commit/91e971daa57d69ec5ce8ab2e85f0ac349828dd15) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - fix(monetization): enforce lifetime free-tier caps, reduce Team pricing to $49/seat
-
   - Rate limiter switched from daily resets to lifetime caps (3 captures, 1 rule, recall blocked)
   - Team plan reduced from $99 to $49/seat/month with new Stripe price ID
   - Landing page rewritten with pain-first copy, hard limits visible, updated CTAs
@@ -5070,7 +7120,6 @@
   TUI command browser.
 
   **2. `--json` everywhere**
-
   - `thumbgate stats --json` → structured payload with total, positives, negatives,
     approvalRate, recentTrend, revenueAtRisk, topTags, recentActivity
   - `thumbgate gate-stats --json` → all gate engine metrics except the full gates
@@ -5078,7 +7127,6 @@
   - `thumbgate doctor --json` already existed; now documented in schema
 
   **3. `--local` / `--remote` flag on `lessons`**
-
   - `thumbgate lessons --local` (default) uses the local JSONL/SQLite store
   - `thumbgate lessons --remote` fetches from the hosted Railway instance at
     `GET /v1/lessons/search?q=...&limit=...` — same response shape
@@ -5090,7 +7138,6 @@
 
   Introduces `scripts/lesson-reranker.js` — a field-weighted BM25F cross-encoder
   that processes (query, lesson) pairs jointly rather than independently:
-
   - **Field weighting**: query terms in `whatWentWrong` (weight 3.0) contribute
     more than the same term in `tags` (weight 0.4), catching field-specific
     relevance that bi-encoders miss
@@ -5119,7 +7166,6 @@
   learned and what gates are active.
 
   Features:
-
   - 4 tabs (1-4 or Tab key): Lessons · Gates · Stats · Rules
   - ↑/↓ or j/k to navigate, `/` to search/filter, Enter for detail view
   - Color-coded signal indicators (● negative = red, ● positive = green)
@@ -5230,7 +7276,6 @@
   position Pro as the upgrade path once users hit free tier limits (3 captures/day).
 
   Changes:
-
   - Hero: `npx thumbgate init` is now the prominent hero element with enlarged
     copy-to-clipboard; "Install Free CLI" is the primary button; "Upgrade to Pro"
     is smaller and secondary
@@ -5275,7 +7320,6 @@
 - [#668](https://github.com/IgorGanapolsky/ThumbGate/pull/668) [`471f140`](https://github.com/IgorGanapolsky/ThumbGate/commit/471f1408bc78c45da722726178feb9e681449e73) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Serve llms.txt from public route without auth so LLM crawlers can discover ThumbGate
 
 - [#812](https://github.com/IgorGanapolsky/ThumbGate/pull/812) [`66277a7`](https://github.com/IgorGanapolsky/ThumbGate/commit/66277a7adfd6778a0c4954339ea4408e5bc63848) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - feat(ci): autonomous marketing autopilot every 4 hours — video, text posts, Reddit, Dev.to
-
   - video-autopilot.yml: generates slide-based MP4 (6 rotating templates), posts to TikTok/YouTube/Instagram via Zernio every 4 hours with per-platform cooldowns
   - marketing-autopilot.yml: rewritten to fire every 4 hours (was Mon/Wed/Fri), all secrets wired (DEVTO_API_KEY, Reddit password OAuth, full X API), fixed reddit.publishToReddit() call, added Dev.to article step with 7-day dedup
   - marketing-db.js: SQLite dedup + analytics tracker prevents double-posting
@@ -5292,7 +7336,6 @@
 - [#751](https://github.com/IgorGanapolsky/ThumbGate/pull/751) [`01bebb7`](https://github.com/IgorGanapolsky/ThumbGate/commit/01bebb7c69f716b8fdafcbcdd6a1cf4b8f9a3961) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Wire PostHog analytics into the landing page for funnel visibility. Tracks four CTA events: workflow_sprint, install_codex, install_claude, and pro_upgrade. API key is now server-injected via the **POSTHOG_API_KEY** placeholder in hostedConfig, not hardcoded in the HTML.
 
 - [#806](https://github.com/IgorGanapolsky/ThumbGate/pull/806) [`4ce250d`](https://github.com/IgorGanapolsky/ThumbGate/commit/4ce250d08658590ab2470b847f8c8d1539257da5) Thanks [@IgorGanapolsky](https://github.com/IgorGanapolsky)! - Add automatic $pageview tracking and PostHog reverse proxy for ad-blocker bypass
-
   - Added posthog.capture('$pageview') after init to track all landing page visits
   - Added /ingest reverse proxy route in server.js to forward PostHog events through own domain
   - Changed PostHog api_host from us.i.posthog.com to /ingest to bypass ad blockers

@@ -25,7 +25,7 @@ test('capture_feedback tool exists with required signal param', () => {
   assert.ok(captureTool.inputSchema.properties.conversationWindow, 'capture_feedback must expose conversationWindow for structured reflection');
   assert.ok(captureTool.inputSchema.properties.relatedFeedbackId, 'capture_feedback must expose relatedFeedbackId');
   assert.equal(captureTool.annotations.destructiveHint, true, 'capture_feedback mutates durable feedback state');
-  assert.equal(captureTool.annotations.readOnlyHint, undefined);
+  assert.equal(captureTool.annotations.readOnlyHint, false);
 });
 
 test('lesson retrieval tools expose complete memory scope controls', () => {
@@ -246,4 +246,15 @@ test('inferWriteRiskTier maps annotations to WriteGuard-style tiers', () => {
       `${tool.name} missing valid writeRiskTier`,
     );
   }
+});
+
+test('every tool input property declares a type (Claude directory connector validation)', () => {
+  for (const tool of TOOLS) {
+    for (const [key, def] of Object.entries(tool.inputSchema.properties || {})) {
+      assert.ok(def && def.type, `${tool.name}.inputSchema.properties.${key} is missing a type`);
+    }
+  }
+  const sentinelTool = TOOLS.find((tool) => tool.name === 'workflow_sentinel');
+  assert.equal(sentinelTool.inputSchema.properties.input.type, 'object');
+  assert.equal(sentinelTool.inputSchema.properties.arguments.type, 'object');
 });

@@ -1,6 +1,8 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const { projectForRecord, matchesProject } = require('./project-identity');
+const { iterateRows, accountAttribution, attributionForFile } = require('./project-catalog');
 const { canonicalHash, findCanonicalDuplicate } = require('./lesson-canonical');
 
 const SIMILARITY_THRESHOLD = 0.6;
@@ -48,8 +50,20 @@ function appendJSONLLocal(filePath, record) {
  * The canonical pass runs first because it's O(N) with constant work per
  * entry and rejects trivial duplicates before we pay the Jaccard price.
  */
+function readLessonsInFile(memoryLogPath, projectKey) {
+  if (!fs.existsSync(memoryLogPath) || fs.lstatSync(memoryLogPath).isSymbolicLink()) return [];
+  const attribution = accountAttribution(path.dirname(memoryLogPath));
+  const rows = [];
+  const fileAttribution = attributionForFile(attribution, memoryLogPath); // once per file, not per row (copies the id maps)
+  for (const record of iterateRows(memoryLogPath)) {
+    const row = { ...record, ...projectForRecord(record, fileAttribution) };
+    if (row.projectKey === projectKey) rows.push(row);
+  }
+  return rows;
+}
+
 function findSimilarLesson(memoryLogPath, newRecord) {
-  const existing = readJSONLLocal(memoryLogPath, { maxLines: 200 });
+  const existing = readLessonsInFile(memoryLogPath, projectForRecord(newRecord).projectKey).slice(-200);
 
   // Layer 1: canonical-hash exact match (normalization-invariant).
   const canonicalMatch = findCanonicalDuplicate(existing, newRecord);
@@ -79,9 +93,17 @@ function findSimilarLesson(memoryLogPath, newRecord) {
  * Merge a new feedback event into an existing lesson.
  * Increments occurrence count, updates timestamp, enriches context.
  */
-function mergeIntoExisting(memoryLogPath, existingLesson, newRecord, newFeedbackEvent) {
+function mergeIntoExisting(memoryLogPath, existingLesson, newRecord, newFeedbackEvent, { enrichContent = true } = {}) {
+  const { normalizeFeedbackStrength } = require('./feedback-schema');
+  const strength = Math.max(
+    normalizeFeedbackStrength(existingLesson && existingLesson.strength),
+    normalizeFeedbackStrength(newRecord && newRecord.strength),
+    normalizeFeedbackStrength(newFeedbackEvent && newFeedbackEvent.strength),
+  );
   const merged = {
     ...existingLesson,
+    // A merely similar lesson stays its own row, so the existing lesson keeps its own strength.
+    strength: enrichContent ? strength : normalizeFeedbackStrength(existingLesson && existingLesson.strength),
     occurrences: (existingLesson.occurrences || 1) + 1,
     lastUpdated: new Date().toISOString(),
     mergedFeedbackIds: [
@@ -90,8 +112,9 @@ function mergeIntoExisting(memoryLogPath, existingLesson, newRecord, newFeedback
     ].slice(-20), // Keep last 20 IDs
   };
 
-  // Enrich context if the new one adds information
-  if (newRecord.content && newRecord.content.length > (existingLesson.content || '').length) {
+  // Enrich context if the new one adds information. A caller that keeps the new lesson as its own row passes
+  // enrichContent false so the earlier lesson's text is never overwritten.
+  if (enrichContent && newRecord.content && newRecord.content.length > (existingLesson.content || '').length) {
     merged.content = newRecord.content;
   }
 
@@ -143,14 +166,16 @@ function synthesizePreventionRule(lesson) {
 /**
  * Update a single record in a JSONL file by ID.
  */
-function updateRecordInJsonl(filePath, recordId, updatedRecord) {
+function updateRecordInJsonl(filePath, recordId, updatedRecord, options = {}) {
   if (!fs.existsSync(filePath)) return false;
   const lines = fs.readFileSync(filePath, 'utf-8').split('\n').filter(Boolean);
+  const projectKey = options.projectKey ?? updatedRecord.projectKey;
+  const attribution = attributionForFile(options.attribution || accountAttribution(path.dirname(filePath)), filePath);
   let found = false;
   const updated = lines.map(function(line) {
     try {
       const obj = JSON.parse(line);
-      if (obj.id === recordId) {
+      if (obj.id === recordId && matchesProject(projectForRecord(obj, attribution), projectKey)) {
         found = true;
         return JSON.stringify(updatedRecord);
       }
@@ -166,13 +191,14 @@ function updateRecordInJsonl(filePath, recordId, updatedRecord) {
 /**
  * Delete a single record from a JSONL file by ID.
  */
-function deleteRecordFromJsonl(filePath, recordId) {
+function deleteRecordFromJsonl(filePath, recordId, options = {}) {
   if (!fs.existsSync(filePath)) return false;
   const lines = fs.readFileSync(filePath, 'utf-8').split('\n').filter(Boolean);
+  const attribution = attributionForFile(options.attribution || accountAttribution(path.dirname(filePath)), filePath);
   const filtered = lines.filter(function(line) {
     try {
       const obj = JSON.parse(line);
-      return obj.id !== recordId;
+      return obj.id !== recordId || !matchesProject(projectForRecord(obj, attribution), options.projectKey);
     } catch { return true; }
   });
   if (filtered.length === lines.length) return false;

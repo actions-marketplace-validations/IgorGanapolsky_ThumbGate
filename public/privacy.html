@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Privacy Policy — ThumbGate</title>
   <meta name="description" content="ThumbGate Privacy Policy, Zero Workspace Telemetry Guarantee, data collection, sharing, retention, subprocessors, and contact.">
-  <link rel="canonical" href="https://thumbgate.ai/privacy">
+  <meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
+<link rel="canonical" href="https://thumbgate.ai/privacy">
   <style>
     :root { --ink:#171d1a; --muted:#5b6761; --paper:#f5f2e9; --card:#fffdf8; --line:#d8d4c8; --green:#006e52; }
     * { box-sizing:border-box; }
@@ -46,7 +48,7 @@
 
   <main class="shell">
     <h1>Privacy Policy</h1>
-    <div class="meta">Last Updated: August 12, 2026 · Version 1.3.0</div>
+    <div class="meta">Last Updated: December 23, 2026 · Version 1.3.2</div>
 
     <div class="card">
       <strong>Zero Workspace Telemetry Guarantee.</strong> The local <code>thumbgate</code> CLI and open-source engine operate on your host disk (<code>~/.thumbgate/</code>, <code>.claude/</code>). Zero workspace source code, repository contents, or project file data is fetched, transmitted, or publicly rendered by ThumbGate.
@@ -60,10 +62,15 @@
     <p>We collect information only as needed to operate the product you use:</p>
     <ul>
       <li>Local installs: feedback, lessons, and prevention rules stay on your machine unless you point the system at a hosted endpoint.</li>
+      <li>Claude Directory plugin: the plugin connects to our hosted server. When you confirm feedback, the server stores your rating, short description and correction or explanation. We use those fields to provide feedback reports, lessons and prevention rules. Hosted account retention and deletion terms below apply. Keep personal data, secrets and conversation text out of those fields.</li>
       <li>Hosted / Pro features: account identity, API keys, pairing metadata, and workflow operational metadata associated with your account.</li>
+      <li>For Engineers questionnaire. If you choose to keep a draft, your browser saves your answers in this tab only. Untick the box or send the form to erase the draft. Contact and permission fields stay out of the draft. We store the answers you submit, optional contact details, your permissions, a confirmation code and the submission time. We use your answers for product research. We only quote you anonymously with separate permission. For deletion, email the confirmation code to <a href="mailto:privacy@thumbgate.ai">privacy@thumbgate.ai</a>.</li>
       <li>Billing: payment identifiers via Stripe and related processors.</li>
-      <li>Optional CLI telemetry is best-effort install/usage metadata. Disable with <code>THUMBGATE_NO_TELEMETRY=1</code> or <code>DO_NOT_TRACK=1</code>.</li>
-      <li>Marketing pages may record first-party funnel events and, when no GPC/DNT signal is present, Plausible / PostHog page analytics. First-party events carry visitor and session identifiers (pseudonymous, not anonymous). See <a href="#your-privacy-choices">Your Privacy Choices</a>.</li>
+      <li>Starting a checkout: to tell people, AI agents and scripts apart, we record five facts about the click: whether the browser says it is automated, whether it runs without a screen, which AI company's agent signed the request, whether you came from another page on our site, and roughly how many seconds passed before the click. We keep them only with the checkout record in Stripe. They never block or change a purchase. If your browser sends a GPC or DNT signal, none of these five is recorded.</li>
+      <li>Gate decisions run on your machine. Optional CLI telemetry is best-effort and sends an event name, a random install ID and session ID, whether the install looks like a person, CI or an owner or agent machine, that it came from the CLI, platform, CPU type, Node and ThumbGate versions, a timestamp and the install source if you set one. A thumbs rating adds up or down and your plan; a free-plan limit adds the CLI action that hit it; a block adds the rule's id. Disable with <code>THUMBGATE_NO_TELEMETRY=1</code> or <code>DO_NOT_TRACK=1</code>. In releases up to 27 November 2026 the id of a learned rule contains words from the blocked command, and <code>DO_NOT_TRACK=1</code> alone does not stop the install ping, so use <code>THUMBGATE_NO_TELEMETRY=1</code>. Later releases send learned rules as "learned".</li>
+      <li>Marketing pages may record first-party funnel events and, when no GPC/DNT signal is present, Plausible / PostHog page analytics and Microsoft Clarity session analytics (heatmaps and session replay, with form fields masked; never on sign-in, checkout, billing, dashboard or admin pages). Clarity loads only after you press Accept on our analytics banner; until then no Clarity script or request leaves the page. If you decline, or later withdraw, we tell Clarity consent is withdrawn so it erases its cookies. Change your choice any time with <a href="#" data-analytics-consent>Analytics choices</a>. Public pages, including checkout and the post-purchase page, also send Google Analytics page views and funnel events (checkout started, purchase completed, with the plan and price only; never your email or payment details). Google Analytics never runs for GPC/DNT visitors, never uses advertising storage, sets no Google Analytics cookies for anyone until they press Accept on the analytics banner (before that it sends only cookieless pings), and stops setting cookies for anyone who declines. First-party events carry visitor and session identifiers (pseudonymous, not anonymous). Our own server sets three first-party cookies on your first visit, <code>thumbgate_visitor_id</code>, <code>thumbgate_session_id</code> and <code>thumbgate_acquisition_id</code>, holding random ids that link a visit to a later checkout; they go to no third party, and visitors who send a GPC or DNT signal do not get them. See <a href="#your-privacy-choices">Your Privacy Choices</a>.</li>
+      <li>Marketing pages keep the campaign tags from the link you arrived on (utm_source, utm_medium, utm_campaign, utm_content) in your browser's session storage under the key tg_utm until you close the tab, and send them with the page-view events pricing_view and matrix_view to our analytics. We store no other personal data there, and no command text.</li>
+      <li>Marketing pages also load Orion, a visit-analytics tag from paradigmmachines.ai. Orion records how a visit goes: page views, pointer movement, scrolling and clicks, including a replay of the visit. It follows the same rules as Clarity above: it loads only after you press Accept on the analytics banner, never on sign-in, checkout, billing, dashboard or admin pages, and not when your browser sends a GPC or DNT signal. Declining or withdrawing stops it. To opt out, press Decline, or turn on Global Privacy Control or Do Not Track in your browser; the site works the same either way. We do not tell Orion who you are: we never pass it your name, email address or phone number.</li>
     </ul>
 
     <h2>Data Sharing</h2>
@@ -79,12 +86,22 @@
     <p>Absent such a signal, marketing-page analytics are <strong>pseudonymous, not anonymous</strong>:
       pages attach a visitor identifier and a session identifier to page-view and conversion events
       so we can count distinct visits. These identifiers are not linked to a name or email unless
-      you submit one to us. CLI telemetry is separate and can be disabled with
-      <code>THUMBGATE_NO_TELEMETRY=1</code> or <code>DO_NOT_TRACK=1</code>.</p>
+      you submit one to us. CLI telemetry is separate and is off until you turn it on with
+      <code>thumbgate telemetry on</code>; <code>THUMBGATE_NO_TELEMETRY=1</code> or <code>DO_NOT_TRACK=1</code> always keeps it off.</p>
     <p>To exercise any California privacy right &mdash; to know, delete, correct, or limit use of
       sensitive personal information &mdash; email
       <a href="mailto:igor@igorganapolsky.com">igor@igorganapolsky.com</a>. We respond within the
       statutory period.</p>
+
+    <h2 id="openai-ads">OpenAI Ads measurement (opt-in)</h2>
+    <p>If you arrive from an OpenAI (ChatGPT) ad, a banner on our home, pricing, how-it-works and checkout pages
+      asks whether OpenAI Ads may measure the visit. Nothing is loaded for measurement until you tap
+      <strong>Allow</strong>; the default is off, and Global Privacy Control or Do Not Track keeps it off. If you allow it,
+      OpenAI's pixel sets two cookies, <code>__oppref</code> (30 days, the ad click reference) and <code>__obref</code>
+      (365 days, a random browser reference), and sends page views and the start of checkout to OpenAI. If you then buy,
+      our server sends OpenAI one event with the order id, the plan, the amount and the cookie values. We never send your
+      email, name or phone number. To opt out, choose <strong>No thanks</strong> or clear
+      <code>tg_oai_consent</code> in site data and decline again. OpenAI handles that data under its own privacy policy.</p>
 
     <h2>Subprocessors</h2>
     <table>
@@ -93,6 +110,8 @@
         <tr><td>Stripe</td><td>Payment processing</td></tr>
         <tr><td>Railway / cloud hosts</td><td>Application hosting and runners</td></tr>
         <tr><td>Plausible / PostHog</td><td>Privacy-oriented web analytics (where configured)</td></tr>
+        <tr><td>Microsoft Clarity</td><td>Heatmaps and masked session replay on public marketing pages</td></tr>
+        <tr><td>Orion (paradigmmachines.ai)</td><td>Visit analytics and replay on public marketing pages</td></tr>
         <tr><td>Resend</td><td>Transactional email (where configured)</td></tr>
         <tr><td>GitHub</td><td>Source hosting and marketplace surfaces</td></tr>
       </tbody>
@@ -111,6 +130,7 @@
     <footer>
       <p><a href="/">ThumbGate</a> · <a href="/terms">Terms</a> · <a href="/support">Support</a> · <a href="/legal">Legal</a> · <a href="/security">Security</a> · <a href="/legal/data-flow">Data-flow map</a></p>
       <p class="trademark">Third-party trademarks are the property of their respective owners. ThumbGate is independent and not affiliated with or endorsed by third parties named herein.</p>
+      <p>ThumbGate is a product of Max Smith KDP LLC.</p>
     </footer>
   </main>
 </body>

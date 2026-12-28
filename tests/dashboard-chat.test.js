@@ -233,3 +233,96 @@ test('successful frontier calls charge the reusable session budget', async () =>
   assert.equal(result.envelope.budget.frontierSessionCharge.success, true);
   _resetFrontierDayCounts();
 });
+
+test('answerDataQuestion exposes model and privacyRoute for local vs BYO cloud and computeTodayOverview uses real disk/audit counts', async () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const { computeTodayOverview } = require('../scripts/dashboard');
+
+  const localRes = await answerDataQuestion('summarize lessons', {
+    localEndpoint: 'http://127.0.0.1:11434/v1',
+    localModel: 'qwen2.5-coder:14b',
+    feedbackDir: '/tmp/does-not-exist-xyz',
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ model: 'qwen2.5-coder:14b', choices: [{ message: { content: 'Local answer [1].' } }] }),
+    }),
+  });
+  assert.equal(localRes.ok, true);
+  assert.equal(localRes.model, 'qwen2.5-coder:14b');
+  assert.equal(localRes.privacyRoute, 'Local, no cloud');
+
+  const byoRes = await answerDataQuestion('summarize lessons', {
+    apiKey: 'test-gemini-key',
+    feedbackDir: '/tmp/does-not-exist-xyz',
+    fetch: async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({ modelVersion: 'gemini-2.5-flash', candidates: [{ content: { parts: [{ text: 'Cloud answer.' }] } }] }),
+    }),
+  });
+  assert.equal(byoRes.ok, true);
+  assert.equal(byoRes.model, 'gemini-2.5-flash');
+  assert.equal(byoRes.privacyRoute, 'BYO model (gemini)');
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-today-overview-'));
+  try {
+    const emptyOverview = computeTodayOverview(tmpDir, {
+      entries: [],
+      memoryEntries: [],
+      auditEntries: [],
+      gateStats: { totalGates: 0, blocked: 0, warned: 0 },
+      gateAudit: { days: [{ dayKey: '2026-11-12', deny: 0, warn: 0, allow: 0 }] },
+      gates: [],
+    });
+    assert.equal(emptyOverview.firstBlockRecorded, false);
+    assert.equal(emptyOverview.totalGateBlocks, 0);
+    assert.equal(emptyOverview.upNext.kind, 'finish_setup');
+    assert.equal(emptyOverview.upNext.title, 'Finish setup to record your first gate block →');
+    assert.equal(emptyOverview.upNext.command, 'thumbgate quickstart');
+    assert.equal(emptyOverview.upNext.actionHref, '/install');
+    assert.match(emptyOverview.upNext.detail, /Install ThumbGate for your agent, then run thumbgate quickstart/);
+    assert.match(emptyOverview.upNext.detail, /built-in safety rule pack \+ 3 custom block rules/);
+    assert.deepEqual(emptyOverview.gateStatusChips, { blockedToday: 0, warnedToday: 0, activeGates: 0 });
+    assert.equal(emptyOverview.lessonStorage.lessonDbBytes, 0);
+    assert.equal(emptyOverview.lessonStorage.lessonDbSizeDisplay, '0 B');
+
+    // Feedback captured + warnings logged, but STILL 0 gate blocks -> Finish setup bar remains shown (keyed on first block, not feedback count)
+    const feedbackNoBlocksOverview = computeTodayOverview(tmpDir, {
+      entries: [{ signal: 'positive', timestamp: '2026-11-12T10:00:00.000Z' }, { signal: 'negative', timestamp: '2026-11-12T10:05:00.000Z' }],
+      memoryEntries: [],
+      auditEntries: [{ decision: 'warn', gateId: 'gate:env-read', timestamp: '2026-11-12T10:06:00.000Z' }],
+      gateStats: { totalGates: 12, blocked: 0, warned: 1 },
+      gateAudit: { days: [{ dayKey: '2026-11-12', deny: 0, warn: 1, allow: 4 }], totals: { deny: 0, warn: 1, allow: 4 } },
+    });
+    assert.equal(feedbackNoBlocksOverview.firstBlockRecorded, false);
+    assert.equal(feedbackNoBlocksOverview.totalGateBlocks, 0);
+    assert.ok(feedbackNoBlocksOverview.upNext, 'Finish setup bar must stay visible when feedback > 0 but gate blocks === 0');
+    assert.equal(feedbackNoBlocksOverview.upNext.kind, 'finish_setup');
+
+    // Once >= 1 gate block is recorded, Finish setup bar disappears (upNext === null)
+    const lessonLine = JSON.stringify({ id: 'mem_1', gateId: 'gate:force-push', title: 'Never force-push protected branches', tags: ['git'] }) + '\n';
+    fs.writeFileSync(path.join(tmpDir, 'memory-log.jsonl'), lessonLine);
+    const nowIso = new Date().toISOString();
+    const activeOverview = computeTodayOverview(tmpDir, {
+      entries: [{ signal: 'negative', timestamp: nowIso }],
+      memoryEntries: [JSON.parse(lessonLine)],
+      auditEntries: [
+        { decision: 'deny', gateId: 'gate:force-push', timestamp: nowIso },
+        { decision: 'deny', gateId: 'gate:force-push', timestamp: nowIso },
+        { decision: 'warn', gateId: 'gate:env-read', timestamp: nowIso },
+      ],
+      gateStats: { totalGates: 12, blocked: 2, warned: 1 },
+      gateAudit: { days: [{ dayKey: '2026-11-12', deny: 2, warn: 1, allow: 5 }], totals: { deny: 2, warn: 1, allow: 5 } },
+      now: nowIso,
+    });
+    assert.equal(activeOverview.firstBlockRecorded, true);
+    assert.equal(activeOverview.totalGateBlocks, 2);
+    assert.equal(activeOverview.upNext, null, 'Finish setup bar must be null/gone once first gate block is recorded');
+    assert.deepEqual(activeOverview.gateStatusChips, { blockedToday: 2, warnedToday: 1, activeGates: 12 });
+    assert.equal(activeOverview.lessonStorage.lessonDbBytes, Buffer.byteLength(lessonLine));
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

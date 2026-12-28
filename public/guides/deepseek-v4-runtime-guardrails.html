@@ -211,6 +211,8 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
+  "datePublished": "2026-04-09",
+  "dateModified": "2026-11-25",
   "headline": "DeepSeek-V4 Needs Runtime Guardrails Before Production Routing",
   "description": "DeepSeek-V4 introduces long-context sparse attention, speculative decoding, KV offload, FP4/FP8 paths, and verified-RL replay concerns. ThumbGate turns those...",
   "about": [
@@ -267,7 +269,7 @@
       <h1>DeepSeek-V4 Needs Runtime Guardrails Before Production Routing</h1>
       <p>DeepSeek-V4 introduces long-context sparse attention, speculative decoding, KV offload, FP4/FP8 paths, and verified-RL replay concerns. ThumbGate turns those runtime signals into pre-action checks before model-routing or training changes go live.</p>
       <div class="signal-row">
-        <div class="signal-pill up">👍 Thumbs up reinforces good behavior</div>
+        <div class="signal-pill up">👍 Thumbs up saves what worked as a lesson</div>
         <div class="signal-pill down">👎 Thumbs down catches repeated mistakes</div>
       </div>
     </section>
@@ -276,7 +278,7 @@
       <div>
         <div class="card">
           <h2>Why this page exists</h2>
-          <ul><li>The high-ROI move is not blindly switching models; it is benchmarking DeepSeek-V4 behind cache, speculation, precision, and replay gates.</li><li>Hybrid sparse attention changes prefix-cache assumptions, so cache coherence and rollback evidence must exist before routing long traces.</li><li>ThumbGate now exposes npx thumbgate deepseek-v4-runtime-guardrails for self-hosted long-context model rollouts.</li></ul>
+          <ul><li>The high-ROI move is not blindly switching models; it is benchmarking DeepSeek-V4 behind cache, speculation, precision, and replay gates.</li><li>Hybrid sparse attention changes prefix-cache assumptions, so cache coherence and rollback evidence must exist before routing long traces.</li><li>ThumbGate now exposes thumbgate deepseek-v4-runtime-guardrails for self-hosted long-context model rollouts.</li></ul>
         </div>
 
       <section class="detail-section">
@@ -287,11 +289,11 @@
       <section class="detail-section">
         <h2>High-ROI runtime gates</h2>
 
-        <ul><li>Require hybrid prefix-cache coherence eval before enabling long-context cache reuse.</li><li>Checkpoint speculative decoding acceptance length, rollback behavior, and correctness before treating it as a speedup.</li><li>Require long-context KV capacity and offload plans before 128k+ or 1M-token routing.</li><li>Require rollout routing replay, indexer replay, and train-inference drift checks before RL or fine-tuning updates.</li><li>Checkpoint FP4/FP8 mixed-precision determinism before benchmark results update routing.</li><li>CLI path: npx thumbgate deepseek-v4-runtime-guardrails --context-tokens=900000 --hybrid-attention --speculative-decoding --accept-length=1.4 --precision-mode=fp8 --json.</li></ul>
+        <ul><li>Require hybrid prefix-cache coherence eval before enabling long-context cache reuse.</li><li>Checkpoint speculative decoding acceptance length, rollback behavior, and correctness before treating it as a speedup.</li><li>Require long-context KV capacity and offload plans before 128k+ or 1M-token routing.</li><li>Require rollout routing replay, indexer replay, and train-inference drift checks before RL or fine-tuning updates.</li><li>Checkpoint FP4/FP8 mixed-precision determinism before benchmark results update routing.</li><li>CLI path: thumbgate deepseek-v4-runtime-guardrails --context-tokens=900000 --hybrid-attention --speculative-decoding --accept-length=1.4 --precision-mode=fp8 --json.</li></ul>
       </section>
       <section class="detail-section">
         <h2>Where this creates revenue</h2>
-        <p>This gives ThumbGate a serious infrastructure story for teams moving beyond hosted APIs. The offer is a Workflow Hardening Sprint around one model-routing lane: prove the runtime change, gate the risks, and keep the agent from silently routing expensive work through an unverified path.</p>
+        <p>This gives ThumbGate a serious infrastructure story for teams moving beyond hosted APIs. The offer is a team pilot around one model-routing lane: prove the runtime change, gate the risks, and keep the agent from silently routing expensive work through an unverified path.</p>
 
       </section>
         <div class="detail-section">
@@ -319,9 +321,9 @@
           <p><strong>Opportunity score:</strong> 83</p>
           <p><strong>Primary persona:</strong> engineering-lead</p>
           <p><strong>Keyword cluster:</strong> claude code masterclass guardrails, cursor prevent repeated mistakes, claude code prevent repeated mistakes, codex cli guardrails</p>
-          <p><strong>Pricing:</strong> Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.</p>
+          <p><strong>Pricing:</strong> Free CLI, optional Pro. Teams can request a 14-day pilot.</p>
           <div class="proof-links"><a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md" target="_blank" rel="noopener">Verification evidence</a><a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub repository</a></div>
-          <a class="cta-button" href="/checkout/pro?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=guides_deepseek-v4-runtime-guardrails&amp;cta_placement=seo_brief&amp;plan_id=pro" target="_blank" rel="noopener">Go Pro — $19/mo</a>
+          <a class="cta-button" href="/pilot?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=guides_deepseek-v4-runtime-guardrails&amp;cta_placement=seo_brief" target="_blank" rel="noopener">Request a team pilot</a>
         </div>
         <div class="sidebar-card">
           <h2>Related pages</h2>

@@ -373,8 +373,10 @@ test('buildDiagnosis prioritizes GA4 runtime config over stale local fallback la
   assert.equal(diagnosis.hostedTrafficObserved, true);
   assert.equal(diagnosis.hostedRevenueObserved, true);
   assert.ok(diagnosis.gaps.includes('GA4 runtime env is missing in Railway'));
-  assert.ok(diagnosis.gaps.includes('Workflow Hardening Diagnostic payment link env is missing in Railway'));
-  assert.ok(diagnosis.gaps.includes('Workflow Hardening Sprint payment link env is missing in Railway'));
+  // Built-in links work, so an unset override is a note, never a gap (the server reports them as configured).
+  assert.ok(!diagnosis.gaps.some((gap) => /payment link/i.test(gap)));
+  assert.ok(diagnosis.notes.includes('Workflow Hardening Diagnostic payment link uses the built-in link (no Railway override)'));
+  assert.ok(diagnosis.notes.includes('Setup Sprint payment link uses the built-in link (no Railway override)'));
 });
 
 test('generateRevenueStatusReport uses hosted railway audit when available', async () => {
@@ -546,9 +548,9 @@ test('generateRevenueStatusReport uses hosted railway audit when available', asy
 
   const formatted = formatReport(report);
   assert.match(formatted, /Source: hosted-via-railway-env/);
-  assert.match(formatted, /Today: visitors 6, pageViews 4, checkoutStarts 2.*checkoutIntent views 3, clicks 2, stripeConfirms 1, intakeClicks 1, teamPathClicks 0, diagnosticClicks 1, sprintCheckoutClicks 0, botDeflections 4/);
+  assert.match(formatted, /Today: visitors 6, pageViews 4, checkoutStarts 2.*checkoutIntent views 3, clicks 2, stripeHandoffClicks 1, intakeClicks 1, teamPathClicks 0, diagnosticClicks 1, sprintCheckoutClicks 0, botDeflections 4/);
   assert.match(formatted, /30d: visitors 21, pageViews 15, checkoutStarts 9, paidOrders 2, bookedRevenue \$20.00/);
-  assert.match(formatted, /30d: .*checkoutIntent views 12, clicks 5, stripeConfirms 3, intakeClicks 1, teamPathClicks 1, diagnosticClicks 2, sprintCheckoutClicks 1, botDeflections 7/);
+  assert.match(formatted, /30d: .*checkoutIntent views 12, clicks 5, stripeHandoffClicks 3, intakeClicks 1, teamPathClicks 1, diagnosticClicks 2, sprintCheckoutClicks 1, botDeflections 7/);
 });
 
 test('getHostedAuditViaHttp prefers one batched summary and strips intake identities', async () => {
@@ -907,4 +909,65 @@ test('generateRevenueStatusReport degrades when public runtime probe fails', asy
   assert.ok(
     report.diagnosis.gaps.includes('Public runtime probe failed: Timed out fetching https://example.com/health after 5ms')
   );
+});
+
+test('formatReport names checkout sessions and email signups instead of one signup count', () => {
+  const report = {
+    generatedAt: '2026-11-12T12:00:00.000Z',
+    source: 'hosted-http-api',
+    diagnosis: {
+      primaryIssue: 'conversion_or_pricing_gap',
+      trackingImplemented: true,
+      telemetryIngressWorking: true,
+      hostedSummaryWorking: true,
+      hostedTrafficObserved: true,
+      hostedRevenueObserved: false,
+      externalCustomerRevenueObserved: false,
+      hostedAuditMethod: 'hosted-http-api',
+      runtimePresenceKnown: false,
+      gaps: [],
+    },
+    publicProbe: {
+      health: { status: 200, version: '1.39.1' },
+      telemetryPing: { status: 204 },
+    },
+    hostedAudit: {
+      runtimePresence: {},
+      summaries: {
+        today: { trafficMetrics: {}, ctas: {}, revenue: {}, signups: { uniqueLeads: 10, emailSignups: 0 }, pipeline: {} },
+        '30d': { trafficMetrics: {}, ctas: {}, revenue: {}, signups: { uniqueLeads: 178, checkoutSessionsCreated: 179, emailSignups: 1 }, pipeline: {} },
+        lifetime: { trafficMetrics: {}, ctas: {}, revenue: {}, signups: {}, pipeline: {} },
+      },
+    },
+  };
+
+  const formatted = formatReport(report);
+  assert.match(formatted, /30d: .*checkoutSessions 179, emailSignups 1/);
+  assert.match(formatted, /Today: .*checkoutSessions 10, emailSignups 0/);
+  assert.doesNotMatch(formatted, /signups 178/);
+});
+
+test('default hosted fetch timeout covers the ~32s lifetime summary', () => {
+  assert.ok(DEFAULT_FETCH_TIMEOUT_MS >= 40000);
+  assert.ok(DEFAULT_COMMAND_TIMEOUT_MS > DEFAULT_FETCH_TIMEOUT_MS);
+});
+
+test('the Railway audit snippet fails on an error answer instead of printing it as zero revenue', async () => {
+  const { buildRailwayAuditSnippet } = require('../scripts/revenue-status');
+  const server = require('node:http').createServer((req, res) => {
+    res.writeHead(503, { 'Content-Type': 'application/problem+json', 'Retry-After': '30' });
+    res.end(JSON.stringify({ title: 'Billing summary busy', status: 503 }));
+  });
+  await new Promise((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  try {
+    const snippet = buildRailwayAuditSnippet({ appOrigin: `http://127.0.0.1:${server.address().port}`, timeZone: 'UTC' });
+    const run = await new Promise((resolve) => {
+      require('node:child_process').execFile(process.execPath, ['-e', snippet], (error, stdout, stderr) => resolve({ error, stdout, stderr }));
+    });
+    assert.equal(run.error?.code, 1);
+    assert.equal(run.stdout, '');
+    assert.match(run.stderr, /returned 503/);
+  } finally {
+    server.close();
+  }
 });

@@ -11,8 +11,13 @@ const tmpProofDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-mcp-proof-'
 process.env.THUMBGATE_FEEDBACK_DIR = tmpFeedbackDir;
 process.env.THUMBGATE_PROOF_DIR = tmpProofDir;
 process.env.THUMBGATE_NO_RATE_LIMIT = '1'; // bypass free-tier rate limits during tests
+process.env.THUMBGATE_PRO_KEY = 'tg_pro_test_fixture'; // Pro fixture (license-format key); env flags no longer unlock Pro
 process.env.THUMBGATE_DISABLE_MCP_FIREWALL = '1';
 process.env.THUMBGATE_MCP_PROFILE = 'default';
+// Claude Code gives its shells CLAUDE_CODE_SESSION_ID; resolveReplyRef would stamp it on every thumb, so an agent thumb
+// here would match the person's thumb from an earlier test as the same event. CI has no session id; keep this file hermetic.
+delete process.env.CLAUDE_CODE_SESSION_ID;
+delete process.env.CLAUDE_SESSION_ID;
 
 const RUNNER_PATH = require.resolve('../scripts/async-job-runner');
 const HARNESS_PATH = require.resolve('../scripts/natural-language-harness');
@@ -107,6 +112,7 @@ test('tools/list returns only tools allowed by the active profile and available 
   assert.ok(result.tools.some((tool) => tool.name === 'plan_reward_hacking_guardrails'));
   assert.ok(result.tools.some((tool) => tool.name === 'plan_oss_pr_opportunity_scout'));
   assert.ok(result.tools.some((tool) => tool.name === 'plan_chatgpt_ads_readiness'));
+  assert.ok(result.tools.some((tool) => tool.name === 'ask_nemotron'));
   for (const tool of result.tools) {
     const annotations = tool.annotations || {};
     const hasReadOnlyHint = annotations.readOnlyHint === true;
@@ -183,6 +189,34 @@ test('plan_reward_hacking_guardrails returns proxy optimization safeguards', asy
   assert.ok(payload.signals.some((signal) => signal.id === 'hallucinated_verification'));
 });
 
+test('ask_nemotron is a dry run unless send is true', async () => {
+  const saved = { o: process.env.OPENROUTER_API_KEY, n: process.env.NVIDIA_API_KEY };
+  delete process.env.NVIDIA_API_KEY;
+  process.env.OPENROUTER_API_KEY = 'test-key';
+  try {
+    const result = await handleRequest({ jsonrpc: '2.0', id: 38, method: 'tools/call', params: { name: 'ask_nemotron', arguments: { prompt: 'hello' } } });
+    const payload = JSON.parse(result.content[0].text);
+    assert.equal(payload.sent, false);
+    assert.equal(payload.provider, 'openrouter');
+  } finally {
+    if (saved.o === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = saved.o;
+    if (saved.n !== undefined) process.env.NVIDIA_API_KEY = saved.n;
+  }
+});
+
+test('ask_nemotron rejects paid model ids', async () => {
+  const saved = process.env.OPENROUTER_API_KEY;
+  process.env.OPENROUTER_API_KEY = 'test-key';
+  try {
+    await assert.rejects(
+      handleRequest({ jsonrpc: '2.0', id: 39, method: 'tools/call', params: { name: 'ask_nemotron', arguments: { prompt: 'hi', send: true, model: 'anthropic/claude-opus-4' } } }),
+      /only accepts free Nemotron models/,
+    );
+  } finally {
+    if (saved === undefined) delete process.env.OPENROUTER_API_KEY; else process.env.OPENROUTER_API_KEY = saved;
+  }
+});
+
 test('plan_oss_pr_opportunity_scout returns upstream GitHub opportunities', async () => {
   const result = await handleRequest({
     jsonrpc: '2.0',
@@ -210,7 +244,7 @@ test('plan_chatgpt_ads_readiness returns paid AI campaign plan', async () => {
     params: {
       name: 'plan_chatgpt_ads_readiness',
       arguments: {
-        offer: 'Workflow Hardening Sprint',
+        offer: 'Setup Sprint',
         budget: 750,
       },
     },
@@ -632,6 +666,40 @@ test('capture_feedback tool can be called', async () => {
 
   assert.equal(Array.isArray(result.content), true);
   assert.match(result.content[0].text, /accepted|Feedback/i);
+  const payload = JSON.parse(result.content[0].text);
+  assert.equal(payload.feedbackEvent.reviewOrigin, 'automated', 'an agent calling capture_feedback is not a person');
+});
+
+test('capture_feedback records a person only for the user-prompt hook tag', async () => {
+  const call = async (extra) => {
+    const result = await handleRequest({
+      jsonrpc: '2.0', id: 9, method: 'tools/call',
+      params: { name: 'capture_feedback', arguments: { signal: 'up', context: 'Igor: thumbs up ' + Math.random(), whatWorked: 'Evidence first', ...extra } },
+    });
+    return JSON.parse(result.content[0].text).feedbackEvent.reviewOrigin;
+  };
+  assert.equal(await call({ reviewOrigin: 'human', tags: ['verification'] }), 'agent_relayed', 'a direct origin named by an MCP call is stored as passed on by the agent');
+  assert.equal(await call({ reviewOrigin: 'human', tags: ['user-prompt-thumbs'] }), 'agent_relayed', 'origin and tag fields on an MCP call do not record a direct thumb');
+  assert.equal(await call({ tags: ['user-prompt-thumbs'] }), 'agent_relayed', 'a hook tag supplied on an MCP call is stored as passed on by the agent');
+});
+
+test('capture_feedback keeps an explicit automated origin from script callers', async () => {
+  const result = await handleRequest({
+    jsonrpc: '2.0',
+    id: 3,
+    method: 'tools/call',
+    params: {
+      name: 'capture_feedback',
+      arguments: {
+        signal: 'down',
+        context: 'Automated check flagged a regression in the deploy script',
+        whatWentWrong: 'Deploy script skipped the health check',
+        whatToChange: 'Always run the health check before reporting success',
+        reviewOrigin: 'automated',
+        tags: ['verification'],
+      },
+    },
+  });
   const payload = JSON.parse(result.content[0].text);
   assert.equal(payload.feedbackEvent.reviewOrigin, 'automated');
 });
@@ -1359,6 +1427,7 @@ test('search_lessons returns promoted lessons with corrective actions over MCP',
 
   try {
     fs.writeFileSync(feedbackLogPath, `${JSON.stringify({
+      ...require('../scripts/project-identity').resolveLocalProject(process.cwd()),
       id: 'fb_mcp_lesson',
       signal: 'negative',
       context: 'Skipped release verification proof',
@@ -1379,6 +1448,9 @@ test('search_lessons returns promoted lessons with corrective actions over MCP',
     fs.writeFileSync(autoGatesPath, JSON.stringify({
       version: 1,
       gates: [{
+        ...require('../scripts/project-identity').resolveLocalProject(process.cwd()),
+        scope: 'project',
+        sourceLessonId: 'mem_mcp_lesson',
         id: 'auto-release-checklist',
         action: 'block',
         pattern: 'release+verification',

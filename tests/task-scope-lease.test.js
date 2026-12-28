@@ -1,4 +1,7 @@
 'use strict';
+// These gates warn by default since 1 Dec 2026 (gates-engine DEFAULT_HARD_BLOCK_GATE_IDS); this file tests their
+// enforcement logic, so it runs with strict enforcement on.
+process.env.THUMBGATE_STRICT_ENFORCEMENT = '1';
 
 // Task-scope leases: capability-scoped authority that expires.
 //
@@ -113,7 +116,7 @@ test('expiry must never widen what the agent may touch', () => {
 test('an expired lease is visible, not silently vanished', () => {
   const scope = setTaskScope({ allowedPaths: ['src/**'], ttlMs: 60 * 1000 });
   // Rewind the stored deadline so the persisted scope is already lapsed.
-  const statePath = gatesEngine.GOVERNANCE_STATE_PATH;
+  const statePath = gatesEngine.governanceStatePath();
   const raw = JSON.parse(fs.readFileSync(statePath, 'utf8'));
   raw.taskScope.expiresAt = Date.now() - 1000;
   fs.writeFileSync(statePath, JSON.stringify(raw));
@@ -178,8 +181,7 @@ test('a permanent scope written by an older version still loads and still grants
 //   1. `ttlMs` was dropped by every public surface. Both handlers enumerate fields explicitly,
 //      so callers could pass ttlMs and silently receive a permanent scope.
 //   2. The fail-closed denial was downgradable. applyEnforcementPosture turns denials into
-//      warnings by default and applyDailyBlockCap does the same past the free-tier cap, so an
-//      edit under a lapsed lease executed anyway.
+//      warnings by default, so an edit under a lapsed lease executed anyway.
 //
 // These tests exist because "the function is right" and "the feature works" are different
 // claims, and only the second one matters to a user.
@@ -214,18 +216,6 @@ test('an expired-lease denial survives the enforcement posture', () => {
   };
   assert.strictEqual(gatesEngine.applyEnforcementPosture(denial).decision, 'deny',
     'warn-by-default downgraded an expired lease, so the fail-closed guarantee is cosmetic');
-});
-
-test('an expired-lease denial survives the free-tier daily block cap', () => {
-  const denial = {
-    decision: 'deny',
-    gate: gatesEngine.TASK_SCOPE_LEASE_EXPIRED_GATE_ID,
-    message: 'lease expired',
-    severity: 'high',
-    reasoning: [],
-  };
-  assert.strictEqual(gatesEngine.applyDailyBlockCap(denial), null,
-    'the daily cap converted an expired lease to a warning');
 });
 
 test('the exemption is narrow: ordinary task-scope denials still downgrade', () => {
@@ -356,9 +346,9 @@ function editInScope(repo) {
 }
 
 function rewriteScope(mutate) {
-  const state = JSON.parse(fs.readFileSync(gatesEngine.GOVERNANCE_STATE_PATH, 'utf8'));
+  const state = JSON.parse(fs.readFileSync(gatesEngine.governanceStatePath(), 'utf8'));
   mutate(state.taskScope);
-  fs.writeFileSync(gatesEngine.GOVERNANCE_STATE_PATH, JSON.stringify(state));
+  fs.writeFileSync(gatesEngine.governanceStatePath(), JSON.stringify(state));
 }
 
 test('e2e: a live lease permits an in-scope edit', async () => {
@@ -379,6 +369,8 @@ test('e2e: an expired lease DENIES an in-scope edit, even in warn-by-default pos
     assert.strictEqual(verdict.decision, 'deny',
       `expired lease was downgraded to "${verdict.decision}" — the fail-closed guarantee does not survive the real path`);
     assert.strictEqual(verdict.gate, gatesEngine.TASK_SCOPE_LEASE_EXPIRED_GATE_ID);
+    const floor = gatesEngine.evaluateBlockingFloor({ tool_name: 'Edit', tool_input: { file_path: path.join(repo, 'src', 'app.js'), old_string: 'code', new_string: 'changed' }, cwd: repo });
+    assert.strictEqual(floor && floor.gate, gatesEngine.TASK_SCOPE_LEASE_EXPIRED_GATE_ID);
   });
 });
 

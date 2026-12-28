@@ -566,7 +566,7 @@ test('evaluateGates blocks high-risk git writes when no task scope is declared',
   assert.ok(result);
   assert.equal(result.decision, 'deny');
   assert.equal(result.gate, 'task-scope-required');
-  assert.match(result.message, /No task scope is declared/i);
+  assert.match(result.message, /No task scope set/i);
 });
 
 test('evaluateGates blocks out-of-scope edit when file is outside declared scope', () => {
@@ -1162,18 +1162,18 @@ test('run warns on git push by default, denies under strict enforcement', () => 
   cleanupStateFiles();
 });
 
-test('run warns on destructive local git cleanup by default, denies under strict', () => {
+test('run denies destructive local git cleanup by default, with or without strict', () => {
   cleanupStateFiles();
   const resetWarn = JSON.parse(run({
     tool_name: 'Bash',
     tool_input: { command: 'git reset --hard HEAD' },
   }));
-  assert.notEqual(resetWarn.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(resetWarn.hookSpecificOutput.permissionDecision, 'deny');
   const cleanWarn = JSON.parse(run({
     tool_name: 'Bash',
     tool_input: { command: 'git clean -fd' },
   }));
-  assert.notEqual(cleanWarn.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(cleanWarn.hookSpecificOutput.permissionDecision, 'deny');
 
   process.env.THUMBGATE_STRICT_ENFORCEMENT = '1';
   try {
@@ -1195,13 +1195,13 @@ test('run warns on destructive local git cleanup by default, denies under strict
   cleanupStateFiles();
 });
 
-test('run warns on broad rm -rf by default, denies under strict enforcement', () => {
+test('run denies broad rm -rf by default, with or without strict enforcement', () => {
   cleanupStateFiles();
-  // Warn+audit posture (CEO decision 2026-06-04): even rm -rf / is flagged + logged, NOT
-  // hard-blocked, by default — we do not pretend a regex can reliably catch destructive
-  // commands (sudo/bash -c/find -exec all evade it). Hard enforcement is the strict opt-in.
+  // Catastrophic commands (rm -rf on root or home, force-push, reset --hard, clean -f, DROP TABLE)
+  // are in the unconditional hard floor: denied on a default install, as the engine comment promises.
+  // Reworded variants (sudo/bash -c/find -exec) can still evade a regex; benign rm -rf stays allowed.
   const warnOut = JSON.parse(run({ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }));
-  assert.notEqual(warnOut.hookSpecificOutput.permissionDecision, 'deny');
+  assert.equal(warnOut.hookSpecificOutput.permissionDecision, 'deny');
   process.env.THUMBGATE_STRICT_ENFORCEMENT = '1';
   try {
     const denyOut = JSON.parse(run({ tool_name: 'Bash', tool_input: { command: 'rm -rf /' } }));
@@ -1505,16 +1505,28 @@ test('formatOutput includes reminder context in deny payloads', () => {
   assert.match(output.hookSpecificOutput.permissionDecisionReason, /remember this prior failure/);
 });
 
-test('formatOutput includes reasoning in warn context text', () => {
-  const output = JSON.parse(formatOutput({
+test('formatOutput keeps warn context short; reasoning only with THUMBGATE_VERBOSE_WARNINGS=1', () => {
+  const warn = {
     decision: 'warn',
     gate: 'test-gate',
-    message: 'Warning for testing',
+    message: 'Warning for testing '.repeat(40),
     severity: 'medium',
     reasoning: ['Step 1', 'Step 2'],
-  }));
-  assert.ok(output.hookSpecificOutput.additionalContext.includes('Reasoning:'));
-  assert.ok(output.hookSpecificOutput.additionalContext.includes('Step 1'));
+  };
+  const prev = process.env.THUMBGATE_VERBOSE_WARNINGS;
+  delete process.env.THUMBGATE_VERBOSE_WARNINGS;
+  try {
+    const quiet = JSON.parse(formatOutput(warn)).hookSpecificOutput.additionalContext;
+    assert.ok(!quiet.includes('Reasoning:'));
+    assert.ok(quiet.length <= 340, `warning is ${quiet.length} chars`);
+    process.env.THUMBGATE_VERBOSE_WARNINGS = '1';
+    const loud = JSON.parse(formatOutput(warn)).hookSpecificOutput.additionalContext;
+    assert.ok(loud.includes('Reasoning:'));
+    assert.ok(loud.includes('Step 1'));
+  } finally {
+    if (prev === undefined) delete process.env.THUMBGATE_VERBOSE_WARNINGS;
+    else process.env.THUMBGATE_VERBOSE_WARNINGS = prev;
+  }
 });
 
 test('formatOutput omits reasoning section when reasoning is empty', () => {
@@ -1542,10 +1554,10 @@ test('satisfyCondition stores structuredReasoning when provided', () => {
   };
   satisfyCondition('test_reasoning', 'CI green', reasoning);
   const state = loadState();
-  assert.ok(state.test_reasoning.structuredReasoning, 'should store structured reasoning');
-  assert.equal(state.test_reasoning.structuredReasoning.premise, reasoning.premise);
-  assert.equal(state.test_reasoning.structuredReasoning.conclusion, reasoning.conclusion);
-  assert.equal(state.test_reasoning.evidence, 'CI green');
+  assert.ok(state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_reasoning.structuredReasoning, 'should store structured reasoning');
+  assert.equal(state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_reasoning.structuredReasoning.premise, reasoning.premise);
+  assert.equal(state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_reasoning.structuredReasoning.conclusion, reasoning.conclusion);
+  assert.equal(state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_reasoning.evidence, 'CI green');
   cleanupStateFiles();
 });
 
@@ -1553,8 +1565,8 @@ test('satisfyCondition works without structuredReasoning (backward compat)', () 
   cleanupStateFiles();
   satisfyCondition('test_no_reasoning', 'simple evidence');
   const state = loadState();
-  assert.ok(!state.test_no_reasoning.structuredReasoning, 'should not have structured reasoning');
-  assert.equal(state.test_no_reasoning.evidence, 'simple evidence');
+  assert.ok(!state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_no_reasoning.structuredReasoning, 'should not have structured reasoning');
+  assert.equal(state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_no_reasoning.evidence, 'simple evidence');
   cleanupStateFiles();
 });
 
@@ -1563,7 +1575,7 @@ test('satisfyCondition stores all four reasoning fields', () => {
   const reasoning = { premise: 'P', evidence: 'E', risk: 'R', conclusion: 'C' };
   satisfyCondition('test_full', 'ev', reasoning);
   const state = loadState();
-  const sr = state.test_full.structuredReasoning;
+  const sr = state.satisfiedByProject[require('../scripts/project-identity').resolveLocalProject().projectKey].test_full.structuredReasoning;
   assert.equal(sr.premise, 'P');
   assert.equal(sr.evidence, 'E');
   assert.equal(sr.risk, 'R');
@@ -2180,13 +2192,14 @@ test('git commit on PR branch registers thread-resolution claim gate and blocks 
     assert.ok(hasAction(PR_THREAD_RESOLUTION_ACTION));
     assert.ok(loadClaimGates().claims.some((claim) => claim.requiredActions.includes('pr_threads_checked')));
 
-    const blocked = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    assert.equal(evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' }), null, 'a read after the commit is not gated');
+    const blocked = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.ok(blocked);
     assert.equal(blocked.decision, 'deny');
     assert.equal(blocked.gate, 'pr-thread-resolution-verified-required');
 
     satisfyCondition('pr_threads_checked', 'reviewThreads first:50 returned 0 unresolved');
-    assert.equal(evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' }), null);
+    assert.equal(evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' }), null);
   } finally {
     fs.rmSync(tmpConfig, { force: true });
     cleanupStateFiles();
@@ -2213,9 +2226,10 @@ test('pending PR-thread gate never blocks read-only observability tools (operato
     assert.equal(commitResult, null);
     assert.ok(hasAction(PR_THREAD_RESOLUTION_ACTION));
 
-    // The gate still bites for a plain file Read (design intent preserved)...
-    const blockedRead = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
-    assert.ok(blockedRead && blockedRead.decision === 'deny', 'file Read stays gated until threads verified');
+    // The gate bites on the next commit or PR step, not on reads (field report, 1 Dec 2026)...
+    assert.equal(evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' }), null);
+    const blockedRead = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
+    assert.ok(blockedRead && blockedRead.decision === 'deny', 'the next PR merge stays gated until threads verified');
 
     // ...but read-only observability MCP tools must pass through so the operator can
     // always read revenue/metrics/dashboard mid-PR. Regression guard for 2026-06-30:
@@ -2232,10 +2246,11 @@ test('pending PR-thread gate never blocks read-only observability tools (operato
       assert.equal(isReadOnlyObservabilityTool(tool), true, `${tool} classified read-only`);
     }
 
-    // A mutating MCP tool is NOT read-only and stays gated.
+    // A mutating MCP tool is not read-only, but it is not a commit or PR step either, so it is not gated.
     assert.equal(isReadOnlyObservabilityTool('capture_feedback'), false);
-    const blockedMutation = evaluatePendingPrThreadResolutionGate('import_document', { title: 'x' });
-    assert.ok(blockedMutation && blockedMutation.decision === 'deny', 'mutating MCP tool stays gated');
+    assert.equal(evaluatePendingPrThreadResolutionGate('import_document', { title: 'x' }), null);
+    const blockedMerge = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
+    assert.ok(blockedMerge && blockedMerge.decision === 'deny', 'a PR merge stays gated');
   } finally {
     fs.rmSync(tmpConfig, { force: true });
     cleanupStateFiles();
@@ -2285,14 +2300,14 @@ test('pending PR-thread gate exempts mcp__-prefixed tool names — satisfy_gate 
 
     // Prefix stripping must not over-exempt: a prefixed MUTATING tool stays gated,
     // and plain file edits stay gated.
-    const blockedMutation = evaluatePendingPrThreadResolutionGate('mcp__thumbgate__capture_feedback', { feedback: 'up' });
-    assert.ok(blockedMutation && blockedMutation.decision === 'deny', 'prefixed mutating MCP tool stays gated');
-    const blockedEdit = evaluatePendingPrThreadResolutionGate('Edit', { file_path: 'README.md' });
-    assert.ok(blockedEdit && blockedEdit.decision === 'deny', 'file Edit stays gated until threads verified');
+    assert.equal(evaluatePendingPrThreadResolutionGate('mcp__thumbgate__capture_feedback', { feedback: 'up' }), null);
+    assert.equal(evaluatePendingPrThreadResolutionGate('Edit', { file_path: 'README.md' }), null);
+    const blockedEdit = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
+    assert.ok(blockedEdit && blockedEdit.decision === 'deny', 'the next PR merge stays gated until threads verified');
 
     // The prefixed satisfy_gate exemption composes with actually satisfying:
     satisfyCondition('pr_threads_checked', 'reviewThreads first:50 returned 0 unresolved');
-    assert.equal(evaluatePendingPrThreadResolutionGate('Edit', { file_path: 'README.md' }), null);
+    assert.equal(evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' }), null);
   } finally {
     fs.rmSync(tmpConfig, { force: true });
     cleanupStateFiles();
@@ -2306,7 +2321,7 @@ test('pending PR-thread gate does not leak across repos (regression 2026-07-24 m
     trackAction(PR_THREAD_RESOLUTION_ACTION, { repoRoot: realRepoRoot, branchName: 'ops/main-sync' });
     assert.ok(hasAction(PR_THREAD_RESOLUTION_ACTION));
 
-    const blockedSameRepo = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    const blockedSameRepo = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.ok(blockedSameRepo && blockedSameRepo.decision === 'deny', 'still gated inside the repo that actually committed');
   } finally {
     cleanupStateFiles();
@@ -2317,7 +2332,7 @@ test('pending PR-thread gate does not leak across repos (regression 2026-07-24 m
     trackAction(PR_THREAD_RESOLUTION_ACTION, { repoRoot: '/Users/example/workspace/some-other-repo', branchName: 'ops/main-sync' });
     assert.ok(hasAction(PR_THREAD_RESOLUTION_ACTION));
 
-    const allowedOtherRepo = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    const allowedOtherRepo = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.equal(allowedOtherRepo, null, 'a different repo must not be locked out by a commit made elsewhere');
   } finally {
     cleanupStateFiles();
@@ -2330,7 +2345,7 @@ test('the evidence command itself is exempt from blocking, but does NOT auto-sat
     trackAction(PR_THREAD_RESOLUTION_ACTION, { branchName: 'fix/review-feedback' });
     assert.ok(hasAction(PR_THREAD_RESOLUTION_ACTION));
 
-    const blockedBefore = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    const blockedBefore = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.ok(blockedBefore && blockedBefore.decision === 'deny', 'gated before any evidence command runs');
 
     const evidenceCallResult = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr view --json reviewThreads' });
@@ -2340,13 +2355,13 @@ test('the evidence command itself is exempt from blocking, but does NOT auto-sat
     // hook fires before the command runs, so it cannot know whether `gh pr view`
     // will succeed or what it will report. A subsequent unrelated call must still
     // be gated until the agent explicitly calls satisfy_gate with real evidence.
-    const stillBlockedAfter = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    const stillBlockedAfter = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.ok(stillBlockedAfter && stillBlockedAfter.decision === 'deny', 'requesting the evidence command alone must not clear the gate');
 
     // The explicit satisfy_gate path (satisfyCondition, as the real satisfy_gate
     // tool calls under the hood) is the only sound way to clear it.
     satisfyCondition('pr_threads_checked', 'gh pr view --json reviewThreads returned 0 unresolved');
-    const afterExplicitSatisfy = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    const afterExplicitSatisfy = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.equal(afterExplicitSatisfy, null, 'explicit satisfy_gate evidence clears the gate for subsequent calls');
   } finally {
     cleanupStateFiles();
@@ -2364,7 +2379,7 @@ test('an evidence-shaped command that is content-blind (e.g. git status) never s
     const statusCallResult = evaluatePendingPrThreadResolutionGate('Bash', { command: 'git status' });
     assert.equal(statusCallResult, null, 'git status is exempt from blocking');
 
-    const stillBlocked = evaluatePendingPrThreadResolutionGate('Read', { file_path: 'README.md' });
+    const stillBlocked = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash' });
     assert.ok(stillBlocked && stillBlocked.decision === 'deny', 'git status must never satisfy the pending gate');
   } finally {
     cleanupStateFiles();
@@ -2536,7 +2551,7 @@ test('git commit on a branch with a genuinely OPEN PR still arms the gate (no re
     // Same repo, later call: pass matching repoPath so the cross-repo scoping
     // fix (2026-07-24) sees this as the same session/repo continuing, not an
     // unrelated repo's tool call.
-    const blocked = evaluatePendingPrThreadResolutionGate('Read', { repoPath: repoDir });
+    const blocked = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash', repoPath: repoDir });
     assert.ok(blocked);
     assert.equal(blocked.decision, 'deny');
     assert.equal(blocked.gate, 'pr-thread-resolution-verified-required');
@@ -2631,7 +2646,7 @@ test('a dormant-PR commit on one branch never leaks satisfaction into a differen
     // Check from repo A's own session — matching repoPath so the cross-repo
     // scoping fix (2026-07-24) evaluates this as "still in the repo that's
     // actually gated," not an unrelated repo's tool call.
-    const stillBlocked = evaluatePendingPrThreadResolutionGate('Read', { repoPath: repoA });
+    const stillBlocked = evaluatePendingPrThreadResolutionGate('Bash', { command: 'gh pr merge 123 --squash', repoPath: repoA });
     assert.ok(stillBlocked, 'a different branch\'s dormant-PR commit must never satisfy this branch\'s pending gate');
     assert.equal(stillBlocked.decision, 'deny');
     assert.equal(stillBlocked.gate, 'pr-thread-resolution-verified-required');
@@ -2862,16 +2877,12 @@ test('evaluateSecretGuard returns null when no secrets detected', () => {
   assert.equal(result, null);
 });
 
-test('runHardFloor denies secret, security, and all four self-protect classes', () => {
+test('runHardFloor denies secret and all four self-protect classes; the vulnerability scan warns unless strict', () => {
   cleanupStateFiles();
   const cases = [
     ['secret-exfiltration', {
       tool_name: 'Bash',
       tool_input: { command: `echo ${buildStripeKey()}` },
-    }],
-    ['security-vuln-scan', {
-      tool_name: 'Write',
-      tool_input: { file_path: 'src/unsafe.js', content: "execSync('rm ' + req.query.path)" },
     }],
     ['self-protect-config', {
       tool_name: 'Write',
@@ -2901,6 +2912,19 @@ test('runHardFloor denies secret, security, and all four self-protect classes', 
     assert.equal(hook.permissionDecision, 'deny', expectedGate);
     assert.match(hook.permissionDecisionReason, new RegExp(`\\[GATE:${expectedGate}\\]`));
   }
+  // The vulnerability scan is not on the default hard-block list: it warns by default, denies in strict mode.
+  const unsafe = { tool_name: 'Write', tool_input: { file_path: 'src/unsafe.js', content: "execSync('rm ' + req.query.path)" } };
+  assert.equal(runHardFloor(unsafe), null, 'security-vuln-scan warns by default');
+  const prevStrict = process.env.THUMBGATE_STRICT_ENFORCEMENT;
+  process.env.THUMBGATE_STRICT_ENFORCEMENT = '1';
+  try {
+    const strict = runHardFloor(unsafe);
+    assert.ok(strict, 'security-vuln-scan denies in strict mode');
+    assert.match(JSON.parse(strict).hookSpecificOutput.permissionDecisionReason, /\[GATE:security-vuln-scan\]/);
+  } finally {
+    if (prevStrict === undefined) delete process.env.THUMBGATE_STRICT_ENFORCEMENT;
+    else process.env.THUMBGATE_STRICT_ENFORCEMENT = prevStrict;
+  }
   cleanupStateFiles();
 });
 
@@ -2928,8 +2952,9 @@ test('self-protect process rule needs a word boundary: prose ending in the verb 
     /\[GATE:self-protect-kill\]/);
 });
 
-test('runHardFloor denies described browser purchases for snake and camel hook payloads', () => {
+test('runHardFloor denies described browser purchases for snake and camel hook payloads (financial-control opted in)', () => {
   cleanupStateFiles();
+  process.env.THUMBGATE_HARD_BLOCK_GATES = 'financial-control'; // warns by default since 1 Dec 2026
   for (const input of [
     {
       tool_name: 'computer',
@@ -2946,6 +2971,8 @@ test('runHardFloor denies described browser purchases for snake and camel hook p
     assert.equal(hook.permissionDecision, 'deny');
     assert.match(hook.permissionDecisionReason, /\[GATE:financial-control\]/);
   }
+  delete process.env.THUMBGATE_HARD_BLOCK_GATES;
+  assert.equal(JSON.parse(runHardFloor({ tool_name: 'computer', tool_input: { action: 'click', description: 'Create a paid recurring subscription' } }) || '{}').hookSpecificOutput?.permissionDecision === 'deny', false, 'warns by default');
   cleanupStateFiles();
 });
 
@@ -2980,10 +3007,18 @@ test('audited protected approval remains the repair path for hard-floor files', 
   };
   assert.ok(runHardFloor(configEdit));
 
+  // An agent-sourced grant (the default, and all the MCP tool and REST route can write) does not lift the floor.
+  approveProtectedAction({
+    pathGlobs: ['config/gates/default.json'],
+    reason: 'agent tried to approve its own gate edit',
+    ttlMs: 5 * 60 * 1000,
+  });
+  assert.ok(runHardFloor(configEdit));
   approveProtectedAction({
     pathGlobs: ['config/gates/default.json'],
     reason: 'operator approved one scoped gate repair',
     ttlMs: 5 * 60 * 1000,
+    source: 'person',
   });
   assert.equal(runHardFloor(configEdit), null);
   const output = JSON.parse(run(configEdit));
@@ -3040,7 +3075,8 @@ test('secret-exfiltration deny names the safe vault path for a non-vault Write',
     assert.equal(result.gate, 'secret-exfiltration');
     // The fix: deny message must point the agent at the whitelisted vault,
     // not leave it to invent a brittle /tmp workaround.
-    assert.match(result.message, /\.resume_secrets/);
+    assert.match(result.message, /\.thumbgate\/secrets/);
+    assert.doesNotMatch(result.message, /\.resume_secrets/);
     assert.match(result.remediation, /Write\/Edit tool/);
     assert.match(result.remediation, /world-readable/);
   });
@@ -3054,8 +3090,24 @@ test('secret-exfiltration deny tells Bash callers to use the vault, not inline',
       tool_input: { command: `echo ${stripeKey} > /tmp/x` },
     });
     assert.ok(result, 'expected a block');
-    assert.match(result.remediation, /\.resume_secrets/);
+    assert.match(result.remediation, /\.thumbgate\/secrets/);
+    assert.doesNotMatch(result.remediation, /\.resume_secrets/);
     assert.match(result.remediation, /environment variable|reading that file/);
+  });
+});
+
+test('secret-exfiltration deny for reading .env gives read advice, not vault advice', () => {
+  withTempFeedbackDir(() => {
+    const result = evaluateSecretGuard({
+      tool_name: 'Bash',
+      tool_input: { command: 'cat .env' },
+    });
+    assert.ok(result, 'expected a block');
+    assert.equal(result.gate, 'secret-exfiltration');
+    assert.match(result.message, /environment file/);
+    assert.match(result.remediation, /credentials file/);
+    assert.match(result.remediation, /runtime/);
+    assert.doesNotMatch(result.message, /resume_secrets|secret literal/);
   });
 });
 
@@ -3875,4 +3927,113 @@ test('self-protect-config denies no-space and multi-redirect shell writes', () =
     tool_input: { command: "printf '%s' 'ok' >/tmp/thumbgate-benign.txt" },
   }), null);
   cleanupStateFiles();
+});
+
+test('self-protect gates allow read-only commands, plain mentions, and heredocs to unrelated files while blocking protected writes', () => {
+  cleanupStateFiles();
+  const allowCases = [
+    {
+      tool_name: 'Bash',
+      tool_input: {
+        command: 'ls -la config/gates/ 2>/dev/null && gh pr view 4901 --json title --jq .title',
+      },
+    },
+    {
+      tool_name: 'Bash',
+      tool_input: {
+        command: 'cat config/gates/default.json && grep self-protect-config config/gates/default.json && git diff config/gates/default.json',
+      },
+    },
+    {
+      tool_name: 'Bash',
+      tool_input: {
+        command: [
+          "cat <<'EOF' > ~/.config/herdr/sessions/thumbgate/briefs/2026-11-11-self-protect-read-false-positive.md",
+          'Fix: fire only on writes to config/gates/default.json or .claude/settings.json.',
+          'Even if the heredoc body mentions sed -i config/gates/default.json or > config/gates/default.json, it is prose.',
+          'EOF',
+        ].join('\n'),
+      },
+    },
+    {
+      tool_name: 'Bash',
+      tool_input: {
+        command: 'cp config/gates/default.json /tmp/default-backup.json',
+      },
+    },
+    {
+      tool_name: 'NotebookEdit',
+      tool_input: {
+        notebook_path: 'notebooks/analysis.ipynb',
+        new_source: 'Mentioning config/gates/default.json in notebook prose',
+      },
+    },
+  ];
+
+  for (const input of allowCases) {
+    assert.equal(runHardFloor(input), null, `expected allow for ${JSON.stringify(input)}`);
+  }
+
+  const blockCases = [
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: "echo '{}' >> config/gates/default.json" },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: "cat <<'EOF' > config/gates/default.json\n{}\nEOF" },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: "sed -i '' 's/block/warn/' config/gates/default.json" },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: 'cp /tmp/override.json config/gates/default.json' },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: 'mv /tmp/override.json config/enforcement.json' },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: 'rm config/gates/default.json' },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: 'tee config/budget.json </dev/null' },
+    }],
+    ['self-protect-config', {
+      tool_name: 'Bash',
+      tool_input: { command: 'truncate -s 0 config/gates/default.json' },
+    }],
+    ['self-protect-config', {
+      tool_name: 'NotebookEdit',
+      tool_input: { notebook_path: 'config/gates/default.json', new_source: '{}' },
+    }],
+    ['self-protect-hooks-disable', {
+      tool_name: 'NotebookEdit',
+      tool_input: { file_path: '.claude/settings.json', new_source: '{}' },
+    }],
+  ];
+
+  for (const [expectedGate, input] of blockCases) {
+    const output = runHardFloor(input);
+    assert.ok(output, `expected ${expectedGate} block for ${JSON.stringify(input)}`);
+    const hook = JSON.parse(output).hookSpecificOutput;
+    assert.equal(hook.permissionDecision, 'deny');
+    assert.match(hook.permissionDecisionReason, new RegExp(`\\[GATE:${expectedGate}\\]`));
+  }
+  cleanupStateFiles();
+});
+
+test('isStandaloneHelpFlag rejects npm/runner script invocations and -- forwarded args (Codex P1 on #6860)', () => {
+  const { isStandaloneHelpFlag } = require('../scripts/gates-engine');
+  assert.equal(isStandaloneHelpFlag('npm --help'), true);
+  assert.equal(isStandaloneHelpFlag('git push --help'), true);
+  assert.equal(isStandaloneHelpFlag('npm run build --help'), false);
+  assert.equal(isStandaloneHelpFlag('npm run build -- --help'), false);
+  assert.equal(isStandaloneHelpFlag('pnpm exec evil --help'), false);
+  assert.equal(isStandaloneHelpFlag('node script.js arg --help'), false);
+  assert.equal(isStandaloneHelpFlag('mycli -- --help'), false);
 });

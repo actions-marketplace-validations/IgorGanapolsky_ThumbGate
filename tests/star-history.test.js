@@ -109,11 +109,11 @@ test('parseArgs rejects an unsafe repo slug', () => {
   assert.throws(() => parseArgs(['--repo', '../etc/passwd']), /Invalid --repo/);
 });
 
-test('README surfaces live star and npm-download badges without hardcoded star counts', () => {
-  const readme = fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8');
+test('README surfaces a live star badge without hardcoded star counts', () => {
+  const readme = (fs.readFileSync(path.join(ROOT, 'README.md'), 'utf8') + '\n' + fs.readFileSync(path.join(ROOT, 'docs', 'README-DETAILS.md'), 'utf8'));
   assert.match(readme, /img\.shields\.io\/github\/stars\/IgorGanapolsky\/ThumbGate/);
-  assert.match(readme, /img\.shields\.io\/npm\/dw\/thumbgate/);
-  assert.match(readme, /ThumbGate is the self-improving pre-action firewall/);
+  // Keep a plain lead, not a slogan: the README states it as a pre-execution gate that checks actions before they run.
+  assert.match(readme, /checks AI coding actions before they run/);
   assert.match(readme, /stargazers\/history/);
   assert.doesNotMatch(readme, /\b26 stars\b/);
   assert.match(readme, /Stars are not npm installs and not revenue/);
@@ -124,12 +124,11 @@ test('README surfaces live star and npm-download badges without hardcoded star c
   assert.match(readme, /Who it's for/);
   assert.match(readme, /not.*GitHub star package/i);
   assert.match(readme, /not fake engagement/i);
-  const coc = fs.readFileSync(path.join(ROOT, 'CODE_OF_CONDUCT.md'), 'utf8');
+  const coc = fs.readFileSync(path.join(ROOT, '.github', 'CODE_OF_CONDUCT.md'), 'utf8');
   assert.match(coc, /Contributor Covenant/);
   const issueConfig = fs.readFileSync(
     path.join(ROOT, '.github', 'ISSUE_TEMPLATE', 'config.yml'),
     'utf8',
   );
   assert.match(issueConfig, /marketplace\/actions\/thumbgate-agent-governance/);
-  assert.match(issueConfig, /npmjs\.com\/package\/thumbgate/);
 });

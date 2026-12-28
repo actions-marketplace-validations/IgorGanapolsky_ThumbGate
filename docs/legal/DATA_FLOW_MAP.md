@@ -37,14 +37,14 @@
 * **Retention**: Managed directly by developer. Permanent until local directory deletion.
 
 ### Flow B: Account Registration & Subscription Management (`thumbgate.ai`)
-* **Data Elements**: Full name, email address, password hash, subscription tier, company name.
-* **Transmission Protocol**: TLS 1.3 over HTTPS to `https://thumbgate.ai/api`.
-* **Storage Location**: Encrypted Supabase PostgreSQL database volume (US region).
-* **Subprocessors**: Supabase Inc.
+* **Data Elements**: Email address, Stripe customer and subscription IDs, subscription tier, and the API key issued to you. There are no account passwords.
+* **Transmission Protocol**: HTTPS to the hosted ThumbGate API at `https://thumbgate.ai`.
+* **Storage Location**: A JSON key store on the hosted API server (`loadKeyStore` in `scripts/billing.js`). Card data stays with Stripe.
+* **Subprocessors**: Stripe, Inc. (payments).
 * **Retention**: Active subscription duration + 30 days post-cancellation.
 
 ### Flow C: Stripe Payment Checkout & Invoicing
-* **Data Elements**: Billing address, credit card token, Stripe Customer ID, invoice metadata.
+* **Data Elements**: Billing address, credit card token, Stripe Customer ID, invoice metadata. Checkout session metadata also holds five coarse visit facts (automated browser, headless browser, signed AI agent's company, reached from our site, time band to the click), not recorded for GPC/DNT visitors.
 * **Transmission Protocol**: Direct TLS 1.3 to Stripe API endpoints.
 * **Storage Location**: Stripe, Inc. PCI-DSS Level 1 infrastructure.
 * **Subprocessors**: Stripe, Inc.

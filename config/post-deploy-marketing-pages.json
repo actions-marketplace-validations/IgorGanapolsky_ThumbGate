@@ -4,7 +4,7 @@
   "pages": [
     {
       "route": "/",
-      "sentinel": "Stop AI agent mistakes before they cost you",
+      "sentinel": "Know when your AI makes a mistake. Know how to fix it.",
       "description": "Home page hero (lifeblood \u2014 never regress)"
     },
     {
@@ -14,22 +14,28 @@
     },
     {
       "route": "/checkout/pro",
-      "sentinel": "Required so the checkout has attributable buyer intent and your receipt can be recovered.",
+      "sentinel": "we refund your first payment within 7 days",
       "mustNotContain": [
-        "Optional. Stripe can collect your email on the secure checkout page."
+        "attributable buyer intent",
+        "Buy the $9.99 playbook, once"
       ],
       "userAgent": "curl/8.0.0",
-      "description": "Pro checkout interstitial must require attributable buyer email before Stripe"
+      "description": "Pro checkout page: one Pay button to Stripe, a plain refund line, no upsells"
     },
     {
-      "route": "/diagnostic",
-      "sentinel": "Enterprise Workflow Gate",
-      "description": "Managed gate checkout and fit-check page for high-intent warm traffic"
+      "route": "/pilot",
+      "sentinel": "Try ThumbGate with your team for 14 days.",
+      "description": "Request-only team pilot page (replaces the retired /diagnostic checkout, which now returns 410)"
+    },
+    {
+      "route": "/demo",
+      "sentinel": "See a thumbs-down become a gate.",
+      "description": "Chaptered product demo (install, built-in block, thumbs-down, learned gate, team pilot form)"
     },
     {
       "route": "/dashboard",
-      "sentinel": "ThumbGate Dashboard",
-      "description": "Dashboard demo (already enforced by /dashboard step; included here for symmetry with PR comment surface)"
+      "sentinel": "Sign in to ThumbGate",
+      "description": "A signed-out visit to /dashboard on the hosted site lands on the one sign-in page (since 19 Nov 2026); the signed-in dashboard is not covered by this signed-out check"
     },
     {
       "route": "/federal",
@@ -48,8 +54,8 @@
     },
     {
       "route": "/numbers",
-      "sentinel": "ThumbGate",
-      "description": "First-party numbers / data transparency page"
+      "sentinel": "Eval scorecard",
+      "description": "Legacy numbers URL 301s to the live bench scorecard"
     },
     {
       "route": "/ai-malpractice-prevention",
@@ -110,6 +116,11 @@
       "route": "/case-studies",
       "sentinel": "Case studies",
       "description": "Dogfood case studies proof page"
+    },
+    {
+      "route": "/grok",
+      "sentinel": "Grok Build quick start",
+      "description": "Grok Build terminal quick start: install, check, scratch-folder test, first thumbs-down"
     }
   ]
 }

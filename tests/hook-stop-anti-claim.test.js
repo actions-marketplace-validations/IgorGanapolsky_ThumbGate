@@ -66,15 +66,33 @@ function makeVerifierRoot() {
   return root;
 }
 
-test('findClaim matches "is live" / "deployed" / "fixed" wording', () => {
-  assert.ok(findClaim('The feature is live now.'));
-  assert.ok(findClaim('Deployed to production.'));
+test('findClaim matches "fixed" / "working" wording; "live" and "deployed" belong to the deploy-proof gate', () => {
+  assert.equal(findClaim('The feature is live now.'), null);
+  assert.equal(findClaim('Deployed to production.'), null);
   assert.ok(findClaim('Everything is working.'));
   assert.ok(findClaim('Production-ready.'));
   assert.ok(findClaim('GitHub About metadata has been updated and verified.'));
   assert.ok(findClaim('The topics now match the GitHub repository metadata.'));
   assert.ok(findClaim('The sales tax calculation is correct and checkout charge is verified.'));
   assert.ok(findClaim('Customer-facing permissions are fixed.'));
+});
+
+// Hedged completion wording ("should work now", "probably fixed", "I'm confident") is the same unchecked claim in softer
+// words. Idea borrowed from the rationalization tables in obra/superpowers (MIT) verification-before-completion.
+test('findClaim holds hedged completion wording that has no proof behind it', () => {
+  assert.ok(findClaim('That should now work.'));
+  assert.ok(findClaim('The suite should now pass.'));
+  assert.ok(findClaim('It should be fixed.'));
+  assert.ok(findClaim('This is probably fixed.'));
+  assert.ok(findClaim("I'm confident the checkout works."));
+  assert.ok(findClaim('It looks correct now.'));
+});
+
+test('findClaim leaves instructions, questions and negations about hedged wording alone', () => {
+  assert.equal(findClaim('Run npm test, which should now pass only after the fix lands?'), null);
+  assert.equal(findClaim('It is not probably fixed; I have not looked.'), null);
+  assert.equal(findClaim('You should work on the README next.'), null);
+  assert.equal(findClaim("I'm confident I understand the request, but I have not implemented anything yet."), null);
 });
 
 test('findClaim ignores benign phrasing', () => {
@@ -100,12 +118,26 @@ test('hasProof returns false on unverified prose', () => {
 test('hook emits reminder when claim has no proof in same turn', () => {
   const transcript = writeTranscript({
     content: [
+      { type: 'text', text: 'The login bug is fixed.' },
+    ],
+  });
+  const { stdout } = runHook(transcript, { env: { THUMBGATE_DEPLOY_PROOF_GATE: '0' } });
+  assert.match(stdout, /anti-claim gate/i);
+  assert.match(stdout, /fixed/i);
+});
+
+test('deploy claim right after a push with no health read hard-blocks by default (deploy-proof gate)', () => {
+  const transcript = writeTranscript({
+    content: [
+      { type: 'tool_use', name: 'Bash', input: { command: 'git push origin main' } },
       { type: 'text', text: 'The federal page is now live on production.' },
     ],
   });
-  const { stdout } = runHook(transcript);
-  assert.match(stdout, /anti-claim gate/i);
-  assert.match(stdout, /is\s+live|now\s+live/i);
+  const { stdout } = runHook(transcript, { env: { THUMBGATE_DEPLOY_PROOF_GATE: '' } });
+  const decision = JSON.parse(stdout.trim());
+  assert.equal(decision.decision, 'block');
+  assert.equal(decision.gate, 'deploy-proof');
+  assert.match(decision.reason, /now live/);
 });
 
 test('hook emits reminder for GitHub metadata verification claim with no proof', () => {
@@ -159,8 +191,27 @@ test('hook stays silent when claim is backed by a curl tool call in the same tur
       { type: 'tool_use', name: 'Bash', input: { command: 'curl -s https://thumbgate-production.up.railway.app/federal | head' } },
     ],
   });
-  const { stdout } = runHook(transcript);
+  const { stdout } = runHook(transcript, { env: { THUMBGATE_DEPLOY_PROOF_GATE: '0' } });
   assert.equal(stdout.trim(), '');
+});
+
+test('deploy-proof gate: a health read after the push settles the claim; a read before it does not', () => {
+  const before = writeTranscript({
+    content: [
+      { type: 'tool_use', name: 'Bash', input: { command: 'curl -s https://thumbgate-production.up.railway.app/federal | head' } },
+      { type: 'tool_use', name: 'Bash', input: { command: 'git push origin main' } },
+      { type: 'text', text: 'Verified — the federal page is live.' },
+    ],
+  });
+  assert.equal(JSON.parse(runHook(before, { env: { THUMBGATE_DEPLOY_PROOF_GATE: '' } }).stdout.trim()).gate, 'deploy-proof');
+  const after = writeTranscript({
+    content: [
+      { type: 'tool_use', name: 'Bash', input: { command: 'git push origin main' } },
+      { type: 'tool_use', name: 'Bash', input: { command: 'curl -s https://thumbgate-production.up.railway.app/health' } },
+      { type: 'text', text: 'Verified — the federal page is live.' },
+    ],
+  });
+  assert.equal(runHook(after, { env: { THUMBGATE_DEPLOY_PROOF_GATE: '' } }).stdout.trim(), '');
 });
 
 test('findClaim catches the 2026-06-11 added completion phrases', () => {
@@ -373,4 +424,32 @@ test('extractText concatenates text blocks; extractToolUseSummary captures tool 
 test('CLAIM_PATTERNS and PROOF_PATTERNS are exported as arrays of RegExp', () => {
   assert.ok(Array.isArray(CLAIM_PATTERNS) && CLAIM_PATTERNS.every((p) => p instanceof RegExp));
   assert.ok(Array.isArray(PROOF_PATTERNS) && PROOF_PATTERNS.every((p) => p instanceof RegExp));
+});
+
+test('soft reminder is parked by the Stop hook and delivered once on the next prompt', () => {
+  const reminderDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-claim-reminders-'));
+  const feedbackDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-claim-reminders-fb-'));
+  const env = {
+    THUMBGATE_CLAIM_REMINDER_DIR: reminderDir,
+    THUMBGATE_DEPLOY_PROOF_GATE: '0',
+    THUMBGATE_STRICT_ENFORCEMENT: '',
+  };
+  const transcript = writeTranscript({
+    content: [{ type: 'text', text: 'Everything is done and working.' }],
+  });
+  const stop = runHook(transcript, { env, payload: { session_id: 'sess-123' } });
+  assert.match(stop.stdout, /anti-claim gate/i);
+  assert.ok(fs.existsSync(path.join(reminderDir, 'sess-123.json')), 'Stop hook should park the reminder');
+
+  const cli = path.join(__dirname, '..', 'bin', 'cli.js');
+  const prompt = (sessionId) => spawnSync(process.execPath, [cli, 'hook-auto-capture'], {
+    input: JSON.stringify({ session_id: sessionId, prompt: 'what next?', cwd: feedbackDir }),
+    env: { ...process.env, ...env, THUMBGATE_FEEDBACK_DIR: feedbackDir, THUMBGATE_STATE_DIR: feedbackDir, CLAUDE_USER_PROMPT: '' },
+    encoding: 'utf8',
+    timeout: 20000,
+  }).stdout;
+
+  assert.doesNotMatch(prompt('other-session'), /anti-claim gate/i, 'another session must not get it');
+  assert.match(prompt('sess-123'), /anti-claim gate/i, 'next prompt in the same session delivers it');
+  assert.doesNotMatch(prompt('sess-123'), /anti-claim gate/i, 'delivered only once');
 });

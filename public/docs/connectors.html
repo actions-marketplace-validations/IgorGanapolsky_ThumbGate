@@ -5,7 +5,9 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Remote MCP Connector Documentation — ThumbGate</title>
   <meta name="description" content="Remote MCP Connector documentation for ThumbGate, OAuth 2.1 PKCE flow, and read-only reviewer credentials.">
-  <link rel="canonical" href="https://thumbgate.ai/docs/connectors">
+  <meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
+<link rel="canonical" href="https://thumbgate.ai/docs/connectors">
   <style>
     body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; line-height: 1.6; max-width: 800px; margin: 40px auto; padding: 0 20px; color: #111; }
     h1 { color: #000; font-size: 2rem; border-bottom: 2px solid #eaeaea; padding-bottom: 12px; }
@@ -24,13 +26,23 @@
     
     <h2>Connector Endpoint & Connection URL</h2>
     <p>Connect your MCP-compliant client or agent harness to the canonical endpoint at <code>/mcp</code>:</p>
-    <pre><code>https://thumbgate-production.up.railway.app/mcp</code></pre>
+    <pre><code>https://thumbgate.ai/mcp</code></pre>
 
     <h2>Authentication & OAuth 2.1 PKCE Flow</h2>
     <p>Remote connections require authentication via <strong>OAuth 2.1 PKCE</strong> (Proof Key for Code Exchange) to ensure state-integrity and prevent authorization-code interception attacks. Interactive sessions redirect to authorize scopes before materializing transient bearer tokens.</p>
+    <p>When Claude opens ThumbGate, sign in with Google or Apple, check the account and the access shown, and press <strong>Approve</strong>. There is no key to paste. The connection carries that account's own access and nothing more. If you only have a key from <code>thumbgate connect</code>, choose <strong>Use a key instead</strong> on the sign-in page. To disconnect, open <a href="/oauth/connections">Connected apps</a> if you signed in, or replace the key if you used one.</p>
 
     <h2>Reviewer Credential Policy</h2>
     <p>For automated evaluation, security audits, and zero-trust verification loops, ThumbGate provides a read-only <strong>reviewer credential</strong>. The reviewer credential permits diagnostic evaluation (<code>SELECT</code>, <code>DESCRIBE</code>, gate telemetry readout) without granting mutation or admin access.</p>
+
+    <h2>Free plan</h2>
+    <p>A free account can use these tools on the connector:</p>
+    <ul>
+      <li><code>capture_feedback</code>: save a thumbs up or thumbs down.</li>
+      <li><code>feedback_stats</code> and <code>feedback_summary</code>: read your counts and summary.</li>
+      <li><code>recall</code>: look up the lessons you saved. It reads only your own account.</li>
+    </ul>
+    <p>Free accounts get 2 saves and 3 recalls a day, resetting at midnight UTC. Other tools are available on paid plans.</p>
   </main>
   <footer>
     <p><a href="/">ThumbGate</a> · <a href="/terms">Terms of Service</a> · <a href="/privacy">Privacy Policy</a> · <a href="/support">Support</a> · Contact: <a href="mailto:support@thumbgate.ai">support@thumbgate.ai</a></p>

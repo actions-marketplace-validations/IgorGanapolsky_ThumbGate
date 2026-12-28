@@ -22,13 +22,16 @@ function buildActionId(prefix = 'decision') {
   return `${prefix}_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 }
 
-function readDecisionLog(logPath) {
+// The journal only grows. Reports keep reading a generous tail (128 MiB, under the string limit that made a whole-file
+// read throw); callers on the per-call hook path pass HOOK_TAIL_BYTES (field report, 8 Dec 2026: an 11 GB store made
+// 1,310 hook checks time out).
+const DECISION_LOG_TAIL_BYTES = 128 * 1024 * 1024;
+const HOOK_TAIL_BYTES = 16 * 1024 * 1024;
+
+function readDecisionLog(logPath, { maxBytes = DECISION_LOG_TAIL_BYTES } = {}) {
   const targetPath = logPath || getDecisionLogPath();
   if (!fs.existsSync(targetPath)) return [];
-  const raw = fs.readFileSync(targetPath, 'utf8').trim();
-  if (!raw) return [];
-  return raw
-    .split('\n')
+  return require('./tail-lines').tailLines(targetPath, { maxBytes })
     .map((line) => {
       try {
         return JSON.parse(line);
@@ -114,6 +117,7 @@ function recordDecisionEvaluation(report, params = {}, options = {}) {
       ? report.blastRadius.affectedFiles.slice()
       : [];
   const record = {
+    ...require('./project-identity').projectForRecord({ ...params, ...options }),
     recordType: 'evaluation',
     actionId,
     timestamp: params.timestamp || new Date().toISOString(),
@@ -139,10 +143,10 @@ function recordDecisionEvaluation(report, params = {}, options = {}) {
 
 function recordDecisionOutcome(params = {}, options = {}) {
   const actionId = params.actionId || buildActionId('decision_outcome');
-  const entries = readDecisionLog(getDecisionLogPath(options.feedbackDir));
+  const entries = readDecisionLog(getDecisionLogPath(options.feedbackDir), { maxBytes: HOOK_TAIL_BYTES });
   const evaluation = [...entries]
     .reverse()
-    .find((entry) => entry && entry.recordType === 'evaluation' && entry.actionId === actionId) || null;
+    .find((entry) => entry && entry.recordType === 'evaluation' && entry.actionId === actionId && require('./project-identity').matchesProject(entry, options.projectKey)) || null;
   const outcome = normalizeOutcome(params.outcome);
   const timestamp = params.timestamp || new Date().toISOString();
   const latencyMs = Number.isFinite(params.latencyMs)
@@ -151,6 +155,7 @@ function recordDecisionOutcome(params = {}, options = {}) {
       ? Math.max(0, new Date(timestamp).getTime() - new Date(evaluation.timestamp).getTime())
       : null;
   const record = {
+    ...require('./project-identity').projectForRecord({ ...params, ...options }),
     recordType: 'outcome',
     actionId,
     timestamp,
@@ -172,10 +177,11 @@ function collapseDecisionTimeline(records) {
   const actions = new Map();
   for (const record of records) {
     if (!record || !record.actionId) continue;
-    if (!actions.has(record.actionId)) {
-      actions.set(record.actionId, { actionId: record.actionId, evaluation: null, outcomes: [] });
+    const scopedId = require('./project-identity').projectForRecord(record).projectKey + ':' + record.actionId;
+    if (!actions.has(scopedId)) {
+      actions.set(scopedId, { actionId: record.actionId, evaluation: null, outcomes: [] });
     }
-    const bucket = actions.get(record.actionId);
+    const bucket = actions.get(scopedId);
     if (record.recordType === 'evaluation') {
       bucket.evaluation = record;
     } else if (record.recordType === 'outcome') {

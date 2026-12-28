@@ -39,14 +39,28 @@ function parseNow(value) {
   return parsed;
 }
 
+// Making a formatter costs far more than using it, and the filters below format one date per log row: made anew each time, they
+// took two thirds of the hosted billing summary, which then missed its 40 second limit (2026-12-23).
+const MAX_FORMATTERS = 32; // the time zone can come from a caller
+const formatters = new Map();
+
+function localDateFormatter(timeZone) {
+  let formatter = formatters.get(timeZone);
+  if (!formatter) {
+    formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+    if (formatters.size >= MAX_FORMATTERS) formatters.clear();
+    formatters.set(timeZone, formatter);
+  }
+  return formatter;
+}
+
 function formatLocalDate(date, timeZone) {
-  const formatter = new Intl.DateTimeFormat('en-US', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-  });
-  const parts = formatter.formatToParts(date);
+  const parts = localDateFormatter(timeZone).formatToParts(date);
   const year = parts.find((part) => part.type === 'year')?.value;
   const month = parts.find((part) => part.type === 'month')?.value;
   const day = parts.find((part) => part.type === 'day')?.value;
@@ -73,6 +87,10 @@ function normalizeWindow(value) {
     case '30days':
     case '30-day':
       return '30d';
+    case '90':
+    case '90days':
+    case '90-day':
+      return '90d';
     default:
       return normalized;
   }
@@ -95,7 +113,7 @@ function resolveAnalyticsWindow(options = {}) {
   }
 
   const window = normalizeWindow(options.window);
-  if (!['lifetime', 'today', '7d', '30d'].includes(window)) {
+  if (!['lifetime', 'today', '7d', '30d', '90d'].includes(window)) {
     const err = new Error(`Invalid analytics window: ${window}`);
     err.code = 'invalid_window';
     throw err;
@@ -112,6 +130,8 @@ function resolveAnalyticsWindow(options = {}) {
     startLocalDate = shiftLocalDate(endLocalDate, -6);
   } else if (window === '30d') {
     startLocalDate = shiftLocalDate(endLocalDate, -29);
+  } else if (window === '90d') {
+    startLocalDate = shiftLocalDate(endLocalDate, -89);
   }
 
   return {

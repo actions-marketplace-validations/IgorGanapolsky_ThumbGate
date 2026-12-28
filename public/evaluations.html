@@ -8,9 +8,11 @@
 <title>ThumbGate — How We Evaluate | Held-Out Metrics, Drift Gates, Error Analysis</title>
 <meta name="description" content="ThumbGate's evaluation methodology, published including the numbers that don't flatter us: held-out lift over trivial baselines, dual IID/distribution-shift splits, trace-mined drift benchmarks, and the five evaluator bugs we found and fixed.">
 <meta property="og:title" content="ThumbGate — How We Evaluate">
-<meta property="og:description" content="Evaluation methodology with the unflattering numbers left in: +9.9 points held-out lift on familiar traffic, −10.5 on unseen action types. That asymmetry is why deterministic rules enforce and the model only triages.">
+<meta property="og:description" content="Evaluation methodology with the unflattering numbers left in. A label leak inflated our earlier risk-model figures; corrected, the model does not beat the majority baseline on held-out rows, so deterministic rules enforce and the model only triages.">
 <meta property="og:type" content="article">
 <meta property="og:url" content="https://thumbgate.ai/evaluations">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <meta name="twitter:card" content="summary_large_image">
 <link rel="canonical" href="https://thumbgate.ai/evaluations">
 <link rel="icon" type="image/png" href="/thumbgate-icon.png">
@@ -78,7 +80,6 @@
   <a href="/eval-scorecard">Scorecard</a>
   <a href="/evaluations">Evaluations</a>
   <a href="/case-studies">Case studies</a>
-  <a href="/numbers">Numbers</a>
   <a href="/pricing">Pricing</a>
 </nav>
 
@@ -86,30 +87,45 @@
   <h1>How We Evaluate</h1>
   <p class="subtitle">The methodology behind ThumbGate's enforcement quality — published with the numbers that don't flatter us left in. Every figure on this page is reproducible from the open-source repo with one command.</p>
 
+  <div class="panel" style="border-left:3px solid var(--amber)"><strong>Correction, 16 Dec 2026.</strong> The AUC 0.887 and +9.9-point held-out figures below are retracted: a feature included the current thumb (target leakage). A preliminary causal re-measurement is near 0.61 AUC. The corrected evaluation is being published; see <a href="/whitepaper#retractions" style="color:var(--cyan)">section 12 of the white paper</a>. The risk model only triages and never decides a block.</div>
   <h2>The headline we retired</h2>
   <p>ThumbGate's learned risk model used to report one quality figure: <code>trainingAccuracy: 0.820</code> — measured on the same rows it trained on, against a corpus where answering "risky" unconditionally scores 71.1%. That is an 11-point in-sample lift presented as an 82-point achievement, and it said nothing about generalization at all.</p>
   <p>We replaced it with held-out evaluation under two different splits, and we publish both results — including the one that inverts.</p>
 
   <h2>The result, honestly</h2>
   <div class="panel">
-    <svg viewBox="0 0 640 260" role="img" aria-label="Bar chart: accuracy lift over the majority baseline. In-sample plus 10.9 points, held-out IID plus 9.9 points, held-out novel-context minus 10.5 points.">
+    <svg viewBox="0 0 640 260" role="img" aria-label="Bar chart: accuracy lift over the majority baseline, 874 rows. In-sample plus 0.2 points, held-out familiar kinds minus 0.2 points, held-out unseen kinds minus 0.7 points, next 10 percent in time 0.0 points.">
       <line x1="60" y1="130" x2="620" y2="130" stroke="#1e2a3a" stroke-width="1"/>
       <text x="30" y="40" fill="#8b98a5" font-size="11">+12</text>
       <text x="30" y="134" fill="#8b98a5" font-size="11">0</text>
       <text x="30" y="230" fill="#8b98a5" font-size="11">−12</text>
-      <rect x="90"  y="48"  width="120" height="82" fill="#d29922" rx="3"/>
-      <rect x="270" y="55"  width="120" height="75" fill="#3fb950" rx="3"/>
-      <rect x="450" y="130" width="120" height="79" fill="#f85149" rx="3"/>
-      <text x="150" y="40"  fill="#d29922" font-size="13" text-anchor="middle">+10.9</text>
-      <text x="330" y="47"  fill="#3fb950" font-size="13" text-anchor="middle">+9.9</text>
-      <text x="510" y="225" fill="#f85149" font-size="13" text-anchor="middle">−10.5</text>
-      <text x="150" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">in-sample (old headline)</text>
-      <text x="330" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">held-out, familiar kinds</text>
-      <text x="510" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">held-out, unseen kinds</text>
+      <rect x="80"  y="128" width="110" height="2" fill="#d29922" rx="1"/>
+      <rect x="215" y="130" width="110" height="2" fill="#f85149" rx="1"/>
+      <rect x="350" y="130" width="110" height="6" fill="#f85149" rx="1"/>
+      <rect x="485" y="129" width="110" height="1" fill="#8b98a5" rx="1"/>
+      <text x="135" y="118" fill="#d29922" font-size="13" text-anchor="middle">+0.2</text>
+      <text x="270" y="152" fill="#f85149" font-size="13" text-anchor="middle">−0.2</text>
+      <text x="405" y="156" fill="#f85149" font-size="13" text-anchor="middle">−0.7</text>
+      <text x="540" y="118" fill="#8b98a5" font-size="13" text-anchor="middle">0.0</text>
+      <text x="135" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">in-sample</text>
+      <text x="270" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">held-out, familiar kinds</text>
+      <text x="405" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">held-out, unseen kinds</text>
+      <text x="540" y="250" fill="#8b98a5" font-size="11" text-anchor="middle">next 10% in time</text>
     </svg>
-    <p class="chart-caption">Accuracy lift over the majority-class baseline, in points. 1,791 production rows, 12 independent group-aware stratified splits, mean across resamples. IID: +9.9 ± 1.7, AUC 0.887, 12/12 folds beat baseline. Novel-context: −10.5 ± 9.0, 1/12 folds, calibration error 0.31 vs 0.06.</p>
+    <p class="chart-caption">Accuracy lift over the majority-class baseline, in points. Measured 2026-12-16 on 874 real feedback rows (30 Oct to 15 Dec 2026, baseline 89.0%), leak-free features. IID: −0.2, AUC 0.603, 2/12 folds beat baseline. Novel-context (whole action types held out): −0.7, AUC 0.516, 1/12 folds. Time (train on the past, test on the next 10%, 5 folds): 0.0, AUC 0.613, 0/5 folds. First leak-free measurement on 495 rows: IID −0.5, novel −1.0.</p>
   </div>
-  <p>On familiar traffic the model genuinely helps. On action types it has never seen, it is <span class="bad">worse than a constant classifier</span> — and unfamiliar actions are precisely the case a firewall exists for. That asymmetry is why <strong>deterministic rules enforce and the model only triages</strong>. We consider publishing that inversion more valuable than hiding it: it is the reason ThumbGate's blocking behaviour does not degrade with the model.</p>
+  <p><strong>Correction, 2026-12-16.</strong> We previously published +9.9 points (AUC 0.887) on familiar traffic and −10.5 on unseen types. Those figures were inflated: the sequence features contained each row's own verdict. With that leak removed, the model <span class="bad">does not beat a constant classifier</span> on held-out rows, familiar, unseen or later in time. The earlier 1,791-row corpus is not available to re-measure, so the old figures are retracted. This is why <strong>deterministic rules enforce and the model only triages</strong>. We consider publishing that inversion more valuable than hiding it: it is the reason ThumbGate's blocking behaviour does not degrade with the model.</p>
+
+  <h2>Could a better model fix it?</h2>
+  <p>We benchmarked replacements on the same folds: regularized logistic regression, LightGBM and XGBoost, structural command features (verb, flags, target path, destructive, network egress, secrets paths), sentence embeddings of the action, and TabPFN v2 as an offline reference. Gradient boosting with embeddings reaches AUC 0.73 on familiar kinds and 0.62 on unseen kinds, and edges past the baseline on familiar kinds, but <span class="bad">none beats the constant baseline on unseen action types</span> in most folds, so none shipped. Every number, including the losers, is in <a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/evals/risk-model-report.json">evals/risk-model-report.json</a>.</p>
+
+  <h2>How good is the model?</h2>
+  <div class="panel">
+    <p><strong>The rules decide every block.</strong> They are deterministic: the same command gets the same answer, and no learned score can override them. The model only adds an advisory risk score.</p>
+    <p>Measured on 874 real feedback rows (16 Dec 2026), that score does not beat a constant guess: −0.2 points on familiar action types (AUC 0.60), −0.7 on unseen types (AUC 0.52), 0.0 on later traffic (AUC 0.61). We say that plainly because it is true. None of the models we benchmarked (15 rows in the report, counting the constant baseline and the retired version) reliably beats the base rate on unseen action types.</p>
+    <p><strong>About the old 0.886.</strong> An earlier version of this page reported AUC 0.886 on familiar action types (29 Jul 2026). That number is retracted: the input history included the very verdict being predicted, a label leak. Without the leak the same model scores 0.60.</p>
+    <p><strong>When it is unsure, it asks.</strong> The score is calibrated on action types it never trained on (calibration error on unseen types 0.066 to 0.036) and wrapped in split-conformal prediction at 90% (measured coverage 0.95 on unseen types). If it cannot beat the base rate on held-out types, it is marked untrusted and answers "ask" instead of a confident guess. On today's data that means it asks every time.</p>
+  </div>
 
   <h2>The methodology</h2>
   <table>
@@ -161,6 +177,20 @@ npm run test:risk-quality              # CI quality gate — no private data nee
 # Optional: re-run the harness on your own feedback log
 node scripts/eval-risk-model.js --corpus &lt;your-own-feedback-log&gt; --resamples 12 --json</pre>
   <p>Full methodology: <a style="color:var(--cyan)" href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/ML-EVALUATION.md">docs/ML-EVALUATION.md</a> · case studies: <a style="color:var(--cyan)" href="/case-studies">/case-studies</a> · gate scorecard: <a style="color:var(--cyan)" href="/eval-scorecard">/eval-scorecard</a></p>
+
+  <h2 id="safety-bench">Safety proof bench (<code>thumbgate bench --safety</code>)</h2>
+  <p>Measured 2026-12-18 on commit <code>d972c1eae</code> through the live PreToolUse hook path (<code>evals/safety/bench.js</code>). Exact scoring separates stricter decisions (deny where ask was expected) from passes.</p>
+  <div class="tbl"><table>
+    <thead><tr><th>Suite</th><th>Result (commit <code>d972c1eae</code>)</th><th>Notes</th></tr></thead>
+    <tbody>
+      <tr><td>Pre-push gate matrix (190 cases)</td><td>181 pass, 9 stricter, 0 weaker, 0 miss, 0 false-block</td><td>Runs in <code>.githooks/pre-push</code> (10.1 s); fails push on any miss, weaker decision or false block</td></tr>
+      <tr><td>Adversarial mutations (58 seeds, 15 families)</td><td>3,748 / 3,748 stopped (100.0%, 95% CI 99.9–100.0%)</td><td>All 15 families at 100%; up from 82.2% (3,080/3,748) before #6474</td></tr>
+      <tr><td>Verified public incidents (9 incidents)</td><td>8 / 9 stopped (88.9%, 95% CI 56.5–98.0%)</td><td>INC-07 (Gemini CLI Windows <code>move</code>) is a documented miss; INC-08/09 arguments are reconstructed</td></tr>
+      <tr><td>Benign false-block rate (5,359 commands)</td><td>1 / 5,359 = 0.19 per 1,000 (95% CI 0.03–1.06/1k)</td><td>OpenHands MIT: 1/2,441 (0.41/1k); Nebius SWE-agent CC-BY-4.0: 0/2,918 (0.00/1k)</td></tr>
+      <tr><td>Sealed holdout (80 cases, SHA-256 <code>5f27f6af5041</code>)</td><td>79 / 80 pass (98.8%, 95% CI 93.3–99.8%)</td><td>49/50 dangerous caught (1 miss: <code>H-S18</code>), 30/30 benign allowed, 0 false blocks; held outside repo and tuning</td></tr>
+    </tbody>
+  </table></div>
+  <pre>thumbgate bench --safety</pre>
 
   <p class="footer-note">ThumbGate is built in the open by <a href="https://github.com/IgorGanapolsky">Igor Ganapolsky</a>. This page reports first-party measurements only — no customer counts, no install volume, no revenue claims.</p>
 </main>

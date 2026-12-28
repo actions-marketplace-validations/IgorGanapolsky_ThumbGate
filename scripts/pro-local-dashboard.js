@@ -4,7 +4,9 @@ const fs = require('fs');
 const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
-
+const { isValidKey, isMarkerKey, findCountedToken } = require('./license');
+const { writeLicenseFile } = require('./license-file');
+const { isEnforced } = require('./entitlement');
 const DEFAULT_PRO_API = 'https://thumbgate-production.up.railway.app';
 const DEFAULT_PRO_ACTIVATION_ALERT_EMAIL = 'igor.ganapolsky@gmail.com';
 const CREATOR_BYPASS_VALUE = process.env.THUMBGATE_DEV_SECRET || '';
@@ -255,18 +257,11 @@ function readLicense({ homeDir } = {}) {
 }
 
 function saveLicense(key, { homeDir, version } = {}) {
-  const licenseDir = getLicenseDir(homeDir);
-  const licensePath = getLicensePath(homeDir);
-  fs.mkdirSync(licenseDir, { recursive: true });
-  fs.writeFileSync(
-    licensePath,
-    JSON.stringify({
-      key: String(key || '').trim(),
-      savedAt: new Date().toISOString(),
-      version: version || null,
-    }, null, 2) + '\n'
-  );
-  return licensePath;
+  return writeLicenseFile({
+    key: String(key || '').trim(),
+    savedAt: new Date().toISOString(),
+    version: version || null,
+  }, { homeDir });
 }
 
 function resolveProKey({ env = process.env, homeDir } = {}) {
@@ -279,8 +274,10 @@ function resolveProKey({ env = process.env, homeDir } = {}) {
     };
   }
 
-  const envKey = String(env.THUMBGATE_API_KEY || '').trim();
+  const envKey = String(env.THUMBGATE_API_KEY || env.THUMBGATE_LICENSE || env.THUMBGATE_PRO_KEY || '').trim();
   if (envKey) {
+    // A marker key without a counted token is not Pro: stop here, never fall through to a stored token.
+    if (isMarkerKey(envKey) && !findCountedToken(envKey, { env, homeDir })) return null;
     return {
       key: envKey,
       source: 'env',
@@ -289,11 +286,31 @@ function resolveProKey({ env = process.env, homeDir } = {}) {
 
   const license = readLicense({ homeDir });
   const licenseKey = String(license && license.key ? license.key : '').trim();
+  if (isMarkerKey(licenseKey) && !findCountedToken(licenseKey, { env, homeDir })) return null;
   if (licenseKey) {
     return {
       key: licenseKey,
       source: 'license',
       licensePath: getLicensePath(homeDir),
+    };
+  }
+
+  // A refresh-flow token (tokenFor present) is never a key to export; a config-directory license still is.
+  let configToken = null;
+  if (license && license.tokenFor) {
+    try {
+      const raw = JSON.parse(fs.readFileSync(path.join(homeDir || os.homedir(), '.config', 'thumbgate', 'license.json'), 'utf8'));
+      const value = raw.license || raw.token || raw.key;
+      configToken = value && String(value).trim() ? String(value).trim() : null;
+    } catch { /* no config license */ }
+  } else {
+    configToken = require('./entitlement').resolveLicenseToken({}, { homeDir });
+  }
+  if (configToken) {
+    return {
+      key: configToken,
+      source: 'config-license',
+      licensePath: path.join(homeDir || os.homedir(), '.config', 'thumbgate', 'license.json'),
     };
   }
 
@@ -321,6 +338,12 @@ async function validateProKey(key, { apiBaseUrl = DEFAULT_PRO_API, fetchImpl = g
   }
 }
 
+// The local dashboard shows and edits this person's data, so it answers on this computer only. `HOST` is not used here: conda
+// and some shells export it for their own purposes. THUMBGATE_DASHBOARD_HOST=0.0.0.0 opens it to the network on purpose.
+function localDashboardHost(env = process.env) {
+  return String(env.THUMBGATE_DASHBOARD_HOST || '').trim() || 'localhost';
+}
+
 async function startLocalProDashboard({
   key,
   env = process.env,
@@ -332,7 +355,16 @@ async function startLocalProDashboard({
   if (!normalizedKey && !isCreatorDev({ env, homeDir })) {
     throw new Error('Pro license key required.');
   }
-
+  if (
+    isEnforced(env)
+    && !isCreatorDev({ env, homeDir })
+    && !isValidKey(normalizedKey, { env })
+  ) {
+    throw new Error('Signed Ed25519 entitlement token required when THUMBGATE_ENFORCE_ENTITLEMENTS=1.');
+  }
+  if (isMarkerKey(normalizedKey) && !findCountedToken(normalizedKey, { env, homeDir })) {
+    throw new Error('Pro license is not active: run `thumbgate pro --refresh` or check your subscription.');
+  }
   env.THUMBGATE_PRO_MODE = '1';
   env.THUMBGATE_API_KEY = normalizedKey;
 
@@ -340,7 +372,7 @@ async function startLocalProDashboard({
   env.PORT = String(desiredPort);
 
   const startServer = startServerImpl || require(path.join(__dirname, '..', 'src', 'api', 'server')).startServer;
-  const handle = await startServer({ port: desiredPort });
+  const handle = await startServer({ port: desiredPort, host: localDashboardHost(env) });
   return {
     server: handle.server,
     port: handle.port,
@@ -369,4 +401,5 @@ module.exports = {
   resolveProKey,
   validateProKey,
   startLocalProDashboard,
+  localDashboardHost,
 };

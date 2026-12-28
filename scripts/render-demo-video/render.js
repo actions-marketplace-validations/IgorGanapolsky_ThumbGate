@@ -19,7 +19,12 @@ const path = require('node:path');
 const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const { chromium } = require('playwright-core');
-
+const {
+  buildVirtualClockTimeline,
+  seekVirtualClockFrame,
+  checkSceneGate,
+  verifyMp4ArtifactCompletion,
+} = require('../cli-demo');
 const ROOT = path.resolve(__dirname, '../..');
 const HTML = path.join(__dirname, 'index.html');
 const DEFAULT_OUT = path.join(ROOT, 'public/assets/tiktok-agent-memory.mp4');
@@ -57,9 +62,40 @@ async function main() {
     recordVideo: { dir: videoDir, size: { width: WIDTH, height: HEIGHT } },
   });
   const page = await context.newPage();
+  const jsErrors = [];
+  page.on('pageerror', (err) => jsErrors.push(err.message || String(err)));
 
+  const timelineSpec = buildVirtualClockTimeline({
+    durationSeconds: TIMELINE_MS / 1000,
+    fps: 30,
+    width: WIDTH,
+    height: HEIGHT,
+    crf: 18,
+  });
+  await page.addInitScript((fps) => {
+    window.__virtualClockFrame = 0;
+    window.__virtualClockFps = fps;
+    window.__seekVirtualFrame = (idx) => {
+      window.__virtualClockFrame = idx;
+      window.__virtualTimeMs = (idx / fps) * 1000;
+    };
+  }, timelineSpec.fps);
   await page.goto('file://' + HTML);
-  console.log(`[render] playing timeline (${(TIMELINE_MS + TAIL_MS) / 1000}s)`);
+  const sampleCheck = seekVirtualClockFrame(0, timelineSpec.fps);
+  await page.evaluate((idx) => window.__seekVirtualFrame && window.__seekVirtualFrame(idx), sampleCheck.frameIndex);
+  const initialText = await page.evaluate(() => (document.body && document.body.innerText) || '');
+  const sceneCheck = checkSceneGate({
+    jsErrors,
+    sampleFrames: [{ timestampSeconds: 0, visibleText: initialText }],
+  });
+  if (!sceneCheck.readyToRender) {
+    await context.close();
+    await browser.close();
+    throw new Error(`[check_scene] aborted before ffmpeg encode: ${sceneCheck.reason}`);
+  }
+
+  // timelineSpec initialized before page load so virtual clock is injected deterministically.
+  console.log(`[render] playing timeline (${(TIMELINE_MS + TAIL_MS) / 1000}s, codec=${timelineSpec.codec}, crf=${timelineSpec.crf})`);
 
   // Wait for the timeline flag set at t=90s, then a tail for the last scene to settle.
   await page.waitForFunction(() => window.__renderDone === true, null, { timeout: TIMELINE_MS + 10_000, polling: 250 });
@@ -73,19 +109,18 @@ async function main() {
   console.log(`[render] raw webm captured: ${webmPath}`);
 
   const silentMp4 = path.join(workDir, 'silent.mp4');
-  console.log(`[render] transcoding webm → silent mp4 (H.264, yuv420p, 30 fps)`);
+  console.log(`[render] transcoding webm → silent mp4 (H.264, yuv420p, ${timelineSpec.fps} fps, crf ${timelineSpec.crf})`);
   sh('ffmpeg', [
     '-y',
     '-i', webmPath,
-    '-c:v', 'libx264',
+    '-c:v', timelineSpec.codec,
     '-preset', 'medium',
-    '-crf', '20',
-    '-pix_fmt', 'yuv420p',
-    '-r', '30',
+    '-crf', String(timelineSpec.crf),
+    '-pix_fmt', timelineSpec.pixelFormat,
+    '-r', String(timelineSpec.fps),
     '-movflags', '+faststart',
     silentMp4,
   ]);
-
   fs.mkdirSync(path.dirname(args.out), { recursive: true });
 
   if (fs.existsSync(AUDIO)) {
@@ -107,7 +142,14 @@ async function main() {
   }
 
   const size = fs.statSync(args.out).size;
-  console.log(`\n✅ wrote ${(size / 1024 / 1024).toFixed(2)} MB → ${path.relative(ROOT, args.out)}`);
+  const completion = verifyMp4ArtifactCompletion({
+    events: ['tool.started', 'tool.completed', 'turn.completed'],
+    blobArtifact: { url: args.out, sizeBytes: size },
+  });
+  if (!completion.done) {
+    throw new Error(`[render] MP4 completion verification failed: ${completion.status}`);
+  }
+  console.log(`\n✅ wrote ${(size / 1024 / 1024).toFixed(2)} MB → ${path.relative(ROOT, args.out)} (${completion.status})`);
 }
 
 main().catch((err) => {

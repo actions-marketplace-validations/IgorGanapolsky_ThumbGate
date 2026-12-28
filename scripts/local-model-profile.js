@@ -8,7 +8,19 @@ const { resolveFeedbackDir: resolveSharedFeedbackDir } = require('./feedback-pat
 
 const PROJECT_ROOT = path.join(__dirname, '..');
 const DEFAULT_FEEDBACK_DIR = resolveSharedFeedbackDir();
-const DEFAULT_EMBED_MODEL = 'Xenova/all-MiniLM-L6-v2';
+// Default local embedding model. BGE-small-en-v1.5 (fp32, CLS pooling) beat
+// MiniLM-L6-v2 on ThumbGate's 210-query lesson-retrieval eval with paired
+// bootstrap 95% CIs above zero for hit@1 and MRR, at about 350 MB peak RSS
+// (docs/agents/embeddinggemma-multimodal-firewall.md). MiniLM stays as the
+// low-memory profile and as the fallback when BGE fails to download or load.
+const DEFAULT_EMBED_MODEL = 'Xenova/bge-small-en-v1.5';
+const FALLBACK_EMBED_MODEL = 'Xenova/all-MiniLM-L6-v2';
+
+// Per-model pooling. BGE models are trained with CLS pooling; MiniLM and most
+// sentence-transformers models use mean pooling.
+function resolveEmbeddingPooling(model) {
+  return /(^|\/)bge-/i.test(String(model || '')) ? 'cls' : 'mean';
+}
 
 // ---------------------------------------------------------------------------
 // Model Role Router (OpenDev workload-specialized model routing)
@@ -43,29 +55,54 @@ const VLLM_MODEL_ROLES = {
   vlm: 'Qwen/Qwen2-VL-7B-Instruct',
 };
 
+// JetBrains Mellum2.1 open-weights (Apache 2.0) 12B MoE, 2.5B active per token.
+// Activate with THUMBGATE_LOCAL_MODEL_FAMILY=mellum. The Instruct variant skips
+// the chain-of-thought step (about 45% fewer tokens per agent task in JetBrains'
+// tests), so it serves routine roles; Thinking is kept for hard problems.
+// GGUF builds: JetBrains/Mellum2.1-12B-A2.5B-Instruct-GGUF and -Thinking-GGUF.
+const MELLUM_MODEL_ROLES = {
+  normal: 'JetBrains/Mellum2.1-12B-A2.5B-Instruct',
+  thinking: 'JetBrains/Mellum2.1-12B-A2.5B-Thinking',
+  critique: 'JetBrains/Mellum2.1-12B-A2.5B-Instruct',
+  compaction: 'JetBrains/Mellum2.1-12B-A2.5B-Instruct',
+  vlm: 'gemini-2.5-flash',
+};
+
 const VALID_MODEL_ROLES = Object.keys(MODEL_ROLES);
 
 const EMBEDDING_PROFILES = {
   compact: {
     id: 'compact',
-    model: DEFAULT_EMBED_MODEL,
+    model: FALLBACK_EMBED_MODEL,
+    dtype: 'fp32',
     quantized: true,
     maxChars: 1024,
-    rationale: 'Conservative fit for low-memory or CI environments.',
+    rationale: 'Low-memory or CI machines: MiniLM-L6-v2 (about 290 MB peak RSS in the 2026-12-15 eval).',
   },
   balanced: {
     id: 'balanced',
     model: DEFAULT_EMBED_MODEL,
+    dtype: 'fp32',
     quantized: true,
     maxChars: 2048,
-    rationale: 'Default local profile for reliable quantized embedding.',
+    rationale: 'Default local profile: BGE-small-en-v1.5 fp32 (about 350 MB peak RSS in the 2026-12-15 eval).',
   },
   quality: {
     id: 'quality',
     model: DEFAULT_EMBED_MODEL,
+    dtype: 'fp32',
     quantized: false,
     maxChars: 4096,
-    rationale: 'Higher-quality local embedding when memory headroom is available.',
+    rationale: 'Same model as balanced with a longer input budget when memory headroom is available.',
+  },
+  embeddinggemma: {
+    id: 'embeddinggemma',
+    model: 'onnx-community/embeddinggemma-2-ONNX',
+    dtype: 'q4',
+    quantized: true,
+    maxChars: 32768,
+    dimensions: 768,
+    rationale: 'Opt-in EmbeddingGemma 2 text embedding (q4). On the 2026-12-15 eval it used about 1 GB peak RSS and 57-250 ms per query, and did not clearly beat BGE-small.',
   },
 };
 
@@ -284,7 +321,7 @@ function detectHardware(env = process.env) {
 }
 
 function pickAutoProfile(hardware) {
-  if (hardware.ci || hardware.ramGb < 8 || hardware.cpuCount <= 4) {
+  if (hardware.ci || hardware.ramGb < 8) {
     return EMBEDDING_PROFILES.compact;
   }
   if (hardware.ramGb >= 24 && hardware.cpuCount >= 8 && !hardware.ci) {
@@ -294,13 +331,7 @@ function pickAutoProfile(hardware) {
 }
 
 function cloneProfile(profile) {
-  return {
-    id: profile.id,
-    model: profile.model,
-    quantized: profile.quantized,
-    maxChars: profile.maxChars,
-    rationale: profile.rationale,
-  };
+  return { ...profile };
 }
 
 function resolveEmbeddingProfile(env = process.env) {
@@ -320,10 +351,19 @@ function resolveEmbeddingProfile(env = process.env) {
     profile.model = String(env.THUMBGATE_EMBED_MODEL).trim();
   }
   profile.quantized = parseBoolean(env.THUMBGATE_EMBED_QUANTIZED, profile.quantized);
+  if (env.THUMBGATE_EMBED_DTYPE) {
+    profile.dtype = String(env.THUMBGATE_EMBED_DTYPE).trim();
+  } else if (!profile.dtype) {
+    profile.dtype = 'fp32';
+  }
+  profile.pooling = env.THUMBGATE_EMBED_POOLING
+    ? String(env.THUMBGATE_EMBED_POOLING).trim().toLowerCase()
+    : resolveEmbeddingPooling(profile.model);
   profile.maxChars = Math.max(256, Math.floor(parseNumber(env.THUMBGATE_EMBED_MAX_CHARS, profile.maxChars)));
 
-  const fallback = cloneProfile(EMBEDDING_PROFILES.balanced);
+  const fallback = cloneProfile(EMBEDDING_PROFILES.compact);
   fallback.id = 'fallback';
+  fallback.pooling = resolveEmbeddingPooling(fallback.model);
 
   return {
     source,
@@ -352,13 +392,16 @@ function resolveModelRole(role, env) {
   const envKey = `THUMBGATE_MODEL_ROLE_${normalized.toUpperCase()}`;
   const modelFamily = resolveModelFamily(e);
   const isLocalGlm = modelFamily.startsWith('glm');
+  const isLocalMellum = modelFamily.startsWith('mellum') || modelFamily.startsWith('jetbrains-mellum');
   // Only explicit vLLM family/server selects VLLM_MODEL_ROLES. A generic
   // THUMBGATE_LOCAL_LLM_ENDPOINT (Ollama, LM Studio, etc.) must keep its own model id.
   const serverEngine = normalizeSlug(e.THUMBGATE_LOCAL_MODEL_SERVER || e.THUMBGATE_MODEL_SERVER || '');
   const isLocalVllm = modelFamily.startsWith('vllm') || serverEngine === 'vllm';
   const providerMode = resolveProviderMode(e);
-  const provider = (isLocalGlm || isLocalVllm) ? 'local' : (providerMode === 'vertex' ? 'vertex' : 'gemini');
-  const defaultModel = isLocalVllm
+  const provider = (isLocalGlm || isLocalVllm || isLocalMellum) ? 'local' : (providerMode === 'vertex' ? 'vertex' : 'gemini');
+  const defaultModel = isLocalMellum
+    ? (MELLUM_MODEL_ROLES[normalized] || MODEL_ROLES[normalized])
+    : isLocalVllm
     ? (VLLM_MODEL_ROLES[normalized] || MODEL_ROLES[normalized])
     : (isLocalGlm ? (GLM_MODEL_ROLES[normalized] || MODEL_ROLES[normalized]) : MODEL_ROLES[normalized]);
   const model = (e[envKey] && String(e[envKey]).trim()) || defaultModel;
@@ -397,9 +440,12 @@ function writeModelFitReport(feedbackDir, options = {}) {
 
 module.exports = {
   DEFAULT_EMBED_MODEL,
+  FALLBACK_EMBED_MODEL,
+  resolveEmbeddingPooling,
   DEFAULT_FEEDBACK_DIR,
   EMBEDDING_PROFILES,
   GLM_MODEL_ROLES,
+  MELLUM_MODEL_ROLES,
   VLLM_MODEL_ROLES,
   INDEXCACHE_SERVER_ENGINES,
   LONG_CONTEXT_TAGS,

@@ -707,6 +707,17 @@ test('summarizeChecks ignores Vercel failures (not a required status context)', 
   assert.deepEqual(pending, []);
 });
 
+test('summarizeChecks ignores Entire Gates (not a required status context)', () => {
+  const { pending, failing } = summarizeChecks([
+    { name: 'test', bucket: 'pass' },
+    { name: 'CodeQL', bucket: 'pass' },
+    { name: 'Entire Gates', bucket: 'pending' },
+    { name: 'Entire Gates', bucket: 'fail' },
+  ]);
+  assert.deepEqual(pending, [], 'a non-required Entire check must not stall Trunk');
+  assert.deepEqual(failing, []);
+});
+
 test('a lookalike queue check remains a blocker', () => {
   const { pending, failing } = summarizeChecks([
     { name: 'Trunk Merge Queue (main) Security Scan', bucket: 'pending' },
@@ -800,4 +811,346 @@ test('inspectRepositoryRulesets handles API failure gracefully', () => {
   assert.equal(result.ok, false);
   assert.equal(result.count, 0);
   assert.equal(result.activeRulesets.length, 0);
+});
+
+test('sweepStalePrs never closes: rebases behind branches, labels red/idle/conflicting PRs once, skips dependabot and holds, supports dryRun', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { classifyStalePr, sweepStalePrs } = require('../scripts/pr-manager');
+  const nowMs = Date.parse('2026-11-06T18:00:00Z');
+
+  const prs = [
+    {
+      number: 101,
+      title: 'chore(deps): bump ws',
+      headRefName: 'dependabot/npm_and_yarn/ws-8.18.0',
+      isDraft: false,
+      updatedAt: '2026-10-20T00:00:00Z',
+      author: { login: 'dependabot[bot]' },
+      statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE', completedAt: '2026-10-20T00:00:00Z' }],
+    },
+    {
+      number: 102,
+      title: 'Trunk merge temp PR',
+      headRefName: 'trunk-merge/abc123',
+      isDraft: false,
+      updatedAt: '2026-10-20T00:00:00Z',
+      statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE', completedAt: '2026-10-20T00:00:00Z' }],
+    },
+    {
+      number: 103,
+      title: 'feat: red required check over 24h',
+      headRefName: 'feat/stale-red',
+      baseRefName: 'main',
+      isDraft: false,
+      updatedAt: '2026-11-04T12:00:00Z',
+      statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE', completedAt: '2026-11-04T12:00:00Z' }],
+    },
+    {
+      number: 104,
+      title: 'feat: draft idle over 3 days',
+      headRefName: 'feat/idle-draft',
+      isDraft: true,
+      updatedAt: '2026-11-01T12:00:00Z',
+      statusCheckRollup: [],
+    },
+    {
+      number: 105,
+      title: 'feat: recent draft',
+      headRefName: 'feat/recent-draft',
+      isDraft: true,
+      updatedAt: '2026-11-06T12:00:00Z',
+      statusCheckRollup: [],
+    },
+    {
+      number: 106,
+      title: 'fix: behind main',
+      headRefName: 'fix/behind',
+      baseRefName: 'main',
+      isDraft: false,
+      updatedAt: '2026-11-01T12:00:00Z',
+      mergeStateStatus: 'BEHIND',
+      statusCheckRollup: [],
+    },
+    {
+      number: 107,
+      title: 'fix: conflicting',
+      headRefName: 'fix/conflict',
+      baseRefName: 'main',
+      isDraft: false,
+      mergeStateStatus: 'DIRTY',
+      mergeable: 'CONFLICTING',
+      updatedAt: '2026-11-06T12:00:00Z',
+      statusCheckRollup: [],
+    },
+  ];
+
+  assert.equal(classifyStalePr(prs[0], { nowMs }).action, 'skip');
+  assert.equal(classifyStalePr(prs[1], { nowMs }).action, 'skip');
+  assert.deepEqual(
+    [classifyStalePr(prs[2], { nowMs }).reason, classifyStalePr(prs[2], { nowMs }).label],
+    ['red_checks_over_24h', 'needs-fix'],
+  );
+  assert.deepEqual(
+    [classifyStalePr(prs[3], { nowMs }).reason, classifyStalePr(prs[3], { nowMs }).label],
+    ['draft_idle_over_3d', 'stale'],
+  );
+  assert.equal(classifyStalePr(prs[4], { nowMs }).action, 'keep');
+  assert.equal(classifyStalePr(prs[5], { nowMs }).action, 'update_branch');
+  assert.equal(classifyStalePr(prs[6], { nowMs }).label, 'needs-rebase');
+
+  // Already labelled: no second comment.
+  assert.equal(classifyStalePr({ ...prs[2], labels: [{ name: 'needs-fix' }] }, { nowMs }).action, 'keep');
+  assert.equal(classifyStalePr({ ...prs[3], labels: ['stale'] }, { nowMs }).action, 'keep');
+  // Igor's hold label wins.
+  assert.equal(classifyStalePr({ ...prs[5], labels: ['do-not-merge'] }, { nowMs }).action, 'skip');
+
+  const dryCalls = [];
+  const drySummary = sweepStalePrs({ dryRun: true, nowMs }, (args) => {
+    dryCalls.push(args);
+    return { status: 0, stdout: JSON.stringify(prs), stderr: '' };
+  });
+  assert.equal(drySummary.dryRun, true);
+  assert.equal(drySummary.actedCount, 4);
+  assert.equal(drySummary.closedCount, 0);
+  assert.equal(drySummary.skippedCount, 2);
+  assert.equal(drySummary.keptCount, 1);
+  assert.equal(dryCalls.length, 1, 'dryRun must only list PRs and never mutate');
+  assert.ok(dryCalls[0].includes('1000'), 'sweep must list every open PR, not only the first 100');
+
+  const liveCalls = [];
+  const liveSummary = sweepStalePrs({ dryRun: false, nowMs }, (args) => {
+    liveCalls.push(args);
+    if (args[1] === 'list') {
+      return { status: 0, stdout: JSON.stringify(prs), stderr: '' };
+    }
+    if (args[1] === 'view') {
+      const pr = prs.find((p) => String(p.number) === args[2]);
+      return { status: 0, stdout: JSON.stringify({ ...pr, state: 'OPEN' }), stderr: '' };
+    }
+    if (args[0] === 'api' && String(args[1]).includes('actions/runs')) return { status: 0, stdout: '0', stderr: '' };
+    return { status: 0, stdout: 'ok', stderr: '' };
+  });
+  assert.equal(liveSummary.actedCount, 4);
+  for (const call of liveCalls) {
+    assert.notEqual(call[1], 'close', 'steward must never close a PR');
+    assert.equal(call.includes('--delete-branch'), false, 'steward must never delete branches');
+  }
+  assert.ok(liveCalls.some((a) => a[1] === 'update-branch' && a[2] === '106' && a.includes('--rebase')));
+  assert.ok(liveCalls.some((a) => a[1] === 'edit' && a[2] === '103' && a.includes('needs-fix')));
+
+  // Rebase fails, merge-update fails: flagged needs-rebase, still open.
+  const failCalls = [];
+  const failSummary = sweepStalePrs({ dryRun: false, nowMs }, (args) => {
+    failCalls.push(args);
+    if (args[1] === 'list') return { status: 0, stdout: JSON.stringify([prs[5]]), stderr: '' };
+    if (args[1] === 'view') return { status: 0, stdout: JSON.stringify({ ...prs[5], state: 'OPEN' }), stderr: '' };
+    if (args[1] === 'update-branch') return { status: 1, stdout: '', stderr: 'conflict' };
+    if (args[0] === 'api' && String(args[1]).includes('actions/runs')) return { status: 0, stdout: '0', stderr: '' };
+    return { status: 0, stdout: 'ok', stderr: '' };
+  });
+  assert.equal(failSummary.decisions[0].via, 'flagged');
+  assert.ok(failCalls.some((a) => a[1] === 'edit' && a.includes('needs-rebase')));
+
+  // Red checks on a non-main base are not judged: the required set is unknown there.
+  const offMain = { ...prs[2], baseRefName: 'release/1.x' };
+  assert.equal(classifyStalePr(offMain, { nowMs }).reason, 'required_checks_unknown_for_base');
+
+  // A PR that recovered between listing and acting is left alone.
+  const recoveredCalls = [];
+  const recoveredSummary = sweepStalePrs({ dryRun: false, nowMs }, (args) => {
+    recoveredCalls.push(args);
+    if (args[1] === 'list') {
+      return { status: 0, stdout: JSON.stringify([prs[2]]), stderr: '' };
+    }
+    if (args[1] === 'view') {
+      return { status: 0, stdout: JSON.stringify({ ...prs[2], state: 'OPEN', statusCheckRollup: [{ name: 'test', conclusion: 'SUCCESS' }] }), stderr: '' };
+    }
+    return { status: 0, stdout: 'ok', stderr: '' };
+  });
+  assert.equal(recoveredSummary.actedCount, 0);
+  assert.equal(recoveredSummary.decisions[0].reason, 'eligibility_changed');
+  assert.equal(recoveredCalls.some((args) => ['close', 'comment', 'edit'].includes(args[1])), false);
+
+  // Without an up-to-date rule GitHub never says BEHIND, and the list says
+  // UNKNOWN for conflicts. The steward asks the REST API for both.
+  const listed = [
+    { number: 201, headRefName: 'fix/far-behind', headRefOid: 'aaa', baseRefName: 'main', isDraft: false, mergeStateStatus: 'UNSTABLE', updatedAt: '2026-11-06T12:00:00Z', statusCheckRollup: [] },
+    { number: 202, headRefName: 'fix/conflict-unknown', headRefOid: 'bbb', baseRefName: 'main', isDraft: false, mergeStateStatus: 'UNKNOWN', updatedAt: '2026-11-06T12:00:00Z', statusCheckRollup: [] },
+    { number: 203, headRefName: 'fix/barely-behind', headRefOid: 'ccc', baseRefName: 'main', isDraft: false, mergeStateStatus: 'CLEAN', updatedAt: '2026-11-06T12:00:00Z', statusCheckRollup: [] },
+  ];
+  const api = { 201: ['unstable', '11'], 202: ['dirty', '3'], 203: ['clean', '2'] };
+  const enrichCalls = [];
+  const enrichSummary = sweepStalePrs({ dryRun: false, nowMs }, (args) => {
+    enrichCalls.push(args);
+    if (args[0] === 'api') {
+      if (String(args[1]).includes('actions/runs')) return { status: 0, stdout: '0', stderr: '' };
+      const n = (args[1].match(/pulls\/(\d+)$/) || [])[1];
+      if (n) return { status: 0, stdout: api[n][0], stderr: '' };
+      const sha = args[1].split('...')[1];
+      const pr = listed.find((p) => p.headRefOid === sha);
+      return { status: 0, stdout: api[pr.number][1], stderr: '' };
+    }
+    if (args[1] === 'list') return { status: 0, stdout: JSON.stringify(listed), stderr: '' };
+    if (args[1] === 'view') return { status: 0, stdout: JSON.stringify({ ...listed.find((p) => String(p.number) === args[2]), state: 'OPEN' }), stderr: '' };
+    return { status: 0, stdout: 'ok', stderr: '' };
+  });
+  const byNumber = Object.fromEntries(enrichSummary.decisions.map((d) => [d.number, d]));
+  assert.equal(byNumber[201].reason, 'behind_main_by_commits');
+  assert.equal(byNumber[201].via, 'merge', 'far-behind branches get a merge update, never a rebase');
+  assert.equal(enrichCalls.some((a) => a[1] === 'update-branch' && a[2] === '201' && a.includes('--rebase')), false);
+  assert.equal(byNumber[202].label, 'needs-rebase');
+  assert.equal(byNumber[203].action, 'keep');
+  assert.equal(enrichCalls.some((a) => a[0] === 'api' && a.includes('-X')), false, 'enrichment is read-only');
+
+  // A label the repo lacks is created, and one PR's failure does not stop the rest.
+  const labelCalls = [];
+  let created = false;
+  const labelSummary = sweepStalePrs({ dryRun: false, nowMs }, (args) => {
+    labelCalls.push(args);
+    if (args[1] === 'list' && args[0] === 'pr') return { status: 0, stdout: JSON.stringify([prs[6], prs[2]]), stderr: '' };
+    if (args[1] === 'view') return { status: 0, stdout: JSON.stringify({ ...prs.find((p) => String(p.number) === args[2]), state: 'OPEN' }), stderr: '' };
+    if (args[0] === 'label') { created = true; return { status: 0, stdout: '', stderr: '' }; }
+    if (args[1] === 'edit' && args[2] === '107' && !created) return { status: 1, stdout: '', stderr: "'needs-rebase' not found" };
+    if (args[1] === 'comment' && args[2] === '107') return { status: 1, stdout: '', stderr: 'boom' };
+    return { status: 0, stdout: 'ok', stderr: '' };
+  });
+  assert.ok(labelCalls.some((a) => a[0] === 'label' && a[1] === 'create' && a[2] === 'needs-rebase'));
+  assert.equal(labelSummary.errorCount, 1);
+  assert.match(labelSummary.decisions.find((d) => d.number === 107).error, /boom/);
+  assert.equal(labelSummary.decisions.find((d) => d.number === 103).applied, true, 'the next PR is still handled');
+
+  const workflowRaw = fs.readFileSync(
+    path.join(__dirname, '..', '.github', 'workflows', 'pr-stale-sweeper.yml'),
+    'utf8',
+  );
+  assert.match(workflowRaw, /node scripts\/pr-manager\.js --sweep-stale/);
+  assert.match(workflowRaw, /must be 'true' or 'false'/, 'workflow must reject ambiguous dry_run input');
+});
+
+test('sweepStalePrs updates at most three ready PRs per run, oldest first, and none while the queue is deep', () => {
+  const { sweepStalePrs } = require('../scripts/pr-manager');
+  const mk = (n, extra = {}) => ({
+    number: n, state: 'OPEN', title: `pr ${n}`, headRefName: `feat/p${n}`, baseRefName: 'main', isDraft: false,
+    createdAt: `2026-12-0${n}T00:00:00Z`, updatedAt: '2026-12-21T00:00:00Z', mergeStateStatus: 'BEHIND',
+    statusCheckRollup: [], labels: [], ...extra,
+  });
+  const prs = [mk(5), mk(1), mk(4), mk(2), mk(3), mk(6, { isDraft: true }), mk(7, { statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE', completedAt: '2026-12-21T00:00:00Z' }] })];
+  const run = (queued) => {
+    const updated = [];
+    const summary = sweepStalePrs({ dryRun: false, nowMs: Date.parse('2026-12-22T00:00:00Z') }, (args) => {
+      if (args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify(prs), stderr: '' };
+      if (args[0] === 'pr' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(prs.find((p) => String(p.number) === args[2])), stderr: '' };
+      if (args[0] === 'pr' && args[1] === 'update-branch') { updated.push(Number(args[2])); return { status: 0, stdout: '', stderr: '' }; }
+      if (args[0] === 'api' && String(args[1]).includes('actions/runs')) return { status: 0, stdout: String(queued), stderr: '' };
+      return { status: 1, stdout: '', stderr: 'unmocked' };
+    });
+    return { summary, updated };
+  };
+  assert.deepEqual(run(0).updated, [1, 2, 3], 'three oldest ready PRs only');
+  const busy = run(40);
+  assert.deepEqual(busy.updated, [], 'no updates while 20+ runs are queued');
+  assert.ok(busy.summary.decisions.some((d) => d.reason === 'update_deferred_queue_busy'));
+
+  // An unreadable queue defers updates instead of assuming it is empty.
+  const unknown = (() => {
+    const updated = [];
+    const summary = sweepStalePrs({ dryRun: false, nowMs: Date.parse('2026-12-22T00:00:00Z') }, (args) => {
+      if (args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify(prs), stderr: '' };
+      if (args[0] === 'pr' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(prs.find((p) => String(p.number) === args[2])), stderr: '' };
+      if (args[0] === 'pr' && args[1] === 'update-branch') { updated.push(Number(args[2])); return { status: 0, stdout: '', stderr: '' }; }
+      return { status: 1, stdout: '', stderr: 'HTTP 403' };
+    });
+    return { updated, summary };
+  })();
+  assert.deepEqual(unknown.updated, []);
+  assert.ok(unknown.summary.decisions.some((d) => d.reason === 'update_deferred_queue_unknown'));
+
+  // A PR that turned draft after listing is not updated.
+  const flipped = [];
+  sweepStalePrs({ dryRun: false, nowMs: Date.parse('2026-12-22T00:00:00Z') }, (args) => {
+    if (args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([mk(1)]), stderr: '' };
+    if (args[0] === 'pr' && args[1] === 'view') return { status: 0, stdout: JSON.stringify(mk(1, { isDraft: true })), stderr: '' };
+    if (args[0] === 'pr' && args[1] === 'update-branch') { flipped.push(1); return { status: 0, stdout: '', stderr: '' }; }
+    if (args[0] === 'api' && String(args[1]).includes('actions/runs')) return { status: 0, stdout: '0', stderr: '' };
+    return { status: 1, stdout: '', stderr: '' };
+  });
+  assert.deepEqual(flipped, [], 'refreshed draft state is honoured');
+});
+
+test('classifyStalePr labels idle drafts and red PRs even when behind main, and workflow caps routine dispatches', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const { classifyStalePr } = require('../scripts/pr-manager');
+  const nowMs = Date.parse('2026-12-23T18:00:00Z');
+
+  const idleDraftBehind = {
+    number: 901,
+    isDraft: true,
+    baseRefName: 'main',
+    mergeStateStatus: 'BEHIND',
+    behindBy: 14,
+    updatedAt: '2026-12-18T00:00:00Z',
+    statusCheckRollup: [],
+    labels: [],
+  };
+  const draftVerdict = classifyStalePr(idleDraftBehind, { nowMs });
+  assert.equal(draftVerdict.action, 'label');
+  assert.equal(draftVerdict.label, 'stale');
+
+  const redBehind = {
+    number: 902,
+    isDraft: false,
+    baseRefName: 'main',
+    mergeStateStatus: 'BEHIND',
+    behindBy: 12,
+    updatedAt: '2026-12-20T00:00:00Z',
+    statusCheckRollup: [{ name: 'test', conclusion: 'FAILURE', completedAt: '2026-12-20T00:00:00Z' }],
+    labels: [],
+  };
+  const redVerdict = classifyStalePr(redBehind, { nowMs });
+  assert.equal(redVerdict.action, 'label');
+  assert.equal(redVerdict.label, 'needs-fix');
+
+  const workflowRaw = fs.readFileSync(
+    path.join(__dirname, '..', '.github', 'workflows', 'pr-stale-sweeper.yml'),
+    'utf8',
+  );
+  assert.match(workflowRaw, /actions\/runs\?status=queued/);
+  assert.match(workflowRaw, /do-not-merge/);
+  assert.match(workflowRaw, /\[\$off:\].*\[:5\]/);
+});
+
+test('obsoleteStewardLabels and sweepStalePrs auto-clear stale and needs-rebase once conditions clear', () => {
+  const { obsoleteStewardLabels, sweepStalePrs } = require('../scripts/pr-manager');
+  assert.deepEqual(
+    obsoleteStewardLabels({ isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN', labels: ['stale', 'needs-rebase'] }),
+    ['stale', 'needs-rebase'],
+  );
+  assert.deepEqual(
+    obsoleteStewardLabels({ isDraft: true, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY', labels: ['stale', 'needs-rebase'] }),
+    [],
+  );
+
+  const removed = [];
+  const pr = {
+    number: 950,
+    state: 'OPEN',
+    isDraft: false,
+    mergeable: 'MERGEABLE',
+    mergeStateStatus: 'CLEAN',
+    labels: [{ name: 'needs-rebase' }],
+    updatedAt: '2026-12-23T12:00:00Z',
+    statusCheckRollup: [],
+  };
+  const summary = sweepStalePrs({ dryRun: false, nowMs: Date.parse('2026-12-23T18:00:00Z') }, (args) => {
+    if (args[0] === 'pr' && args[1] === 'list') return { status: 0, stdout: JSON.stringify([pr]), stderr: '' };
+    if (args[0] === 'pr' && args[1] === 'edit' && args.includes('--remove-label')) {
+      removed.push(args[args.length - 1]);
+      return { status: 0, stdout: '', stderr: '' };
+    }
+    return { status: 0, stdout: '', stderr: '' };
+  });
+  assert.deepEqual(removed, ['needs-rebase']);
+  assert.deepEqual(summary.decisions[0].clearedLabels, ['needs-rebase']);
 });

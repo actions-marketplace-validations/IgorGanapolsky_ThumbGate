@@ -77,7 +77,7 @@ test('package version matches MCP manifests', () => {
 
 test('public docs render the current package version', () => {
   const packageJson = readJson('package.json');
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
   const landingPage = readText('docs/landing-page.html');
   const mcpSubmission = readText('docs/mcp-hub-submission.md');
   const claudePluginReadme = readText('.claude-plugin/README.md');
@@ -116,7 +116,7 @@ test('public docs render the current package version', () => {
   assert.match(claudePluginReadme, /Privacy Policy/i);
   assert.match(claudePluginReadme, /Data Collection/i);
   assert.match(claudePluginReadme, /Support/i);
-  assert.match(claudePluginReadme, /claude mcp add thumbgate -- npx --yes --package thumbgate thumbgate serve/i);
+  assert.match(claudePluginReadme, /claude mcp add thumbgate -- thumbgate serve/i);
   assert.match(claudePluginReadme, /\/plugin marketplace add IgorGanapolsky\/ThumbGate/i);
   assert.match(claudePluginReadme, /\/plugin install thumbgate@thumbgate-marketplace/i);
   assert.match(claudePluginReadme, /npm run build:claude-mcpb/i);
@@ -149,8 +149,8 @@ test('public docs render the current package version', () => {
   assert.match(chatgptInstall, /Users do \*\*not\*\* have to keep chatting inside the ThumbGate GPT for enforcement/i);
   assert.match(chatgptInstall, /every landing page, README, social post, and plugin listing should point to the live GPT/i);
   assert.match(chatgptInstall, /This is an owner setup field/i);
-  assert.match(chatgptInstall, /https:\/\/thumbgate-production\.up\.railway\.app\/openapi\.yaml/);
-  assert.match(chatgptInstall, /https:\/\/thumbgate-production\.up\.railway\.app\/privacy/);
+  assert.match(chatgptInstall, /https:\/\/thumbgate\.ai\/openapi\.yaml/);
+  assert.match(chatgptInstall, /https:\/\/thumbgate\.ai\/privacy/);
   assert.match(chatgptInstructions, /Reliability Gateway for AI agents/i);
   assert.match(chatgptInstructions, /https:\/\/chatgpt\.com\/g\/g-69dcfd1cd5f881918ae31874631d6f08-thumbgate/);
   assert.match(chatgptInstructions, /Stop costly AI mistakes before they run/);
@@ -217,7 +217,7 @@ test('public docs render the current package version', () => {
   assert.match(distributionDoc, new RegExp(getCodexPluginLatestDownloadUrl(PROJECT_ROOT).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(distributionDoc, /build:claude-review-zip/);
   assert.match(distributionDoc, new RegExp(getClaudePluginReviewLatestDownloadUrl(PROJECT_ROOT).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
-  assert.match(claudeDesktopPacket, /Anthropic Local MCP Server Submission Guide/i);
+  // The two support.claude.com guide URLs were dropped from the packet in docs cleanup 2/3 because they return 404.
   assert.match(claudeDesktopPacket, /Build the MCPB/i);
   assert.match(claudeDesktopPacket, /privacy_policies/i);
   assert.match(claudeDesktopPacket, /\/plugin marketplace add IgorGanapolsky\/ThumbGate/i);
@@ -274,18 +274,18 @@ test('hosted origin and repository metadata stay canonical across live-facing ar
 
   assert.match(publicLanding, new RegExp(CURRENT_REPOSITORY_URL.replaceAll('.', '\\.')));
   assert.match(publicLanding, /thumbgate/i);
-  assert.match(publicLanding, /\$__SPRINT_DIAGNOSTIC_PRICE_DOLLARS__/);
-  assert.match(publicLanding, /Managed AI Agent Workflow Gate/);
-  assert.match(publicLanding, /action="\/go\/diagnostic-pay" method="POST"/);
-  assert.match(publicLanding, /\$19/);
-  assert.match(publicLanding, /\$149/);
-  assert.match(publicLanding, /\/checkout\/pro/);
+  assert.match(publicLanding, /\$__PRO_PRICE_DOLLARS__/);
+  assert.match(publicLanding, /ThumbGate Pro/);
+  assert.match(publicLanding, /href="\/checkout\/pro"/);
+  assert.doesNotMatch(publicLanding, /\$19/);
+  assert.doesNotMatch(publicLanding, /\$149/);
+  assert.doesNotMatch(publicLanding, /\/go\/pro-direct/);
   assert.match(publicLanding, /__GA_BOOTSTRAP__/);
   assert.match(publicLanding, /__GOOGLE_SITE_VERIFICATION_META__/);
-  assert.match(publicLanding, /Stop AI agent mistakes before they cost you/i);
+  assert.match(publicLanding, /Safety brake for your AI assistant<\/p>/i);
   assert.match(publicLanding, /test-backed verification evidence/i);
-  assert.match(publicLanding, /strict-mode deny example/i);
-  assert.match(publicLanding, /configured local gate and its regression test/i);
+  assert.match(publicLanding, /Verified enforcement coverage and known limits/i);
+  assert.match(publicLanding, /Pro is about memory/i);
   assert.doesNotMatch(publicLanding, /billingDuration/);
   assert.doesNotMatch(publicLanding, /P1M/);
   assert.doesNotMatch(publicLanding, /mcp-gateway\.vercel\.app/);
@@ -328,7 +328,7 @@ test('runtime hosted billing config defaults to the live pro price label', () =>
     assert.equal(runtimeConfig.proPriceLabel, '$19/mo or $149/yr (individual)');
     assert.equal(runtimeConfig.proPriceDollars, 19);
     assert.equal(runtimeConfig.checkoutFallbackUrl, DEFAULT_CHECKOUT_FALLBACK_URL);
-    assert.equal(runtimeConfig.gaMeasurementId, '');
+    assert.equal(runtimeConfig.gaMeasurementId, 'G-QKENZBW1V8', 'defaults to the ThumbGate GA4 stream');
     assert.equal(runtimeConfig.googleSiteVerification, '');
   } finally {
     if (previousLabel === undefined) {
@@ -404,14 +404,14 @@ test('runtime hosted billing config accepts valid analytics tracking identifiers
 });
 
 test('active GTM scripts and reports point to the canonical offer without founding-language drift', () => {
-  const outreachTargets = readText('docs/OUTREACH_TARGETS.md');
+  // docs/business/OUTREACH_TARGETS.md moved out of the public repo 2026-12-20 (lead list).
   // docs/X_AUTOMATION_REPORT.md removed 2026-06-07 (X retired 2026-04-20).
   const githubOutreach = readText('scripts/github-outreach.js');
   // const xAutomation removed 2026-06-06: scripts/x-autonomous-marketing.js
   // was deleted (X/Twitter retired from active distribution 2026-04-20).
   const autonomousSales = readText('scripts/autonomous-sales-agent.js');
 
-  for (const artifact of [outreachTargets, githubOutreach, autonomousSales]) {
+  for (const artifact of [githubOutreach, autonomousSales]) {
     assert.doesNotMatch(artifact, /buy\.stripe\.com/);
     assert.doesNotMatch(artifact, /founding users today/i);
     assert.ok(
@@ -425,12 +425,12 @@ test('active GTM scripts and reports point to the canonical offer without foundi
 
 test('commercial truth sources stay aligned across public and historical docs', () => {
   const commercialTruth = readText('docs/COMMERCIAL_TRUTH.md');
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
   // Removed duplicate pricing doc (03-09 was identical to 03-10)
-  const crisisReport = readText('docs/PRICING_RESEARCH_2026-03-10.md');
-  const packagingPlan = readText('docs/PACKAGING_AND_SALES_PLAN.md');
-  const revenueSprint = readText('docs/REVENUE_SPRINT_MAR2026.md');
-  const anthropicStrategy = readText('docs/ANTHROPIC_MARKETPLACE_STRATEGY.md');
+  const crisisReport = readText('docs/business/PRICING_RESEARCH_2026-03-10.md');
+  const packagingPlan = readText('docs/business/PACKAGING_AND_SALES_PLAN.md');
+  const revenueSprint = readText('docs/business/REVENUE_SPRINT_MAR2026.md');
+  const anthropicStrategy = readText('docs/business/ANTHROPIC_MARKETPLACE_STRATEGY.md');
   const workflowSprint = readText('docs/WORKFLOW_HARDENING_SPRINT.md');
   // docs/X_AUTOMATION_STRATEGY.md removed 2026-06-07 (X retired 2026-04-20).
   // const directoryGuide = ...; // docs/marketing/mcp-directories.md removed 2026-06-06
@@ -469,9 +469,11 @@ test('commercial truth sources stay aligned across public and historical docs', 
 });
 
 test('public repo documents the ThumbGate-Core private boundary', () => {
-  const readme = readText('README.md');
+  const readme = (readText('README.md') + '\n' + readText('docs/README-DETAILS.md'));
   const distributionDoc = readText('docs/PLUGIN_DISTRIBUTION.md');
-  assert.match(readme, new RegExp(PRIVATE_CORE_REPOSITORY_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  // The private repo URL is deliberately not linked from public docs (it 404s for everyone but the owner).
+  assert.match(readme, /ThumbGate-Core[^\n]*private repo/i);
+  assert.doesNotMatch(readme, new RegExp(PRIVATE_CORE_REPOSITORY_URL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   assert.match(distributionDoc, /public repo owns the CLI shell/i);
   // MOAT.md reality (2026-05-18): Core is NOT the moat — it holds only the RLHF-cache
   // scripts that can't ship publicly plus pre-release staging. Assert the doc documents

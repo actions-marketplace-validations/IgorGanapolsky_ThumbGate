@@ -381,6 +381,33 @@ test('getTelemetryAnalytics summarizes visitors, CTAs, and CLI installs', () => 
   assert.equal(analytics.cli.byPlatform.darwin, 1);
 });
 
+test('getTelemetryAnalytics measures quick-start completion from init to a passing doctor', () => {
+  const cli = (eventType, installId) => appendTelemetryEvent(tmpDir, { eventType, clientType: 'cli', installId, platform: 'darwin' });
+  cli('cli_init', 'inst_a');
+  cli('cli_doctor_pass', 'inst_a');
+  cli('cli_init', 'inst_b');
+  cli('cli_doctor_fail', 'inst_b');
+  cli('cli_init', 'inst_c');
+  cli('cli_doctor_pass', 'inst_d'); // a doctor pass without an init in the window does not count
+
+  const { quickStart } = getTelemetryAnalytics(tmpDir).cli;
+  assert.equal(quickStart.initInstalls, 3);
+  assert.equal(quickStart.doctorPassInstalls, 1);
+  assert.equal(quickStart.completionRate, 0.3333);
+});
+
+test('quick-start completion ignores a doctor pass that came before init', () => {
+  const cli = (eventType, installId) => appendTelemetryEvent(tmpDir, { eventType, clientType: 'cli', installId, platform: 'darwin' });
+  cli('cli_doctor_pass', 'inst_e');
+  cli('cli_init', 'inst_e');
+  cli('cli_doctor_fail', 'inst_e');
+
+  const { quickStart } = getTelemetryAnalytics(tmpDir).cli;
+  assert.equal(quickStart.initInstalls, 1);
+  assert.equal(quickStart.doctorPassInstalls, 0);
+  assert.equal(quickStart.completionRate, 0);
+});
+
 test('getTelemetryAnalytics summarizes buyer-loss, abandonment, and SEO telemetry', () => {
   appendTelemetryEvent(tmpDir, {
     eventType: 'landing_page_view',
@@ -701,6 +728,84 @@ test('getTelemetryAnalytics summarizes checkout interstitial buyer choices', () 
   assert.equal(analytics.ctas.checkoutInterstitialWorkflowIntakeRate, 1);
   assert.equal(analytics.ctas.checkoutInterstitialDiagnosticCheckoutRate, 1);
   assert.equal(analytics.ctas.checkoutInterstitialWorkflowSprintCheckoutRate, 1);
+});
+
+test('getTelemetryAnalytics counts one Pay hop when the beacon and the Stripe redirect both land', () => {
+  appendTelemetryEvent(tmpDir, {
+    eventType: 'checkout_interstitial_view',
+    clientType: 'web',
+    acquisitionId: 'acq_pay_1',
+    visitorId: 'visitor_pay_1',
+    sessionId: 'session_pay_1',
+    source: 'website',
+    utmSource: 'website',
+    utmCampaign: 'pro_upgrade',
+    ctaId: 'pro_checkout_direct_stripe',
+    page: '/checkout/pro',
+  });
+  appendTelemetryEvent(tmpDir, {
+    eventType: 'checkout_interstitial_cta_clicked',
+    clientType: 'web',
+    acquisitionId: 'acq_pay_1',
+    visitorId: 'visitor_pay_1',
+    sessionId: 'session_pay_1',
+    source: 'website',
+    utmSource: 'website',
+    utmCampaign: 'pro_upgrade',
+    ctaId: 'pro_checkout_direct_stripe',
+    ctaPlacement: 'checkout_interstitial',
+    page: '/checkout/pro',
+  });
+  appendTelemetryEvent(tmpDir, {
+    eventType: 'pro_checkout_direct_stripe',
+    clientType: 'web',
+    acquisitionId: 'acq_pay_1',
+    visitorId: 'visitor_pay_1',
+    sessionId: 'session_pay_1',
+    source: 'website',
+    utmSource: 'website',
+    utmCampaign: 'pro_upgrade',
+    ctaId: 'pro_checkout_direct_stripe',
+    ctaPlacement: 'checkout_interstitial',
+    page: '/go/pro-direct',
+  });
+
+  const analytics = getTelemetryAnalytics(tmpDir);
+  assert.equal(analytics.ctas.checkoutInterstitialViews, 1);
+  assert.equal(analytics.ctas.checkoutInterstitialClicks, 1);
+  assert.equal(analytics.ctas.checkoutInterstitialProConfirms, 1);
+  assert.equal(analytics.ctas.checkoutStarts, 1);
+  assert.equal(analytics.ctas.totalClicks, 1);
+  assert.equal(analytics.ctas.byId.pro_checkout_direct_stripe, 1);
+  assert.equal(analytics.qualified.ctaClicks, 1);
+  assert.equal(analytics.qualified.checkoutStarts, 1);
+});
+
+test('getTelemetryAnalytics counts a homepage Pay hop as a checkout start only', () => {
+  appendTelemetryEvent(tmpDir, {
+    eventType: 'pro_checkout_direct_stripe',
+    clientType: 'web',
+    acquisitionId: 'acq_home_1',
+    visitorId: 'visitor_home_1',
+    sessionId: 'session_home_1',
+    source: 'website',
+    utmSource: 'website',
+    utmMedium: 'homepage_hero',
+    utmCampaign: 'rally_style_gtm',
+    ctaId: 'homepage_pro_buy',
+    ctaPlacement: 'hero',
+    page: '/go/pro-direct',
+  });
+
+  const analytics = getTelemetryAnalytics(tmpDir);
+  assert.equal(analytics.ctas.checkoutInterstitialViews, 0);
+  assert.equal(analytics.ctas.checkoutInterstitialClicks, 0);
+  assert.equal(analytics.ctas.checkoutInterstitialProConfirms, 0);
+  assert.equal(analytics.ctas.checkoutStarts, 1);
+  assert.equal(analytics.ctas.totalClicks, 1);
+  assert.equal(analytics.ctas.byId.homepage_pro_buy, 1);
+  assert.equal(analytics.qualified.ctaClicks, 1);
+  assert.equal(analytics.qualified.checkoutStarts, 1);
 });
 
 test('getTelemetryAnalytics exposes the first-party marketing conversion funnel', () => {
@@ -1024,4 +1129,61 @@ test('getTelemetryAnalytics applies daily windows and summarizes checkout succes
   assert.equal(analytics.ctas.lookupFailuresByStatus['504'], 1);
   assert.equal(analytics.ctas.paidConfirmationRate, 1);
   assert.equal(analytics.ctas.successPageViewRate, 1);
+});
+
+test('appendTelemetryEvent hydrates missing journey IDs and campaignVariant from HttpOnly cookies, UTM, or checkout path and scales bounded window tail budgets', () => {
+  const { getTelemetrySummary } = require('../scripts/telemetry-analytics');
+  appendTelemetryEvent(
+    tmpDir,
+    {
+      eventType: 'checkout_start',
+      clientType: 'web',
+      source: 'linkedin',
+      utmSource: 'linkedin',
+      utmCampaign: 'nov4_substack_apology',
+      page: '/checkout/pro',
+    },
+    {
+      cookie: 'thumbgate_visitor_id=vis_cookie_1; thumbgate_session_id=sess_cookie_1; thumbgate_acquisition_id=acq_cookie_1',
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }
+  );
+  appendTelemetryEvent(
+    tmpDir,
+    {
+      eventType: 'checkout_start',
+      clientType: 'web',
+      source: 'direct',
+      page: '/go/bundle-49',
+    },
+    {
+      cookie: 'thumbgate_visitor_id=vis_cookie_2; thumbgate_session_id=sess_cookie_2; thumbgate_acquisition_id=acq_cookie_2',
+      'user-agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)',
+    }
+  );
+
+  const summaryToday = getTelemetrySummary(tmpDir, { window: 'today' });
+  const summary7d = getTelemetrySummary(tmpDir, { window: '7d' });
+  const summary30d = getTelemetrySummary(tmpDir, { window: '30d' });
+  const summary90d = getTelemetrySummary(tmpDir, { window: '90d' });
+
+  assert.equal(summaryToday.web.visitorIdCoverageRate, 1);
+  assert.equal(summaryToday.web.sessionIdCoverageRate, 1);
+  assert.equal(summaryToday.web.acquisitionIdCoverageRate, 1);
+  assert.equal(summaryToday.marketing.checkoutStartsByCampaignVariant.nov4_substack_apology, 1);
+  assert.equal(summaryToday.marketing.checkoutStartsByCampaignVariant.bundle_49, 1);
+  assert.equal(summaryToday.marketing.checkoutStartsByCampaignVariant.unknown, undefined);
+  assert.equal(summaryToday.telemetrySource.tailBytes, 8 * 1024 * 1024);
+  assert.equal(summary7d.telemetrySource.tailBytes, 16 * 1024 * 1024);
+  assert.equal(summary30d.telemetrySource.tailBytes, 32 * 1024 * 1024);
+  assert.equal(summary90d.telemetrySource.tailBytes, 64 * 1024 * 1024);
+});
+
+test('lifetime window reads at least as much telemetry as the widest bounded window', () => {
+  const { getTelemetrySummary } = require('../scripts/telemetry-analytics');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-lifetime-tail-'));
+  const lifetime = getTelemetrySummary(dir, { window: 'lifetime' });
+  const days90 = getTelemetrySummary(dir, { window: '90d' });
+  assert.ok(lifetime.telemetrySource.tailBytes >= days90.telemetrySource.tailBytes);
+  fs.rmSync(dir, { recursive: true, force: true });
 });

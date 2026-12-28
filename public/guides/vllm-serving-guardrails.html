@@ -183,6 +183,8 @@
 {
   "@context": "https://schema.org",
   "@type": "TechArticle",
+  "datePublished": "2026-06-12",
+  "dateModified": "2026-11-25",
   "headline": "vLLM Serving Guardrails for Self-Hosted Agent Runtimes",
   "description": "vLLM improves LLM serving throughput with PagedAttention, continuous batching, chunked prefill, prefix caching, and optimized kernels. ThumbGate turns those runtime changes into evidence-gated rollout decisions.",
   "about": [
@@ -269,13 +271,13 @@
             <li>Require prefix-cache isolation checks before reusing prompts that may contain repo, customer, secret, or regulated context.</li>
             <li>Require chunked-prefill correctness and timeout receipts before allowing long-context evaluation jobs.</li>
             <li>Require model-architecture compatibility, tokenizer parity, and fallback routing before switching from a hosted model to a Hugging Face vLLM lane.</li>
-            <li>CLI path: <code>npx thumbgate model-runtime-guardrails --runtime=vllm --paged-attention --continuous-batching --prefix-cache --p95-ms=250 --json</code>.</li>
+            <li>CLI path: <code>thumbgate model-runtime-guardrails --runtime=vllm --paged-attention --continuous-batching --prefix-cache --p95-ms=250 --json</code>.</li>
           </ul>
         </section>
 
         <section class="detail-section">
           <h2>Where this creates revenue</h2>
-          <p>This gives ThumbGate an enterprise infrastructure story that is not dependent on one model vendor. The paid motion is a Workflow Hardening Sprint for one model-routing lane: prove the vLLM deployment, gate the risky runtime switches, and make the agent show evidence before it routes production work through a cheaper or faster model path.</p>
+          <p>This gives ThumbGate an enterprise infrastructure story that is not dependent on one model vendor. The team motion is a pilot for one model-routing lane: prove the vLLM deployment, gate the risky runtime switches, and make the agent show evidence before it routes production work through a cheaper or faster model path.</p>
         </section>
 
         <div class="detail-section">
@@ -298,9 +300,9 @@
           <p><strong>Opportunity score:</strong> 82</p>
           <p><strong>Primary persona:</strong> platform-engineering-lead</p>
           <p><strong>Keyword cluster:</strong> vllm guardrails, llm serving governance, self-hosted model routing, agent runtime safety</p>
-          <p><strong>Pricing:</strong> Pro $19/mo or $149/yr. Enterprise for org-wide enforcement.</p>
+          <p><strong>Pricing:</strong> Free CLI, optional Pro. Teams can request a 14-day pilot.</p>
           <div class="proof-links"><a href="https://github.com/IgorGanapolsky/ThumbGate/blob/main/docs/VERIFICATION_EVIDENCE.md" target="_blank" rel="noopener">Verification evidence</a><a href="https://github.com/IgorGanapolsky/ThumbGate" target="_blank" rel="noopener">GitHub repository</a></div>
-          <a class="cta-button" href="/checkout/pro?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=guides_vllm-serving-guardrails&amp;cta_placement=seo_brief&amp;plan_id=pro" target="_blank" rel="noopener">Go Pro - $19/mo</a>
+          <a class="cta-button" href="/pilot?utm_source=website&amp;utm_medium=seo_page&amp;utm_campaign=guides_vllm-serving-guardrails&amp;cta_placement=seo_brief" target="_blank" rel="noopener">Request a team pilot</a>
         </div>
         <div class="sidebar-card">
           <h2>Related pages</h2>

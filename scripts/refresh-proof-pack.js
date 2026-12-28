@@ -16,7 +16,6 @@
 
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
 
 const PROJECT_ROOT = path.resolve(__dirname, '..');
 const SCORECARD_HTML = path.join(PROJECT_ROOT, 'public', 'eval-scorecard.html');
@@ -138,7 +137,7 @@ function buildSidecar(report, version, nowIso) {
   return {
     generatedAt: nowIso,
     version,
-    sourcePath: report.sourcePath || 'bench/thumbgate-bench.json',
+    sourcePath: report.sourcePath || 'evals/bench/thumbgate-bench.json',
     passed: report.passed !== false,
     isolatedRuntime: report.isolatedRuntime !== false,
     metrics: normalizeMetrics(metrics),

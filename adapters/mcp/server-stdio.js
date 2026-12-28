@@ -60,12 +60,14 @@ const {
   evaluateGatesAsync,
   evaluateSecretGuard,
   satisfyCondition,
+  satisfactionEvidenceError,
   loadStats: loadGateStats,
   setTaskScope,
   setBranchGovernance,
   getScopeState,
   getBranchGovernanceState,
   approveProtectedAction,
+  approveProtectedActionFromAgent,
   trackAction,
   verifyClaimEvidence,
   registerClaimGate,
@@ -205,7 +207,7 @@ const {
 } = require('../../scripts/context-manager');
 const { exportHfDataset } = require('../../scripts/export-hf-dataset');
 
-const PRO_CHECKOUT_URL = 'https://thumbgate-production.up.railway.app/checkout/pro';
+const PRO_CHECKOUT_URL = 'https://thumbgate.ai/checkout/pro';
 const PRIVATE_MCP_MODULES = Object.freeze({
   intentRouter: path.resolve(__dirname, '../../scripts/intent-router.js'),
   delegationRuntime: path.resolve(__dirname, '../../scripts/delegation-runtime.js'),
@@ -271,9 +273,24 @@ function getToolCapability(toolName, options = {}) {
   return { available: true, availability: privateKeys.length > 0 ? 'private_core' : 'public', missingModules: [] };
 }
 
+// Tools that read this machine's own feedback stores and transcripts (HOME-wide). Served over stdio
+// to the local operator only; the hosted /mcp endpoint neither lists nor runs them.
+const LOCAL_ONLY_TOOLS = new Set(['proof_scorecard', 'claude_memory']);
+
+// Tools that are listed and callable only when their env switch is '1' (opt-in, off by default).
+const OPT_IN_TOOLS = { claude_memory: 'THUMBGATE_MEMORY_TOOL' };
+
+function optInEnabled(toolName, env = process.env) {
+  const flag = OPT_IN_TOOLS[toolName];
+  // '1' turns a tool on; THUMBGATE_MEMORY_TOOL=read turns claude_memory on read-only (view works, writes refused).
+  return !flag || env[flag] === '1' || (toolName === 'claude_memory' && env[flag] === 'read');
+}
+
 function getExposedTools(profileName = getActiveMcpProfile(), options = {}) {
   const allowed = new Set(getAllowedTools(profileName));
-  return TOOLS.filter((tool) => allowed.has(tool.name) && getToolCapability(tool.name, options).available);
+  return TOOLS.filter((tool) => allowed.has(tool.name) && getToolCapability(tool.name, options).available
+    && optInEnabled(tool.name, options.env || process.env)
+    && !(options.hosted && LOCAL_ONLY_TOOLS.has(tool.name)));
 }
 
 const PRIVATE_MCP_TOOL_REQUIREMENTS = PRIVATE_TOOL_MODULE_KEYS;
@@ -320,7 +337,7 @@ function enforceLimit(action) {
   const limit = checkLimit(action);
   if (!limit.allowed) {
     const err = new Error(
-      `Free tier limit reached. Upgrade to Pro for unlimited: https://thumbgate-production.up.railway.app/pro\n${UPGRADE_MESSAGE}\nUpgrade now: ${PRO_CHECKOUT_URL}`
+      `Free tier limit reached. Upgrade to Pro for unlimited: https://thumbgate.ai/pro\n${UPGRADE_MESSAGE}\nUpgrade now: ${PRO_CHECKOUT_URL}`
     );
     err.errorCategory = 'rate_limit';
     err.isRetryable = false;
@@ -334,7 +351,7 @@ const {
   finalizeSession: finalizeFeedbackSession,
 } = require('../../scripts/feedback-session');
 
-const SERVER_INFO = { name: 'thumbgate-mcp', version: '1.37.3' };
+const SERVER_INFO = { name: 'thumbgate-mcp', version: '1.105.0' };
 const COMMERCE_CATEGORIES = [
   'product_recommendation',
   'brand_compliance',
@@ -351,6 +368,11 @@ function resolveSafePath(targetPath, { mustExist = false } = {}) {
 
   if (relative.startsWith('..') || path.isAbsolute(relative)) {
     throw new Error(`Path must stay within ${baseDir}`);
+  }
+
+  // Output paths only (inputs are read with mustExist): reading the learned-rule files stays allowed.
+  if (!mustExist && require('../../scripts/gates-engine').isSelfProtectConfigPath(resolved)) {
+    throw new Error('Export tools cannot write to ThumbGate gate config or learned-rule files. Choose another output path.');
   }
 
   if (mustExist && !fs.existsSync(resolved)) {
@@ -382,6 +404,20 @@ function resolveImportDocumentPath(targetPath) {
   return resolved;
 }
 
+// An MCP server keeps the folder it was launched from for its whole life, which is often not the
+// repo the agent works in. Hooks record the agent's real folder on every tool call, so a capture
+// without an explicit cwd goes to that folder when the record is fresh (30 minutes).
+function recentHookProjectDir(maxAgeMs = 30 * 60 * 1000) {
+  try {
+    const state = require('../../scripts/feedback-paths').readActiveProjectState();
+    if (!state || !state.updatedAt) return undefined;
+    const age = Date.now() - Date.parse(state.updatedAt);
+    return Number.isFinite(age) && age >= 0 && age <= maxAgeMs ? state.projectDir : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function resolveWorkspaceCwd(targetPath) {
   if (!targetPath) return undefined;
   const workspaceRoot = path.resolve(process.cwd());
@@ -395,10 +431,11 @@ function resolveWorkspaceCwd(targetPath) {
 
 function toTextResult(payload) {
   const text = typeof payload === 'string' ? payload : JSON.stringify(payload, null, 2);
+  // MCP requires structuredContent to be an object, so a list goes under `results`.
   return {
     content: [{ type: 'text', text }],
     ...(payload !== null && typeof payload === 'object'
-      ? { structuredContent: payload }
+      ? { structuredContent: Array.isArray(payload) ? { results: payload } : payload }
       : {}),
   };
 }
@@ -421,6 +458,19 @@ function formatCorrectiveActionsReminder(actions) {
   return lines.join('\n');
 }
 
+// A saved thumbs-down with no check behind it is only advice. Ask the person once whether to make it a block;
+// one yes is enough. Local installs only: a hosted account has no hook to block with.
+function blockNextTimeOffer(result) {
+  if (!result || result.accepted !== true) return '';
+  // Vague feedback is accepted but asks for clarification and writes no lesson: promise nothing.
+  if (result.status === 'clarification_required' || result.needsClarification === true || result.promoted === false) return '';
+  if (require('../../scripts/feedback-scope').tenantDataScope()) return '';
+  const event = result.feedbackEvent || {};
+  if (!['negative', 'down'].includes(String(event.signal || '').toLowerCase())) return '';
+  if (result.enforcement && result.enforcement.blocking === true) return '';
+  return 'Saved as a lesson, which is advice only. If the mistake was a shell command or file path, ask the person: "Block this next time?" On yes, use the thumbgate-guard skill (or `thumbgate force-gate` with the pattern in single quotes), then confirm the check loaded in thumbgate-rules. Say plainly that it refuses the action only while strict enforcement is on.';
+}
+
 // Wrap capture_feedback payloads so correctiveActions surface as a
 // top-level <system-reminder> text block appended alongside the JSON body.
 //
@@ -437,29 +487,112 @@ function toCaptureFeedbackTextResult(result) {
   if (reminder) {
     blocks.push({ type: 'text', text: reminder });
   }
+  if (result && result.goldfish && Array.isArray(result.goldfish.problems)) {
+    blocks.push({
+      type: 'text',
+      text: `Goldfish check: ${result.goldfish.problems.map((p) => `${p.check}: ${p.reason}`).join('; ')}. ${result.goldfish.hint}`,
+    });
+  }
+  const blockOffer = blockNextTimeOffer(result);
+  if (blockOffer) blocks.push({ type: 'text', text: blockOffer });
   return { content: blocks, structuredContent: result };
 }
 
-function formatContextPack(pack) {
-  const lines = [
-    '## Context Pack',
-    '',
-    `Pack ID: ${pack.packId}`,
-    `Items: ${Array.isArray(pack.items) ? pack.items.length : 0}`,
-  ];
+const RECALL_LESSON_LIMIT = 3;
+const RECALL_NO_MATCH = 'No saved lessons match this task.';
+const RECALL_STOPWORDS = new Set(['the', 'and', 'for', 'with', 'this', 'that', 'from', 'into', 'task', 'please', 'make', 'need', 'want', 'your', 'you']);
 
-  const visibleTitles = pack.visibility && Array.isArray(pack.visibility.visibleTitles)
-    ? pack.visibility.visibleTitles
-    : [];
-  if (visibleTitles.length > 0) {
-    lines.push(`Visible titles: ${visibleTitles.join(' | ')}`);
+function recallClean(text) {
+  return String(text || '')
+    .replace(/^\s*(?:MISTAKE|SUCCESS)\s*:\s*/i, '')
+    .replace(/\bfb_\d+_[a-z0-9]+\b/gi, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function recallClip(text, max = 280) {
+  const t = recallClean(text);
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max);
+  const lastStop = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('; '));
+  return `${(lastStop > max * 0.5 ? cut.slice(0, lastStop + 1) : cut.replace(/\s+\S*$/, ''))}...`;
+}
+
+function recallWhatWorked(item) {
+  const raw = String((item.structuredContext && item.structuredContext.rawContent) || '');
+  const line = raw.split('\n').find((entry) => entry.startsWith('What worked:'));
+  return line ? line.replace('What worked:', '').trim() : '';
+}
+
+function recallLessonFromItem(item) {
+  const ns = String(item.namespace || '');
+  if (ns === 'raw_history' || ns.includes('raw_history')) return null;
+  const ctx = item.structuredContext || {};
+  const isMistake = ns.includes('error');
+  const title = recallClean(item.title);
+  if (!title || /^(?:feedback|memory)_[a-z]+/i.test(title) || /\bfb_\d+/i.test(title)) return null;
+  const worked = recallWhatWorked(item);
+  const date = item.provenance && item.provenance.observedAt ? String(item.provenance.observedAt).slice(0, 10) : '';
+  const lines = [];
+  if (isMistake) {
+    lines.push(`Avoid: ${recallClip(ctx.whatWentWrong || title, 220)}`);
+    if (ctx.whatToChange) lines.push(`Do this: ${recallClip(ctx.whatToChange, 220)}`);
+    if (ctx.whatWentWrong && title && recallClean(ctx.whatWentWrong) !== title) lines.push(`Why: ${recallClip(title, 160)}`);
+    else if (ctx.reasoning) lines.push(`Why: ${recallClip(ctx.reasoning, 160)}`);
+  } else {
+    lines.push(`Do this: ${recallClip(worked || title, 220)}`);
+    if (worked && title && recallClean(worked) !== title) lines.push(`Why: ${recallClip(title, 160)}`);
   }
-
-  for (const item of (pack.items || []).slice(0, 5)) {
-    lines.push(`- [${item.namespace}] ${item.title} (score ${item.score})`);
-  }
-
+  if (date) lines.push(`Date: ${date}`);
   return lines.join('\n');
+}
+
+function recallMatchesQuery(item, queryTokens) {
+  if (queryTokens.length === 0) return true;
+  const ctx = item.structuredContext || {};
+  const haystack = `${item.title || ''} ${ctx.rawContent || ''} ${ctx.whatWentWrong || ''} ${ctx.whatToChange || ''} ${(item.tags || []).join(' ')}`.toLowerCase();
+  return queryTokens.some((token) => haystack.includes(token));
+}
+
+
+function formatConciseFeedbackStats(stats = {}) {
+  const positive = Number(stats.totalPositive) || 0;
+  const negative = Number(stats.totalNegative) || 0;
+  const total = Number(stats.total) || (positive + negative);
+  const origin = stats.origin || {};
+  const direct = Number(origin.direct) || 0;
+  const relayed = Number(origin.relayed) || 0;
+  const recorded = Number(stats.rawTotal) || 0;
+  const lines = [
+    `${total} thumbs: ${direct} direct, ${relayed} passed on by Claude`,
+    `Positive: ${positive}`,
+    `Negative: ${negative}`,
+    `Approval: ${Math.round((Number(stats.approvalRate) || 0) * 100)}%`,
+  ];
+  if (recorded > total) lines.push(`${recorded} recorded, ${recorded - total} not counted`);
+  else if (recorded === 0 && total === 0) lines.push('No feedback recorded yet.');
+  return lines.join('\n');
+}
+
+function formatContextPack(pack) {
+  const queryTokens = String(pack.query || '').toLowerCase().split(/[^a-z0-9]+/)
+    .filter((token) => token.length > 2 && !RECALL_STOPWORDS.has(token));
+  const lessons = [];
+  for (const item of (pack.items || [])) {
+    if (lessons.length >= RECALL_LESSON_LIMIT) break;
+    if (!recallMatchesQuery(item, queryTokens)) continue;
+    const lesson = recallLessonFromItem(item);
+    if (lesson && !/\bfb_\d+/i.test(lesson)) lessons.push(lesson);
+  }
+  if (lessons.length === 0) return RECALL_NO_MATCH;
+  let text = [
+    `${lessons.length} saved lesson${lessons.length === 1 ? '' : 's'} for this task:`,
+    '',
+    ...lessons.map((lesson, i) => `${i + 1}. ${lesson.replace(/\n/g, '\n   ')}`),
+  ].join('\n');
+  const words = text.split(/\s+/).filter(Boolean);
+  if (words.length > 300) text = `${words.slice(0, 300).join(' ')}...`;
+  return text;
 }
 
 function buildRecallResponse(args = {}) {
@@ -468,22 +601,29 @@ function buildRecallResponse(args = {}) {
   const pack = constructContextPack({
     query: args.query || '',
     maxItems: Number(args.limit || 5),
+    // formatContextPack never shows raw_history. Searching it let a feedback's raw
+    // copy take the retrieval slot, so the lesson made from it was never returned.
+    namespaces: ['memoryError', 'memoryLearning', 'rules'],
   });
-  const impact = analyzeCodeGraphImpact({
-    intentId: null,
-    context: args.query || '',
-    repoPath: args.repoPath,
-  });
-  const section = formatCodeGraphRecallSection(impact);
+  // Code-graph analysis reads the server's own checkout, so hosted account (tenant) calls skip it.
+  const impact = require('../../scripts/feedback-scope').tenantDataScope()
+    ? null
+    : analyzeCodeGraphImpact({
+      intentId: null,
+      context: args.query || '',
+      repoPath: args.repoPath,
+    });
+  const section = impact ? formatCodeGraphRecallSection(impact) : '';
   let text = section
     ? `${formatContextPack(pack)}\n\n${section}`
     : formatContextPack(pack);
 
-  if (!limit.allowed) {
+  // Hosted account callers (tenant scope) get no upgrade pitch or checkout link in a tool result.
+  if (!limit.allowed && !require('../../scripts/feedback-scope').tenantDataScope()) {
     text += '\n\n---\n';
     text += 'Upgrade to Context Gateway for unlimited recall, shared workflow memory, and hosted rollout.\n';
-    text += 'Hosted API: https://thumbgate-production.up.railway.app\n';
-    text += 'Pro pack: https://thumbgate-production.up.railway.app/checkout/pro';
+    text += 'Hosted API: https://thumbgate.ai\n';
+    text += 'Pro pack: https://thumbgate.ai/checkout/pro';
   }
 
   return toTextResult(text);
@@ -579,6 +719,29 @@ function buildSuggestFixResponse(args = {}) {
     .slice(0, limit)
     .map(({ action, source }) => ({ action, source }));
 
+  let designSelfCorrection = null;
+  const isDesignQuery = /\b(contrast|tap\s*target|touch\s*target|44px|overflow|focus\s*ring|colorblind|cls|layout\s*shift)\b/i.test(context)
+    || typeof args.sourceCode === 'string'
+    || Array.isArray(args.visualFindings);
+  const rawDesignSrc = typeof args.sourceCode === 'string' ? args.sourceCode : '';
+  if (isDesignQuery && rawDesignSrc.length <= 262144) {
+    try {
+      const { runDesignSelfCorrectionPipeline } = require('../../src/openshell-lovable-engine');
+      const vf = Array.isArray(args.visualFindings) ? args.visualFindings : (context ? [context] : []);
+      designSelfCorrection = runDesignSelfCorrectionPipeline({
+        sourceCode: rawDesignSrc,
+        visualFindings: vf,
+      });
+      for (const p of designSelfCorrection.patches) {
+        const tw = p.tailwindPatch?.add?.length ? ` | Tailwind +[${p.tailwindPatch.add.join(' ')}]` : '';
+        all.unshift({
+          action: `Apply [${p.type}] on ${p.selector || p.astPath}: CSS { ${p.cssOverride} }${tw}`,
+          source: 'lovable-ast-design-engine',
+        });
+      }
+    } catch { /* non-fatal */ }
+  }
+
   // If nothing matched, add generic fallback
   if (all.length === 0) {
     all.push({
@@ -587,10 +750,12 @@ function buildSuggestFixResponse(args = {}) {
     });
   }
 
+  const capped = all.slice(0, limit);
   return toTextResult({
-    suggestions: all,
+    suggestions: capped,
     query: context,
-    totalFound: all.length,
+    totalFound: capped.length,
+    ...(designSelfCorrection ? { designSelfCorrection } : {}),
   });
 }
 
@@ -704,6 +869,7 @@ function buildContextEvaluationResponse(args = {}) {
 
 function buildExportDpoResponse(args = {}) {
   let memories = [];
+  let dpoOptions = {};
 
   if (args.inputPath) {
     const inputPath = resolveSafePath(args.inputPath, { mustExist: true });
@@ -715,9 +881,11 @@ function buildExportDpoResponse(args = {}) {
       ? resolveSafePath(args.memoryLogPath, { mustExist: true })
       : DEFAULT_LOCAL_MEMORY_LOG;
     memories = readJSONL(memoryLogPath);
+    // Strict pairing reads feedback-log.jsonl next to the memory log, not the default store.
+    dpoOptions = { feedbackDir: path.dirname(memoryLogPath) };
   }
 
-  const result = exportDpoFromMemories(memories);
+  const result = exportDpoFromMemories(memories, dpoOptions);
   if (args.outputPath) {
     const outputPath = resolveSafePath(args.outputPath);
     fs.mkdirSync(path.dirname(outputPath), { recursive: true });
@@ -801,6 +969,16 @@ async function callTool(name, args = {}, options = {}) {
   });
   try {
     assertToolAllowed(name, activeProfile);
+    if (!optInEnabled(name)) {
+      const error = new Error(`Tool '${name}' is off. Set ${OPT_IN_TOOLS[name]}=1 to turn it on.`);
+      error.code = 'THUMBGATE_OPT_IN_TOOL_OFF';
+      throw error;
+    }
+    if (attribution.serverName === 'mcp-http' && LOCAL_ONLY_TOOLS.has(name)) {
+      const error = new Error(`Tool '${name}' reads this machine's local data and is only available over local stdio.`);
+      error.code = 'THUMBGATE_LOCAL_ONLY_TOOL';
+      throw error;
+    }
   } catch (error) {
     trace({
       success: false,
@@ -883,8 +1061,12 @@ async function callTool(name, args = {}, options = {}) {
   const { TOOLS } = require('../../scripts/tool-registry');
   const toolDef = TOOLS.find(t => t.name === name);
   if (toolDef && toolDef.inputSchema) {
+    // Callers (and attackers) may attach transport identity fields. Only the schema check
+    // ignores them (so a closed schema does not reject them); `args` itself is untouched, so
+    // session-handle authorization below still sees a forged mcp_h_ value and rejects it.
+    const validationArgs = stripUndeclaredIdentityArgs(toolDef.inputSchema, args);
     const { validateToolContract } = require('../../scripts/tool-contract-validator');
-    const validation = validateToolContract(toolDef.inputSchema, args);
+    const validation = validateToolContract(toolDef.inputSchema, validationArgs);
     if (!validation.valid) {
       const err = new Error(`Tool contract violation on '${name}': ${validation.errors.join('; ')}`);
       err.errorCategory = 'contract';
@@ -956,6 +1138,7 @@ async function callTool(name, args = {}, options = {}) {
     throw err;
   }
   const latencyMs = Date.now() - startMs;
+  result = ensureStructuredContent(toolDef, result);
   const outputValidation = validateMcpToolOutput(toolDef, result);
   if (!outputValidation.valid) {
     const err = new Error(`Structured output contract violation on '${name}': ${outputValidation.errors.join('; ')}`);
@@ -988,8 +1171,35 @@ async function callTool(name, args = {}, options = {}) {
   return result;
 }
 
+// Every tool advertises an outputSchema, and the spec says servers MUST return
+// conforming structuredContent. Handlers that only produced text get their text
+// wrapped as {text} (or parsed when it is a JSON object) so the contract holds.
+const CALLER_IDENTITY_ARGS = ['clientId', 'sessionId', 'agentId', 'mcpClient', 'mcpSessionId'];
+
+function stripUndeclaredIdentityArgs(schema, args) {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return args;
+  const declared = schema.properties || {};
+  if (!CALLER_IDENTITY_ARGS.some((key) => key in args && !(key in declared))) return args;
+  const copy = { ...args };
+  for (const key of CALLER_IDENTITY_ARGS) if (!(key in declared)) delete copy[key];
+  return copy;
+}
+
+function ensureStructuredContent(toolDef, result) {
+  if (!toolDef || !toolDef.outputSchema || !result || result.isError || result.structuredContent !== undefined) return result;
+  const text = Array.isArray(result.content)
+    ? result.content.filter((b) => b && b.type === 'text').map((b) => b.text).join('\n')
+    : '';
+  let structured = { text };
+  try {
+    const parsed = JSON.parse(text);
+    if (parsed && typeof parsed === 'object') structured = Array.isArray(parsed) ? { results: parsed } : parsed;
+  } catch { /* plain text */ }
+  return { ...result, structuredContent: structured };
+}
+
 function validateMcpToolOutput(toolDef, result) {
-  if (!toolDef || !toolDef.outputSchema) return { valid: true, errors: [] };
+  if (!toolDef || !toolDef.outputSchema || (result && result.isError)) return { valid: true, errors: [] };
   const { validateStructuredOutput } = require('../../scripts/tool-contract-validator');
   if (!result || result.structuredContent === undefined) {
     return { valid: false, errors: ['Tool response is missing structuredContent'] };
@@ -1094,17 +1304,66 @@ async function callToolInner(name, args) {
       // action receipt (this action -> this outcome) before promotion. Returns
       // args unchanged when there is no matching receipt (non-breaking).
       const pairedFeedback = pairFeedbackWithReceipt(args);
+      // A tag route (scripts/feedback-paths.js, routeForTags) wins: the caller asked for that store whatever folder is open.
+      const route = require('../../scripts/feedback-paths').routeEntryForTags(args.tags);
+      const routedDir = route ? route.projectDir : null;
+      const captureCwd = routedDir || resolveWorkspaceCwd(args.cwd) || recentHookProjectDir();
+      // The owner's route file may say corrections on these tags are theirs, relayed by an agent (ownerCorrections).
+      const hostedTenant = Boolean(require('../../scripts/feedback-scope').tenantDataScope());
+      const requestedOrigin = String(args.reviewOrigin || '').trim().toLowerCase();
+      const ownerRelayed = Boolean(!hostedTenant && route && route.ownerCorrections && requestedOrigin === 'human');
+      // Direct "human" is recorded only by the prompt hook, owner-configured routes, and other trusted server paths.
+      // A connector or MCP call is stored as passed on by the agent, including when the call names a direct origin.
+      const ownNote = args.givenByPerson === false;
+      const hostedRelayed = hostedTenant && !ownNote && requestedOrigin !== 'imported' && requestedOrigin !== 'automated';
+      const claimedDirect = requestedOrigin === 'human' || (Array.isArray(args.tags) && args.tags.includes('user-prompt-thumbs'));
+      const mcpRelayed = !hostedTenant && !ownerRelayed && !ownNote && requestedOrigin !== 'imported' && requestedOrigin !== 'automated' && claimedDirect;
+      const mcpOrigin = requestedOrigin === 'imported' ? 'imported'
+        : (ownerRelayed ? 'human'
+          : (hostedRelayed || mcpRelayed ? 'agent_relayed' : 'automated'));
+      const mcpGiver = mcpOrigin === 'agent_relayed'
+        ? { actor: 'relayed' }
+        : require('../../scripts/feedback-actor').actorForMcp({ reviewOrigin: mcpOrigin, args });
+      const extraTags = [
+        ...(ownerRelayed ? ['owner-relayed'] : []),
+        ...(hostedRelayed ? ['hosted-connector'] : []),
+        ...(mcpRelayed && !hostedRelayed ? ['agent-relayed'] : []),
+        ...(hostedTenant && (requestedOrigin === 'automated' || ownNote) ? ['automated'] : []),
+      ];
       return toCaptureFeedbackTextResult(captureFeedback({
         ...pairedFeedback,
-        reviewOrigin: 'automated',
+        cwd: captureCwd,
+        // Lets capture find the transcript holding this exact call, so the rejected action is the real one.
+        matchTranscriptCall: args,
+        lessonId: args.lessonId,
+        lessonKey: args.lessonKey,
+        // Hosted connector thumbs, and local MCP calls that name a direct origin, are stored as agent_relayed:
+        // given by the person and passed on by the agent. Direct human stays with the prompt hook and status line.
+        ...(extraTags.length ? { tags: [...new Set([...(pairedFeedback.tags || args.tags || []), ...extraTags])] } : {}),
+        reviewOrigin: mcpOrigin,
+        // The same label the CLI stores: who gave it. A caller that is not the person's own prompt hook is an agent,
+        // stored with its identity, so a thumb counts as the person's or the agent's the same way on every surface.
+        ...mcpGiver,
+      // Store it in the same project the record is attributed to, not the server's launch folder.
+      }, routedDir ? { cwd: routedDir, projectDir: routedDir } : (captureCwd ? { cwd: captureCwd } : {})));
+    }
+    case 'feedback_summary': {
+      // Inside an authenticated tenant scope the whole store is the caller's own, so read all of it; the
+      // server checkout's project key would hide every record that caller saved.
+      const hosted = Boolean(require('../../scripts/feedback-scope').tenantDataScope());
+      return toTextResult(feedbackSummary(Number(args.recent || 20), {
+        humanOnly: true,
+        ...(hosted ? { includeLegacyHostedMcp: true } : { projectKey: require('../../scripts/project-identity').resolveLocalProject(resolveWorkspaceCwd(args.cwd)).projectKey }),
       }));
     }
-    case 'feedback_summary':
-      return toTextResult(feedbackSummary(Number(args.recent || 20), { humanOnly: true }));
     case 'search_lessons': {
       const module = loadPrivateMcpModule('lessonSearch');
       if (!module) return unavailablePrivateMcpFeature('search_lessons');
+      // Same route as capture_feedback, so a routed lesson is found where it was written.
+      const routedDir = require('../../scripts/feedback-paths').routeForTags(args.tags);
       return toTextResult(module.searchLessons(args.query || '', {
+        ...(require('../../scripts/feedback-scope').tenantDataScope() ? {} : { projectKey: require('../../scripts/project-identity').resolveLocalProject(routedDir || resolveWorkspaceCwd(args.cwd)).projectKey }),
+        ...(routedDir ? { feedbackDir: getFeedbackPaths({ projectDir: routedDir, cwd: routedDir }).FEEDBACK_DIR } : {}),
         limit: Number(args.limit || 10),
         category: args.category,
         tags: Array.isArray(args.tags) ? args.tags : [],
@@ -1124,7 +1383,9 @@ async function callToolInner(name, args) {
           { maxResults: options.maxResults || 5 },
         ),
       }));
-      return toTextResult(await retrieveWithReranking(
+      const { lookupLessonByError } = require('../../scripts/verified-lessons');
+      const exactError = lookupLessonByError(args.actionContext || '');
+      let retrievalResults = await retrieveWithReranking(
         args.toolName,
         args.actionContext || '',
         {
@@ -1137,7 +1398,32 @@ async function callToolInner(name, args) {
           queryRewrite: args.queryRewrite !== false,
           includeRetrievalMeta: args.includeRetrievalMeta === true,
         },
-      ));
+      );
+      if (exactError && exactError.isSeeded) {
+        const exactItem = {
+          id: exactError.id,
+          title: (exactError.stale ? '[STALE] ' : '') + exactError.title,
+          signal: 'negative',
+          content: exactError.content,
+          badge: exactError.badge,
+          stale: exactError.stale,
+          verificationCount: exactError.verificationCount,
+          lastVerifiedAt: exactError.lastVerifiedAt,
+          rule: { fix: exactError.fix },
+        };
+        retrievalResults = [exactItem, ...(Array.isArray(retrievalResults) ? retrievalResults.filter(r => r.id !== exactError.id) : [])];
+      }
+      // Log each retrieved lesson so `thumbgate effect` can say whether retrieval changed outcomes.
+      try {
+        if (Array.isArray(retrievalResults) && retrievalResults.length) {
+          require('../../scripts/prompt-lessons').logInjections(
+            require('../../scripts/feedback-paths').getFeedbackPaths().FEEDBACK_DIR,
+            retrievalResults.filter((r) => r && r.id),
+            { sessionId: process.env.CLAUDE_SESSION_ID || '', prompt: `${args.toolName || ''} ${args.actionContext || ''}`, surface: 'mcp-retrieve' },
+          );
+        }
+      } catch { /* measurement never breaks retrieval */ }
+      return toTextResult(retrievalResults);
     }
     case 'ai_component_inventory': {
       const {
@@ -1189,15 +1475,59 @@ async function callToolInner(name, args) {
       }
       return toTextResult(document);
     }
+    case 'contact_check': {
+      // The contact guard's read-only pre-check (scripts/contact-guard.js), for assistants with no hook in front of them.
+      const guard = require('../../scripts/contact-guard');
+      const to = (Array.isArray(args.to) ? args.to : [args.to]).filter((v) => typeof v === 'string' && v.trim());
+      if (!to.length) throw new Error('contact_check needs "to": the address the message goes to.');
+      const cwd = require('../../scripts/feedback-paths').sessionWorkingDir() || undefined;
+      const finding = guard.evaluateForHook({
+        tool_name: 'send_email',
+        tool_input: {
+          to: to.join(', '),
+          subject: typeof args.subject === 'string' ? args.subject : '',
+          body: typeof args.body === 'string' ? args.body : '',
+          ...(typeof args.thread_id === 'string' && args.thread_id ? { thread_id: args.thread_id } : {}),
+        },
+        session_id: typeof args.agent === 'string' && args.agent.trim() ? args.agent.trim() : 'claude-desktop',
+        ...(cwd ? { cwd } : {}),
+      }, { record: false });
+      const mode = guard.mode();
+      let decision = 'no_findings';
+      if (finding) decision = (finding.alwaysBlock || mode === 'block') ? 'stop' : 'advice';
+      return toTextResult({
+        decision,
+        mode,
+        ...(finding ? { gate: finding.gate, message: finding.message } : {
+          message: mode === 'off'
+            ? 'The contact guard is switched off (THUMBGATE_CONTACT_GUARD=off), so nothing was checked.'
+            : 'ThumbGate has nothing on record against this send. It only knows what was recorded, so this is not a promise that nobody else is writing to this person.',
+        }),
+        enforcement: 'advice-only: this tool cannot block a send. Follow the decision yourself.',
+      });
+    }
     case 'gate_check': {
       // Same engine the PreToolUse hook uses, so an MCP client and a hook cannot
       // disagree about whether an action is allowed.
       const { runAsync } = require('../../scripts/gates-engine');
       const { canonicalizeToolCall } = require('../../scripts/harness-tool-names');
-      const canonical = canonicalizeToolCall(args.tool_name, args.tool_input || {});
+      const { resolveRepoIsolation } = require('../../scripts/project-identity');
+      // The same folder satisfy_gate saves under, so a satisfy and the check that follows it agree.
+      const checkCwd = (args.cwd && String(args.cwd).trim())
+        || (args.tool_input && args.tool_input.cwd && String(args.tool_input.cwd).trim())
+        || require('../../scripts/feedback-paths').sessionWorkingDir()
+        || undefined;
+      const canonical = canonicalizeToolCall(args.tool_name, args.tool_input || {}, { cwd: checkCwd });
+      let isolation = null;
+      try {
+        const iso = resolveRepoIsolation(checkCwd || process.cwd());
+        isolation = { projectKey: iso.projectKey, repoRootHash: iso.repoRootHash };
+      } catch { /* non-fatal */ }
       const raw = await runAsync({
         tool_name: canonical.toolName,
         tool_input: canonical.toolInput,
+        ...(checkCwd ? { cwd: checkCwd } : {}),
+        ...(isolation && isolation.repoRootHash ? { repoRootHash: isolation.repoRootHash } : {}),
       });
       let decision = 'allow';
       let reason = '';
@@ -1224,6 +1554,20 @@ async function callToolInner(name, args) {
         decision = 'error';
         reason = 'gate engine returned unparseable output';
       }
+      let designSelfCorrection = null;
+      if (decision !== 'block' && decision !== 'error') {
+        try {
+          const ti = canonical.toolInput || {};
+          const fp = String(ti.file_path || ti.filePath || '').trim();
+          const src = String(ti.content ?? ti.new_string ?? ti.sourceCode ?? '');
+          const hasVf = Array.isArray(ti.visualFindings) && ti.visualFindings.length > 0;
+          if (src.length <= 262144 && ((/\.(?:html?|jsx|tsx|css)$/i.test(fp) && Boolean(src)) || hasVf)) {
+            const { runDesignSelfCorrectionPipeline } = require('../../src/openshell-lovable-engine');
+            const rep = runDesignSelfCorrectionPipeline({ sourceCode: src, visualFindings: ti.visualFindings });
+            if (rep.issueCount > 0) designSelfCorrection = rep;
+          }
+        } catch { /* non-fatal */ }
+      }
       const strict = process.env.THUMBGATE_STRICT_ENFORCEMENT === '1';
       return {
         content: [{
@@ -1232,6 +1576,10 @@ async function callToolInner(name, args) {
             decision,
             flagged,
             enforcement: strict ? 'strict' : 'warn-by-default',
+            enforcementClass: 'advisory',
+            advisoryOnly: true,
+            nativeHookInterception: false,
+            ...(isolation ? { isolation } : {}),
             guidance: decision === 'block'
               ? 'Do NOT run this action. Surface the reason to the user.'
               : decision === 'warn'
@@ -1240,12 +1588,73 @@ async function callToolInner(name, args) {
                   ? 'Gate evaluation failed. Treat as unsafe and ask the user.'
                   : 'No policy gate matched.',
             reason,
+            ...(designSelfCorrection ? { designSelfCorrection } : {}),
           }, null, 2),
         }],
       };
     }
-    case 'feedback_stats':
-      return toTextResult(analyzeFeedback(undefined, { humanOnly: true }));
+    case 'claude_memory': {
+      // Memory tool backend (adapters/claude-agent-sdk/memory-tool.js), rooted in the selected project's
+      // .thumbgate/memories (THUMBGATE_PROJECT_DIR, CLAUDE_PROJECT_DIR or the saved active project).
+      const { createMemoryTool } = require('../claude-agent-sdk/memory-tool');
+      const projectDir = require('../../scripts/feedback-paths').resolveProjectDir();
+      const root = process.env.THUMBGATE_MEMORY_DIR || path.join(projectDir, '.thumbgate', 'memories');
+      const result = createMemoryTool({ root, cwd: projectDir, surface: 'mcp', readOnly: process.env.THUMBGATE_MEMORY_TOOL === 'read' }).execute(args);
+      return { content: [{ type: 'text', text: result.content }], isError: Boolean(result.isError) };
+    }
+    case 'proof_scorecard': {
+      const scorecard = require('../../scripts/proof-scorecard');
+      return toTextResult({ ...scorecard.buildScorecard(), lastWeek: scorecard.lastWeek() });
+    }
+    case 'feedback_stats': {
+      // One counter (bar 5 of the proof scorecard): the same all-projects count the status line shows.
+      // A hosted tenant's request may read only its own store, so it keeps the plain per-store analysis
+      // (including legacy hosted capture_feedback rows saved before hosted-connector human attribution).
+      const hosted = Boolean(require('../../scripts/feedback-scope').tenantDataScope());
+      const stats = analyzeFeedback(undefined, { humanOnly: true, ...(hosted ? { includeLegacyHostedMcp: true } : {}) });
+      const { withScope } = require('../../scripts/human-feedback');
+      if (hosted) {
+        const scoped = { ...withScope(stats, 'account'), allProjects: null };
+        return {
+          content: [{ type: 'text', text: formatConciseFeedbackStats(scoped) }],
+          structuredContent: scoped,
+        };
+      }
+      let allProjects = null;
+      try { allProjects = require('../../scripts/statusline-human-counts').computeAllProjectsCounts(); } catch (_) { /* optional */ }
+      // The thumb totals are the status line's own count for this project (computeHumanCounts), never a second tally.
+      const { applyHumanCounts } = require('../../scripts/statusline-human-counts');
+      const cwd = resolveWorkspaceCwd(args.cwd);
+      // Which ThumbGate copies exist and whether they agree; the serving server's own version is SERVER_INFO.version.
+      let runtime = null;
+      try {
+        const rc = require('../../scripts/runtime-copies').runtimeReport({ ownVersion: SERVER_INFO.version, mcpServer: { version: SERVER_INFO.version }, cacheOnly: true });
+        runtime = { serverVersion: SERVER_INFO.version, mixed: rc.mixed, versions: rc.versions, summary: rc.summary, copies: rc.copies };
+      } catch (_) { /* optional */ }
+      return toTextResult({ ...withScope(applyHumanCounts(stats, cwd ? { cwd } : {}), 'project'), allProjects, runtime });
+    }
+    case 'gold_gate_check': {
+      const cudaGateBatch = require(path.join(__dirname, '..', '..', 'scripts', 'cuda-gate-batch'));
+      const result = await cudaGateBatch.runGatePipeline({
+        tool_name: args.tool_name,
+        tool_input: args.tool_input || {},
+      });
+      return toTextResult(JSON.stringify({
+        decision: result.decision,
+        flagged: result.verdict.matchedRules.length > 0,
+        reason: result.reason,
+        categoriesChecked: result.verdict.categoriesChecked,
+        rulesMatched: result.verdict.matchedRules.length,
+        latencyUs: result.verdict.stats.totalLatencyUs,
+        guidance: result.decision === 'deny'
+          ? 'Do NOT run this action. Surface the reason to the user.'
+          : 'No policy gate matched.',
+      }, null, 2));
+    }
+    case 'gate_semantic_layer': {
+      const semanticLayer = require(path.join(__dirname, '..', '..', 'scripts', 'gate-semantic-layer'));
+      return toTextResult(JSON.stringify(semanticLayer.describeGoldLayer(), null, 2));
+    }
     case 'diagnose_failure':
       return buildDiagnoseFailureResponse(args);
     case 'reflect_on_feedback':
@@ -1349,7 +1758,11 @@ async function callToolInner(name, args) {
     }
     case 'prevention_rules': {
       const outputPath = args.outputPath ? resolveSafePath(args.outputPath) : undefined;
-      return toTextResult(writePreventionRules(outputPath, Number(args.minOccurrences || 2)));
+      const result = writePreventionRules(outputPath, Number(args.minOccurrences || 2));
+      if (require('../../scripts/feedback-scope').tenantDataScope()) {
+        return toTextResult({ markdown: result.markdown });
+      }
+      return toTextResult(result);
     }
     case 'export_dpo_pairs':
       enforceLimit('export_dpo');
@@ -1403,13 +1816,29 @@ async function callToolInner(name, args) {
       }
       // Attribute the override to the MCP surface. Omitting this defaults the
       // audit record to 'cli', which would misreport every agent-driven unlock.
-      const entry = satisfyCondition(
-        gateName,
-        args.evidence || '',
-        args.structuredReasoning || null,
-        { source: 'mcp', actor: args.actor || 'agent' },
-      );
+      // The gate hook reads the satisfy under the session's folder, so that is the default here, not this server's own
+      // folder (9 Dec 2026 report: "satisfied": true here, then "not currently satisfied" at the next send).
+      const satisfyCwd = args.cwd ? resolveWorkspaceCwd(args.cwd) : (require('../../scripts/feedback-paths').sessionWorkingDir() || undefined);
+      const satisfyOptions = { ...require('../../scripts/project-identity').resolveLocalProject(satisfyCwd), cwd: satisfyCwd, source: 'mcp', actor: args.actor || 'agent' };
+      const evidenceError = satisfactionEvidenceError(gateName, args.evidence || '', satisfyOptions);
+      if (evidenceError) return toTextResult({ satisfied: false, gate: gateName, reason: evidenceError });
+      const entry = satisfyCondition(gateName, args.evidence || '', args.structuredReasoning || null, satisfyOptions);
       const result = { satisfied: true, gate: gateName, ...entry };
+      // Where it was saved, so a later refusal that looked elsewhere can be matched to it.
+      try {
+        const where = require('../../scripts/gates-engine').satisfyLocation(gateName, { cwd: satisfyCwd });
+        result.savedFor = { projectKey: where.projectKey, cwd: where.cwd, stateFile: where.stateFile };
+      } catch { /* the satisfy is saved; the location is only a hint */ }
+      if (args.lessonId || args.lessonKey || args.appliedLessons) {
+        try {
+          const { verifyLesson } = require("../../scripts/verified-lessons");
+          const lessons = Array.isArray(args.appliedLessons) ? args.appliedLessons : [args.lessonId || args.lessonKey];
+          const checkCmd = args.evidence || ("gate " + gateName + " satisfied");
+          for (const lid of lessons) {
+            if (lid) verifyLesson(lid, checkCmd);
+          }
+        } catch (_satErr) {}
+      }
       // Log structured reasoning to audit trail for learning
       if (args.structuredReasoning) {
         recordAuditEvent({
@@ -1434,6 +1863,7 @@ async function callToolInner(name, args) {
           repoPath: args.repoPath,
           localOnly: args.localOnly === true,
           ttlMs: args.ttlMs,
+          allowedSystems: args.allowedSystems,
           clear: args.clear === true,
         }),
       });
@@ -1460,7 +1890,7 @@ async function callToolInner(name, args) {
     case 'approve_protected_action':
       return toTextResult({
         approved: true,
-        approval: approveProtectedAction({
+        approval: approveProtectedActionFromAgent({
           pathGlobs: args.pathGlobs,
           reason: args.reason,
           evidence: args.evidence,
@@ -1766,6 +2196,22 @@ async function callToolInner(name, args) {
         matryoshkaEmbedding: args.matryoshkaEmbedding !== false,
         matryoshkaOptions: args.matryoshkaOptions || undefined,
       }));
+    case 'ask_nemotron': {
+      const { askNemotron } = require('../../scripts/nemotron-infer');
+      // The server's own key pays for this call, so only verified zero-cost Nemotron models may be requested.
+      if (args.model && !/^nvidia\/[A-Za-z0-9._-]+:free$/.test(String(args.model))) {
+        throw new Error('ask_nemotron only accepts free Nemotron models (nvidia/<name>:free). Omit model to use the default.');
+      }
+      return toTextResult(await askNemotron({
+        prompt: args.prompt,
+        send: args.send === true,
+        args: { ...(args.model ? { model: args.model } : {}), ...(args.maxTokens ? { 'max-tokens': args.maxTokens } : {}) },
+      }));
+    }
+    case 'graphrag_traverse':
+    case 'route_workload':
+    case 'trim_context':
+      return toTextResult(await require('../../scripts/agentic-prompt-pipelines').handlePipelineTool(name, args));
     case 'plan_agent_design_governance':
       return toTextResult(buildAgentDesignGovernancePlan(args));
     case 'plan_proactive_agent_eval_guardrails':
@@ -1857,11 +2303,34 @@ async function handleRequest(message) {
     return null;
   }
   if (message.method === 'initialize') {
-    return {
+    const result = {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
       serverInfo: SERVER_INFO,
+      instructions: 'Before the first action of a task, call `retrieve_lessons` once with the task. Apply what fits. Save feedback only when the person gives it. If `retrieve_lessons` is not listed, call `recall` once instead.',
     };
+    // Say which copy is serving, so `doctor` and feedback_stats can name it (field report, 8 Dec 2026).
+    try { require('../../scripts/runtime-copies').recordMcpServerVersion(SERVER_INFO.version); } catch { /* best effort */ }
+    // Old hook runtimes never self-upgrade, so the (usually @latest) MCP server is the one
+    // place that can notice the gap. It starts a detached background refresh (at most once a day,
+    // THUMBGATE_NO_AUTO_UPDATE=1 opts out) and never waits for it. Best-effort.
+    // A Claude Code plugin runs its hooks from its own files, not ~/.thumbgate/runtime, so a leftover older runtime
+    // there says nothing about the hooks, and npm (frozen at 1.93.0) cannot update it anyway (review, 12 Dec 2026:
+    // the plugin told people its hooks ran v1.93.0). Older hooks in settings next to the plugin get their own
+    // session-start line (scripts/plugin-dedupe.js).
+    try {
+      if (require('../../scripts/plugin-install').runningAsPlugin(process.env, path.join(__dirname, '..', '..'))) return result;
+    } catch { /* fall through to the runtime check */ }
+    try {
+      const skewLib = require('../../scripts/check-update');
+      const skew = skewLib.detectSkew({ currentVersion: SERVER_INFO.version });
+      if (skew.skewed) {
+        const update = require('../../scripts/runtime-auto-update').scheduleRuntimeAutoUpdate({ skew });
+        result.instructions = `${result.instructions} ${skewLib.buildSkewNotice(skew.runtimeVersion, skew.currentVersion, { updating: update.started })}`.trim();
+        skewLib.reportSkewOnce({ skew });
+      }
+    } catch { /* never fail initialize */ }
+    return result;
   }
   if (message.method === 'ping') return {};
   if (message.method === 'tools/list') return { tools: getExposedTools() };
@@ -1946,11 +2415,29 @@ function writeNdjsonResponse(id, payload, error = null) {
  * its owner is orphaned. Live owners coexist through per-session locks; only a
  * lock whose PID is no longer running is reclaimed.
  */
+// A session that was killed (not exited) leaves its `.mcp-server-<pid>.lock` behind. Field report, 9 Dec 2026: 240 of
+// them. Delete the ones whose process is gone; a live owner's lock is never touched. Returns how many were removed.
+function sweepDeadSessionLocks(feedbackDir) {
+  let removed = 0;
+  let names = [];
+  try { names = fs.readdirSync(feedbackDir); } catch { return 0; }
+  for (const name of names) {
+    const m = /^\.mcp-server-(\d+)\.lock$/.exec(name);
+    if (!m) continue;
+    const pid = Number(m[1]);
+    if (pid === process.pid) continue;
+    try { process.kill(pid, 0); continue; } catch (err) { if (err && err.code === 'EPERM') continue; }
+    try { fs.unlinkSync(path.join(feedbackDir, name)); removed += 1; } catch { /* already gone */ }
+  }
+  return removed;
+}
+
 function acquireLock() {
   const feedbackDir = getFeedbackPaths().FEEDBACK_DIR;
   const lockFile = path.join(feedbackDir, '.mcp-server.lock');
   try {
     fs.mkdirSync(feedbackDir, { recursive: true });
+    sweepDeadSessionLocks(feedbackDir);
     if (fs.existsSync(lockFile)) {
       const lockData = JSON.parse(fs.readFileSync(lockFile, 'utf8'));
       let isRunning = false;
@@ -2014,6 +2501,9 @@ function registerSessionIdentity() {
     });
     if (finalId && !process.env.THUMBGATE_SESSION_AGENT) {
       process.env.THUMBGATE_SESSION_AGENT = finalId;
+      // This server exported the id (made up, or copied from THUMBGATE_AGENT_ID), so the hook process
+      // cannot see it: scope keying must not use it (see currentScopeSessionId).
+      process.env.THUMBGATE_SESSION_AGENT_GENERATED = '1';
     }
     // MCP tool telemetry (recordMcpToolTrace) attributes via THUMBGATE_AGENT_ID;
     // without this a generated identity would trace as agentId "unknown".
@@ -2029,6 +2519,8 @@ function registerSessionIdentity() {
 function startStdioServer() {
   acquireLock();
   registerSessionIdentity();
+  // MCP-only setups never run session-start hooks: renew a marker-key license token here too.
+  try { require('../../scripts/license-refresh').maybeSpawnLicenseRefresh(); } catch (_) { /* best-effort */ }
 
   process.stdin.resume();
 
@@ -2099,6 +2591,8 @@ function startStdioServer() {
 if (require.main === module) startStdioServer();
 
 module.exports = {
+  LOCAL_ONLY_TOOLS,
+  OPT_IN_TOOLS,
   TOOLS,
   getExposedTools,
   getToolCapability,
@@ -2108,10 +2602,12 @@ module.exports = {
   startStdioServer,
   registerSessionIdentity,
   acquireLock,
+  sweepDeadSessionLocks,
   toCaptureFeedbackTextResult,
   formatCorrectiveActionsReminder,
   buildSuggestFixResponse,
   __test__: {
+    buildRecallResponse,
     PRIVATE_MCP_MODULES,
     PRIVATE_TOOL_MODULE_KEYS,
     PUBLIC_MCP_MODULES,
@@ -2123,5 +2619,6 @@ module.exports = {
     unavailablePrivateMcpFeature,
     callToolInner,
     validateMcpToolOutput,
+    ensureStructuredContent,
   },
 };

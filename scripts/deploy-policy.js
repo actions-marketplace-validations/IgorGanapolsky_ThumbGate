@@ -8,7 +8,10 @@ const SECRET_POLICY = {
   STRIPE_SECRET_KEY: {
     rotatedAtEnv: 'STRIPE_SECRET_KEY_ROTATED_AT',
     warnAgeDays: 30,
+    // Calendar age alone never blocks a deploy (standing rule: rotate only on a
+    // confirmed leak). Past maxAgeDays the check warns instead of failing.
     maxAgeDays: 90,
+    calendarAgeBlocksDeploy: false,
   },
   STRIPE_WEBHOOK_SECRET: {
     rotatedAtEnv: 'STRIPE_WEBHOOK_SECRET_ROTATED_AT',
@@ -16,6 +19,7 @@ const SECRET_POLICY = {
     maxAgeDays: 90,
   },
   RAILWAY_TOKEN: { rotatedAtEnv: 'RAILWAY_TOKEN_ROTATED_AT', maxAgeDays: 90 },
+  RAILWAY_API_TOKEN: { rotatedAtEnv: 'RAILWAY_API_TOKEN_ROTATED_AT', maxAgeDays: 90 },
   GITHUB_MARKETPLACE_WEBHOOK_SECRET: {
     rotatedAtEnv: 'GITHUB_MARKETPLACE_WEBHOOK_SECRET_ROTATED_AT',
     maxAgeDays: 90,
@@ -64,11 +68,17 @@ function resolveEnvValue(name, env = process.env) {
   return '';
 }
 
+const ISO_TIMESTAMP_RE = /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2}))?$/;
+
 function parseTimestamp(value) {
   if (!value || typeof value !== 'string') {
     return null;
   }
-  const parsed = new Date(value);
+  const trimmed = value.trim();
+  if (!ISO_TIMESTAMP_RE.test(trimmed)) {
+    return null;
+  }
+  const parsed = new Date(trimmed);
   if (Number.isNaN(parsed.getTime())) {
     return null;
   }
@@ -122,6 +132,19 @@ function evaluateDeployPolicy(env = process.env, { profiles = ['runtime'], now =
   const requiredVars = collectRequiredItems(selectedProfiles, 'requiredVars');
   const errors = [];
   const warnings = [];
+
+  if (selectedProfiles.includes('deploy')) {
+    if (Object.hasOwn(env, 'RAILWAY_API_TOKEN') && Object.hasOwn(env, 'RAILWAY_TOKEN')) {
+      errors.push({
+        type: 'ambiguous_railway_auth',
+        name: 'RAILWAY_API_TOKEN',
+        message: 'Export only RAILWAY_API_TOKEN or RAILWAY_TOKEN; even an empty project token overrides API authentication',
+      });
+    }
+    if (resolveEnvValue('RAILWAY_API_TOKEN', env)) {
+      requiredSecrets[requiredSecrets.indexOf('RAILWAY_TOKEN')] = 'RAILWAY_API_TOKEN';
+    }
+  }
 
   for (const name of requiredVars) {
     const value = resolveEnvValue(name, env);
@@ -181,7 +204,13 @@ function evaluateDeployPolicy(env = process.env, { profiles = ['runtime'], now =
       continue;
     }
 
-    if (ageDays > policy.maxAgeDays) {
+    if (ageDays > policy.maxAgeDays && policy.calendarAgeBlocksDeploy === false) {
+      warnings.push({
+        type: 'secret_rotation_overdue',
+        name,
+        message: `${name} is past the ${policy.maxAgeDays}d calendar age (${ageDays}d old); deploy not blocked by calendar age alone. Rotate only if a leak is confirmed`,
+      });
+    } else if (ageDays > policy.maxAgeDays) {
       errors.push({
         type: 'stale_secret',
         name,

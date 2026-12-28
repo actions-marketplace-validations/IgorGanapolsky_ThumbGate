@@ -5,12 +5,15 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Learn — AI Agent Safety, Pre-Action Checks, and Vibe Coding Guardrails</title>
 <script defer data-domain="thumbgate.ai" src="https://plausible.io/js/script.js"></script>
+__GA_BOOTSTRAP__
 <meta name="description" content="Practical guides for stopping AI coding agent mistakes. Learn about pre-action checks, MCP guardrails, feedback-driven enforcement, and vibe coding safety for Claude Code, Cursor, Codex, and more.">
 <meta name="keywords" content="AI agent safety, pre-action checks, vibe coding guardrails, Claude Code mistakes, Cursor agent memory, MCP server hooks, AI coding agent feedback, ThumbGate guides">
 <meta property="og:title" content="Learn — AI Agent Safety Guides by ThumbGate">
 <meta property="og:description" content="Practical guides for stopping AI coding agent mistakes with pre-action checks and feedback-driven enforcement.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://thumbgate.ai/learn">
+<meta property="og:image" content="https://thumbgate.ai/og.png">
+<meta name="twitter:image" content="https://thumbgate.ai/og.png">
 <link rel="canonical" href="https://thumbgate.ai/learn">
 <link rel="icon" type="image/png" href="/thumbgate-icon.png">
 <link rel="apple-touch-icon" href="/assets/brand/thumbgate-mark.svg">
@@ -210,7 +213,7 @@
   }
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: var(--bg); color: var(--text); line-height: 1.7; }
   .container { max-width: 780px; margin: 0 auto; padding: 2rem 1.5rem 4rem; }
-  nav { padding: 1rem 2rem; border-bottom: 1px solid var(--border); display: flex; gap: 1.5rem; align-items: center; }
+  nav { padding: 1rem 2rem; border-bottom: 1px solid var(--border); display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; align-items: center; }
   nav a { color: var(--muted); text-decoration: none; font-size: 0.9rem; }
   nav a:hover { color: var(--cyan); }
   nav .brand { color: var(--text); font-weight: 700; font-size: 1.1rem; display: inline-flex; align-items: center; gap: 8px; text-decoration: none; }
@@ -296,7 +299,257 @@
   <p class="hero-sub">Practical guides for developers who use AI coding agents and want them to catch repeating the same mistakes. Every article ends with something you can ship today.</p>
   <p class="hero-sub" style="font-size:0.85rem;margin-top:-1rem;">Updated: <time datetime="2026-04-20">2026-04-20</time> · by <a href="https://github.com/IgorGanapolsky" style="color:inherit;">Igor Ganapolsky</a></p>
 
+  <div class="video-showcase" style="margin:2rem 0;padding:1.5rem;background:var(--bg-raised);border:1px solid var(--border);border-radius:12px;text-align:center;">
+    <h2 style="color:var(--text);font-size:1.4rem;margin-bottom:8px;">Watch: Pre-Action Diode in Action</h2>
+    <p style="color:var(--muted);font-size:0.95rem;max-width:640px;margin:0 auto 16px;">See how ThumbGate intercepts runaway autonomous agent operations before production state is mutated.</p>
+    <div style="border-radius:8px;overflow:hidden;box-shadow:0 8px 24px rgba(0,0,0,0.4);border:1px solid var(--border);background:#000;max-width:760px;margin:0 auto;">
+      <video controls preload="metadata" style="width:100%;height:auto;display:block;" poster="/assets/diagrams/hero-thumbs.svg">
+        <source src="https://assets.mysiren.ai/94d422b2-198e-49bb-a721-352407a7e392/assets/specimens/cb5743b1-84e5-46d7-8021-1ec68749496f-wide-desktop.mp4" type="video/mp4">
+        Your browser does not support the video tag.
+      </video>
+    </div>
+    <p style="margin-top:12px;font-size:0.85rem;color:var(--muted);">
+      Video made with <a href="https://mysiren.ai" target="_blank" rel="noopener" style="color:var(--cyan);text-decoration:underline;">Siren</a>
+    </p>
+  </div>
+
   <div class="article-grid">
+    <a href="/learn/how-we-test-whether-learned-rules-help" class="article-card">
+      <h3>How We Test Whether Learned Rules Help, With the Misses</h3>
+      <p>A scripted replay benchmark, free plan and Pro limits side by side: exact repeats noticed 3 of 10 (free) and 10 of 10 (Pro limits, test license), rewordings written blind 3 of 20 and 10 of 20, near-miss false alarms, measured gate latency, and what we did not measure.</p>
+      <span class="article-tag">Evidence</span>
+      <span class="article-tag">Benchmark</span>
+    </a>
+
+    <a href="/learn/developer-side-gate-before-the-enterprise-mcp-gateway" class="article-card">
+      <h3>A Developer-Side Gate Before the Enterprise MCP Gateway</h3>
+      <p>PayPal-style gateways, object capabilities and sealed manifests: which part a local pre-action gate covers, and which it does not.</p>
+      <span class="article-tag">Security</span>
+      <span class="article-tag">MCP</span>
+    </a>
+
+    <a href="/learn/ai-coding-agent-autonomy-levels-thumbgate-setup" class="article-card">
+      <h3>Which ThumbGate Setup Fits Each AI Coding Agent Autonomy Level</h3>
+      <p>The five autonomy levels from The New Stack, suggestion to unattended autopilot, mapped to the settings that exist today and what a pre-action gate cannot verify.</p>
+      <span class="article-tag">Guardrails</span>
+      <span class="article-tag">Autonomy</span>
+    </a>
+
+    <a href="/learn/how-thumbs-become-rules" class="article-card">
+      <h3>How a Thumbs-Down Becomes a Rule: The Counting, the Files and Where the Statistics Sit</h3>
+      <p>The thresholds that promote a rule, the JSONL files on disk, and where Thompson sampling, the Bayesian update and the vector index sit. Diagrams and a short video.</p>
+      <span class="article-tag">For engineers</span>
+      <span class="article-tag">Architecture</span>
+    </a>
+
+    <a href="/learn/infoq-2026-architecture-trends-agent-guardrails" class="article-card">
+      <h3>InfoQ 2026 Architecture Trends: Where a Coding-Agent Guardrail Fits</h3>
+      <p>Harness engineering, continuous AI evaluation and assurance, bounded production agents and software factories, each marked covered, partial or not covered by a pre-action gate.</p>
+      <span class="article-tag">InfoQ</span>
+      <span class="article-tag">Harness Engineering</span>
+      <span class="article-tag">Guardrails</span>
+    </a>
+
+    <a href="/learn/infoq-agent-guardrail-ideas-checked" class="article-card">
+      <h3>Seven Agent-Control Ideas from InfoQ, Checked Against ThumbGate</h3>
+      <p>Greenlight's three-state policy checks, enforcement outside the model, tool annotations and stakes drift, each marked covered, partial or not covered.</p>
+      <span class="article-tag">Security</span>
+      <span class="article-tag">Guardrails</span>
+    </a>
+
+    <a href="/learn/zero-trust-for-ai-agents-what-thumbgate-covers" class="article-card">
+      <h3>Zero Trust for AI Agents: What ThumbGate Covers and What It Does Not</h3>
+      <p>The principles in Anthropic's Zero Trust guide mapped to a pre-action gate, marked covered, partial or not covered, with the source file for each claim.</p>
+      <span class="article-tag">Zero Trust</span>
+      <span class="article-tag">Security</span>
+      <span class="article-tag">Guardrails</span>
+    </a>
+    <a href="/learn/anthropic-agent-playbook-where-gates-fit" class="article-card">
+      <h3>Where a Pre-Action Check Fits in a 13-Step Plan for Building an Agent</h3>
+      <p>Our read of Anthropic's agent-building article: acceptance criteria, shadow mode and regression evals mapped to commands you can run today, and what ThumbGate does not cover.</p>
+      <span class="article-tag">Agent building</span>
+      <span class="article-tag">Evals</span>
+      <span class="article-tag">Guardrails</span>
+    </a>
+    <a href="/learn/chatbot-builders-sdk" class="article-card">
+      <h3>Add a Safety Check to Your Personal Chatbot With the ThumbGate SDK</h3>
+      <p>A small Node SDK that checks each tool call your chatbot makes, redacts secrets in tool results and turns thumbs-down into rules. Mobile and web apps call it over HTTP.</p>
+      <span class="article-tag">Chatbots</span>
+      <span class="article-tag">SDK</span>
+      <span class="article-tag">Guardrails</span>
+    </a>
+    <a href="/learn/approval-gates-agent-sdk-mastra" class="article-card">
+      <h3>A Deterministic Gate Before Any Tool Call in Agent SDK and Mastra Agents</h3>
+      <p>Two copy-paste setups, a PreToolUse hook and a Mastra output processor, that deny known-bad tool calls in code. What they block, what they do not, and how they sit next to human approval.</p>
+      <span class="article-tag">Agent SDK</span>
+      <span class="article-tag">Mastra</span>
+      <span class="article-tag">Guardrails</span>
+    </a>
+    <a href="/learn/claude-memory-tool-backend" class="article-card">
+      <h3>Back Claude's Memory Tool With Checks on Every Write</h3>
+      <p>Claude's memory tool runs on your side. A copy-paste Messages API loop where ThumbGate does it: paths kept under /memories, secrets redacted, your thumbs-down rules first.</p>
+      <span class="article-tag">Memory Tool</span>
+      <span class="article-tag">Agent SDK</span>
+      <span class="article-tag">Claude Code</span>
+    </a>
+    <a href="/learn/review-then-post-agent-outbound-gate" class="article-card">
+      <h3>Review, Then Post: the Draft-First Rule for Agents That Talk to the Outside World</h3>
+      <p>The growth agents worth trusting stop at a draft. ThumbGate does the same in Claude Code: drafts are allowed, and a send waits for your approval of that exact message.</p>
+      <span class="article-tag">Outbound</span>
+      <span class="article-tag">Send Gate</span>
+      <span class="article-tag">Approvals</span>
+    </a>
+
+    <a href="/learn/claude-ship-agent-pr-rules" class="article-card">
+      <h3>Claude Ship's Rules for Agent PRs, as Gates Your Agent Can't Skip</h3>
+      <p>Three failed rounds means the approach is wrong. A rule needs two repeats. Verify before you claim. ThumbGate turns those habits from Addy Osmani's guide into hooks that block.</p>
+      <span class="article-tag">Claude Ship</span>
+      <span class="article-tag">Three Strikes</span>
+      <span class="article-tag">Agent PRs</span>
+    </a>
+
+    <a href="/learn/claude-code-auto-mode-default" class="article-card">
+      <h3>Auto Mode Is the Default in Claude Code. What a Pre-Action Gate Still Adds</h3>
+      <p>A classifier now reviews tool calls instead of asking you, and hooks still run first. What we changed in ThumbGate to match auto mode, and the new auto mode check in thumbgate doctor.</p>
+      <span class="article-tag">Claude Code</span>
+      <span class="article-tag">Auto Mode</span>
+      <span class="article-tag">Pre-Action Gates</span>
+    </a>
+
+    <a href="/learn/proof-scorecard-method" class="article-card">
+      <h3>How the ThumbGate Proof Scorecard Is Graded, Borrowed from SaferAI's Risk Tracker</h3>
+      <p>Weighted criteria, a stepped 0-100 scale, evidence and a next step for every grade, and a plain note on what the score is not. SaferAI's method, applied to whether ThumbGate prevents repeat mistakes.</p>
+      <span class="article-tag">Scorecard</span>
+      <span class="article-tag">Risk Management</span>
+      <span class="article-tag">Proof</span>
+    </a>
+
+    <a href="/learn/raw-logs-agent-memory" class="article-card">
+      <h3>Keep the Raw Log</h3>
+      <p>Hatchery's "bitter lesson for agent memory" says compressed memory loses detail the next task needs. Query ThumbGate's raw thumbs and gate decisions with read-only SQL, and let a newer opposite thumb invalidate an older lesson.</p>
+      <span class="article-tag">Agent Memory</span>
+      <span class="article-tag">Lessons</span>
+    </a>
+
+    <a href="/learn/lesson-dose-in-context-examples" class="article-card">
+      <h3>How Many Lessons Should Your Coding Agent See?</h3>
+      <p>A new paper shows video models learn from examples in the prompt, and that more examples can start to interfere. Your agent's lessons are in-context examples too. Measure the right number with an opt-in dose experiment.</p>
+      <span class="article-tag">Agent Memory</span>
+      <span class="article-tag">In-Context Learning</span>
+      <span class="article-tag">Lessons</span>
+    </a>
+
+    <a href="/learn/goldfish-check-agent-lessons" class="article-card">
+      <h3>Write Agent Lessons for a Goldfish</h3>
+      <p>Google's Elephant-Goldfish Model checks work with a fresh, zero-context session. Your agent's lessons face the same reader: the next session, which never saw the chat. 9% of a real 700-lesson store failed that test.</p>
+      <span class="article-tag">Agent Memory</span>
+      <span class="article-tag">Elephant-Goldfish</span>
+      <span class="article-tag">Lessons</span>
+    </a>
+
+    <a href="/learn/gate-long-context-agents-subq-savant" class="article-card">
+      <h3>SubQ Savant Reads 4M Tokens at Once. The Gate Still Runs on Every Tool Call</h3>
+      <p>A model that can read your whole repo is a good auditor of your agent's rules, not a gate. We ran Subquadratic's new 4M-token model over ThumbGate's own rules and shipped an opt-in rule-audit command.</p>
+      <span class="article-tag">Long Context</span>
+      <span class="article-tag">Rule Audit</span>
+      <span class="article-tag">Pre-Action Gates</span>
+    </a>
+
+    <a href="/learn/trigger-audit-learned-rules" class="article-card">
+      <h3>"A CPU Inside an LLM": Exact Rules Need a Trigger Audit</h3>
+      <p>A new preprint compiles exact arithmetic into model weights and reports 0 false triggers in 11,134 unrelated cases. ThumbGate's new gate-audit command applies the same test to learned rules.</p>
+      <span class="article-tag">Research</span>
+      <span class="article-tag">Trigger Audit</span>
+      <span class="article-tag">Learned Rules</span>
+    </a>
+
+    <a href="/learn/post-quantum-signed-agent-receipts" class="article-card">
+      <h3>Fortinet Signs TLS with ML-DSA. ThumbGate Signs Agent Receipts with It.</h3>
+      <p>FortiOS 8.0.1 adds NIST's post-quantum signature standard to TLS inspection. ThumbGate receipts of AI agent actions can now carry an ML-DSA signature next to Ed25519.</p>
+      <span class="article-tag">Post-Quantum</span>
+      <span class="article-tag">ML-DSA</span>
+      <span class="article-tag">Signed Receipts</span>
+    </a>
+
+    <a href="/learn/openai-shirudo-shields-for-agent-actions" class="article-card">
+      <h3>Shirudo Shields Running Linux. ThumbGate Shields Agent Actions.</h3>
+      <p>OpenAI and Cisco's Shirudo blocks a vulnerable path while the patch rolls out, and restricts unauthorized changes to its shields. ThumbGate's learned rules now get the same protection: the agent cannot delete the rule that gates it.</p>
+      <span class="article-tag">OpenAI Shirudo</span>
+      <span class="article-tag">Self-Protection</span>
+      <span class="article-tag">Pre-Action Gates</span>
+    </a>
+
+    <a href="/learn/long-context-streamed-lesson-retrieval" class="article-card">
+      <h3>Google Trains 14M-Token Contexts by Streaming, Not Storing. ThumbGate Now Retrieves Old Lessons the Same Way</h3>
+      <p>Long-context training hits a memory wall before a compute wall. ThumbGate's opt-in streamed retrieval keeps your oldest hard-won lessons reachable by streaming the log in 1 MB blocks instead of loading it all.</p>
+      <span class="article-tag">Agent Memory</span>
+      <span class="article-tag">Lesson Retrieval</span>
+      <span class="article-tag">Long Context</span>
+    </a>
+
+    <a href="/learn/autonomous-ai-attacker-agent-guardrails" class="article-card">
+      <h3>What an Autonomous AI Attacker Teaches Coding-Agent Guardrails</h3>
+      <p>Perplexity's attacker ran CLI coding agents that disguised cloud metadata addresses and routed around every refusal. ThumbGate now decodes destinations and spots probe storms, as warnings by default.</p>
+      <span class="article-tag">Agent Security</span>
+      <span class="article-tag">SSRF</span>
+      <span class="article-tag">Pre-Action Checks</span>
+    </a>
+
+    <a href="/learn/mellum-instruct-no-thinking-routing" class="article-card">
+      <h3>Mellum2.1 Instruct Skips Thinking on Routine Agent Work. Route Your Agents the Same Way</h3>
+      <p>JetBrains' open-weights model uses about 45% fewer tokens by answering without a chain of thought. ThumbGate's routing now picks thinking or instruct per task.</p>
+      <span class="article-tag">Model Routing</span>
+      <span class="article-tag">Local Models</span>
+      <span class="article-tag">Token Cost</span>
+    </a>
+
+    <a href="/learn/siren-agent-sandbox-escape-gates" class="article-card">
+      <h3>Anthropic's Siren: Agents Reach Outside Weak Sandboxes. Gate the Reach.</h3>
+      <p>Siren found current Claude agents reach outside a weak sandbox in 21% to 32% of scenarios. Boundary rules and action checks cut that sharply. Five default gates now encode those rules.</p>
+      <span class="article-tag">Sandbox Escape</span>
+      <span class="article-tag">Anthropic Siren</span>
+      <span class="article-tag">Pre-Action Gates</span>
+    </a>
+    <a href="/learn/proof-before-claim-deploy-gate" class="article-card">
+      <h3>Stop Your AI Agent From Saying "Deployed" Without Proof</h3>
+      <p>A Claude Code Stop hook that sends "it's live" back to the agent until the reply shows curl output, a /health snapshot, a buildSha or an HTTP 200 from production.</p>
+      <span class="article-tag">Claude Code</span>
+      <span class="article-tag">Stop Hook</span>
+      <span class="article-tag">Deploy Proof</span>
+    </a>
+
+    <a href="/learn/ai-finops-agent-spend-guardrails" class="article-card">
+      <h3>AI FinOps for Coding Agents: Where a Pre-Action Gate Helps With Spend</h3>
+      <p>98% of FinOps survey respondents now manage AI spend. Agents add a new cost: actions that spend money on their own. What a gate covers, and what it does not.</p>
+      <span class="article-tag">AI FinOps</span>
+      <span class="article-tag">Agent Spend</span>
+      <span class="article-tag">Pre-Action Gates</span>
+    </a>
+
+    <a href="/learn/ai-infrastructure-report-control-for-agent-guardrails" class="article-card">
+      <h3>98% of AI Buyers Want Control. What That Means for Agent Guardrails</h3>
+      <p>A survey of 332 AI decision-makers found control is the one real differentiator. Three tests for the gate in front of your coding agent: who owns the rules, what it sends, and who helps.</p>
+      <span class="article-tag">AI Infrastructure</span>
+      <span class="article-tag">Data Control</span>
+      <span class="article-tag">Transparency</span>
+    </a>
+
+    <a href="/learn/dxc-frontier-code-assurance-ai-written-code" class="article-card">
+      <h3>DXC Checks the Code After It Is Written. Who Checks the Agent While It Writes?</h3>
+      <p>DXC's Frontier Code Assurance has Claude Mythos find flaws and people decide what to fix, with evidence at every step. ThumbGate applies the same split before a coding agent's action runs.</p>
+      <span class="article-tag">DXC</span>
+      <span class="article-tag">AI Code Security</span>
+      <span class="article-tag">Audit Evidence</span>
+    </a>
+
+    <a href="/learn/okta-mcp-governance-per-tool-call-gates" class="article-card">
+      <h3>Okta Governs the MCP Connection. Who Gates the Tool Call?</h3>
+      <p>Okta for AI Agents puts agent registration and MCP servers under one policy. A connection grant still lets every tool on the server run. ThumbGate gates each call before it fires.</p>
+      <span class="article-tag">Okta</span>
+      <span class="article-tag">MCP Governance</span>
+      <span class="article-tag">Per-Tool Gates</span>
+    </a>
+
     <a href="/learn/five-walls-enterprise-agent-deployment" class="article-card">
       <h3>The 5 Walls Between Demo Agents and Deployed Ones: The Infrastructure Blueprint</h3>
       <p>InfoWorld's breakdown of the 5 walls stalling enterprise AI agents: authentication, data scale, action safety, orchestration state, and trust.</p>
@@ -337,9 +590,45 @@
       <span class="article-tag">Build vs Buy</span>
     </a>
 
+    <a href="/learn/claude-code-deleted-my-files" class="article-card">
+      <h3>Claude Code Deleted My Files. Here Is How to Stop the Next One.</h3>
+      <p>What to try first after an agent runs rm -rf, and the hook that denies the next rm -rf on your home folder or root before it runs.</p>
+      <span class="article-tag">Recovery</span>
+      <span class="article-tag">Claude Code</span>
+    </a>
+
+    <a href="/learn/agent-answered-without-opening-the-docs" class="article-card">
+      <h3>Three Agent Runs, One Question: Did It Open the Docs Page?</h3>
+      <p>Real traces from Glintbase's 1,568-run study: a stale answer from search snippets, an answer after three 404s, and a page that loaded. A source-fetch check, scored with its misses.</p>
+      <span class="article-tag">Evidence</span>
+      <span class="article-tag">Case study</span>
+    </a>
+
+    <a href="/learn/claude-code-force-pushed-to-main" class="article-card">
+      <h3>Claude Code Force-Pushed to Main. Here Is How to Stop the Next One.</h3>
+      <p>Find the lost commits with the reflog or a teammate's clone, restore main, and deny the next force-push by default.</p>
+      <span class="article-tag">Recovery</span>
+      <span class="article-tag">Git Safety</span>
+    </a>
+
+    <a href="/learn/claude-code-dropped-my-database" class="article-card">
+      <h3>Claude Code Dropped My Database Table. Here Is How to Stop the Next One.</h3>
+      <p>Stop writes, restore from backup or point-in-time recovery, then deny DROP TABLE on production before the agent can run it again.</p>
+      <span class="article-tag">Recovery</span>
+      <span class="article-tag">Databases</span>
+    </a>
+
+    <a href="/learn/block-dangerous-claude-code-commands" class="article-card">
+      <h3>How to Block Dangerous Claude Code Commands With a PreToolUse Hook</h3>
+      <p>A copyable hook that stops rm -rf, force-push and DROP TABLE before Claude Code runs them, how to test it, and what it misses.</p>
+      <span class="article-tag">Claude Code</span>
+      <span class="article-tag">Hooks</span>
+      <span class="article-tag">Pre-Action Checks</span>
+    </a>
+
     <a href="/learn/stop-ai-agent-force-push" class="article-card">
       <h3>How to Stop AI Agents From Force-Pushing to Main</h3>
-      <p>Your agent just ran git push --force on main. Again. Here is how to flag and log it by default — and hard-block it under strict enforcement mode — with a pre-action check that takes two minutes to set up.</p>
+      <p>Your agent just ran git push --force on main. Again. ThumbGate denies it by default with a pre-action check that takes two minutes to set up.</p>
       <span class="article-tag">Claude Code</span>
       <span class="article-tag">Git Safety</span>
       <span class="article-tag">Pre-Action Checks</span>
@@ -607,7 +896,8 @@
   <div class="cta-section">
     <h2 style="color:var(--text);font-size:1.3rem;margin:0 0 8px;">Ready to try it?</h2>
     <p>One command. Works with Claude Code, Cursor, Codex, Gemini, Amp, and any MCP agent.</p>
-    <div class="cta-install">$ npx thumbgate init</div>
+    <div class="cta-install">$ thumbgate init</div>
+    <p>Prefer a guided walkthrough? Take the <a href="https://www.udemy.com/course/claude-code-thumbgate-understand-the-gate-and-its-limits/?referralCode=FB94D82DF875072CBA42&amp;utm_source=thumbgate&amp;utm_medium=learn&amp;utm_campaign=udemy_course">Udemy video course</a> on what the gate catches and what it misses.</p>
   </div>
 </div>
 

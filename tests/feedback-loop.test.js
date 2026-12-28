@@ -59,9 +59,13 @@ test('anonymous feedback telemetry strips trailing origin slashes and uses a UUI
   const statuslineMeta = require('../scripts/statusline-meta');
   const savedOrigin = process.env.THUMBGATE_PUBLIC_APP_ORIGIN;
   process.env.THUMBGATE_PUBLIC_APP_ORIGIN = 'https://telemetry.example.test///';
+  const savedOptIn = process.env.THUMBGATE_TELEMETRY;
+  process.env.THUMBGATE_TELEMETRY = '1'; // pings are opt-in
   t.after(() => {
     if (savedOrigin === undefined) delete process.env.THUMBGATE_PUBLIC_APP_ORIGIN;
     else process.env.THUMBGATE_PUBLIC_APP_ORIGIN = savedOrigin;
+    if (savedOptIn === undefined) delete process.env.THUMBGATE_TELEMETRY;
+    else process.env.THUMBGATE_TELEMETRY = savedOptIn;
   });
 
   t.mock.method(cliTelemetry, 'getInstallId', () => null);
@@ -87,6 +91,12 @@ test('anonymous feedback telemetry strips trailing origin slashes and uses a UUI
 test('anonymous feedback telemetry falls back safely when metadata helpers fail', async (t) => {
   const cliTelemetry = require('../scripts/cli-telemetry');
   const statuslineMeta = require('../scripts/statusline-meta');
+  const savedOptIn = process.env.THUMBGATE_TELEMETRY;
+  process.env.THUMBGATE_TELEMETRY = '1'; // pings are opt-in
+  t.after(() => {
+    if (savedOptIn === undefined) delete process.env.THUMBGATE_TELEMETRY;
+    else process.env.THUMBGATE_TELEMETRY = savedOptIn;
+  });
   t.mock.method(cliTelemetry, 'getInstallId', () => {
     throw new Error('install id unavailable');
   });
@@ -1211,7 +1221,9 @@ test('inferLessonFromConversation: extracts file paths and error patterns', () =
 
 test('captureFeedback: conversationWindow enriches context and is stored', () => {
   const tmpDir = makeTmpDir();
-  process.env.THUMBGATE_DATA_DIR = tmpDir;
+  const savedFeedbackDir = process.env.THUMBGATE_FEEDBACK_DIR;
+  // THUMBGATE_DATA_DIR no longer steers the feedback store; without this the capture lands in the repo's .thumbgate.
+  process.env.THUMBGATE_FEEDBACK_DIR = tmpDir;
 
   const window = [
     { role: 'user', content: 'Fix the cart total calculation' },
@@ -1236,6 +1248,7 @@ test('captureFeedback: conversationWindow enriches context and is stored', () =>
     assert.ok(result.feedbackEvent.conversationWindow[0].content.length <= 500);
   }
 
-  delete process.env.THUMBGATE_DATA_DIR;
+  if (savedFeedbackDir === undefined) delete process.env.THUMBGATE_FEEDBACK_DIR;
+  else process.env.THUMBGATE_FEEDBACK_DIR = savedFeedbackDir;
   fs.rmSync(tmpDir, { recursive: true, force: true });
 });

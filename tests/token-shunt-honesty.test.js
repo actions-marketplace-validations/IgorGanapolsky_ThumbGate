@@ -16,6 +16,7 @@ const {
   evaluatePreToolUse,
   detectCloneAttempt,
   buildTokenShuntHonestyReport,
+  resolveUserPath,
 } = require('../scripts/token-shunt-honesty');
 
 const SCRIPT = path.resolve(__dirname, '..', 'scripts', 'token-shunt-honesty.js');
@@ -41,14 +42,50 @@ test('bare cat of a large file is blocked; piped grep is allowed', () => {
   assert.equal(evaluateBashRead({ command: 'cat huge.js', lineCount: 800 }).ok, false);
   assert.equal(evaluateBashRead({ command: 'cat huge.js | grep foo', lineCount: 800 }).ok, true);
   assert.equal(evaluateBashRead({ command: '/bin/cat huge.js', lineCount: 800 }).ok, false);
-  assert.equal(evaluateBashRead({ command: 'head -n 800 huge.js' }).ok, false);
+  assert.equal(evaluateBashRead({ command: 'head -n 800 huge.js', lineCount: 800 }).ok, false);
   assert.equal(evaluateBashRead({ command: 'head -n 80 huge.js' }).ok, true);
 });
 
-test('bash without --lines does not invent a large size', () => {
+test('bash without --lines does not invent a large size (warns, never denies)', () => {
   const d = evaluateBashRead({ command: 'cat missing-file-xyz.js' });
-  assert.equal(d.ok, false);
+  assert.equal(d.ok, true);
   assert.equal(d.id, 'unknown_size');
+  assert.equal(d.action, 'warn_unknown_size');
+  // A later bulk stage in the same compound command is still checked.
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'shunt-'));
+  fs.writeFileSync(path.join(tmp, 'big.txt'), 'x\n'.repeat(900));
+  const both = evaluateBashRead({ command: 'cat missing-file-xyz.js && cat big.txt', cwd: tmp });
+  assert.equal(both.ok, false);
+  assert.equal(both.id, 'bare_bulk_cat');
+});
+
+test('head/tail short form -N counts as bounded', () => {
+  assert.equal(evaluateBashRead({ command: 'head -60 huge.js', lineCount: 800 }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'tail -60 huge.js', lineCount: 800 }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'head -n60 huge.js', lineCount: 800 }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'head -800 huge.js', lineCount: 800 }).ok, false);
+});
+
+test('~ and $HOME paths are expanded before sizing the file', () => {
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'shunt-home-'));
+  const prev = process.env.HOME;
+  process.env.HOME = home;
+  try {
+    fs.mkdirSync(path.join(home, 'docs'));
+    fs.writeFileSync(path.join(home, 'docs', 'big.md'), 'x\n'.repeat(900));
+    fs.writeFileSync(path.join(home, 'docs', 'small.md'), 'x\n'.repeat(10));
+    const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), 'shunt-cwd-'));
+    assert.equal(resolveUserPath('~/docs/big.md', elsewhere), path.join(home, 'docs', 'big.md'));
+    // Repro from 2026-11-30: head -60 ~/… was denied as unreadable/unbounded.
+    assert.equal(evaluateBashRead({ command: 'head -60 ~/docs/big.md', cwd: elsewhere }).ok, true);
+    assert.equal(evaluateBashRead({ command: 'cat ~/docs/small.md', cwd: elsewhere }).id, 'allow_bash');
+    assert.equal(evaluateBashRead({ command: 'cat ~/docs/big.md', cwd: elsewhere }).id, 'bare_bulk_cat');
+    assert.equal(evaluateBashRead({ command: 'cat $HOME/docs/big.md', cwd: elsewhere }).id, 'bare_bulk_cat');
+    const read = evaluatePreToolUse({ toolName: 'Read', toolInput: { file_path: '~/docs/big.md' }, cwd: elsewhere });
+    assert.equal(read.id, 'untargeted_bulk_read');
+  } finally {
+    if (prev === undefined) delete process.env.HOME; else process.env.HOME = prev;
+  }
 });
 
 test('architecture is not delegated to Flash/Portal', () => {
@@ -166,4 +203,41 @@ test('skill is a six-block compare-not-clone pack', () => {
   assert.match(skill, /Gold:/);
   assert.match(skill, /shunt@portal/i);
   assert.match(skill, /Do NOT install/i);
+});
+
+test('2026-11-30 user report: writes, relative paths and head counts are not bulk reads', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shunt-rel-'));
+  fs.mkdirSync(path.join(dir, 'sub'));
+  fs.writeFileSync(path.join(dir, 'sub', 'big.log'), 'x\n'.repeat(900));
+  fs.writeFileSync(path.join(dir, 'small.txt'), 'x\n'.repeat(20));
+  const big = path.join(dir, 'sub', 'big.log');
+  // Heredoc writes and appends are writes, even onto a large file.
+  assert.equal(evaluateBashRead({ command: `cat > ${big} <<'EOF'\ncat ${big}\nhead -n 900 ${big}\nEOF`, cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: `cat >> ${big}`, cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: `cat <<EOF >> sub/big.log\nhello\nEOF`, cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: `cat ${big} > copy.log`, cwd: dir }).ok, true);
+  // head/tail without a count print 10 lines.
+  assert.equal(evaluateBashRead({ command: 'head sub/big.log', cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'tail sub/big.log', cwd: dir }).ok, true);
+  // Signed counts print nearly the whole file.
+  assert.equal(evaluateBashRead({ command: 'tail -n +1 sub/big.log', cwd: dir }).ok, false);
+  assert.equal(evaluateBashRead({ command: 'head -n -1 sub/big.log', cwd: dir }).ok, false);
+  // head -N above the slice is fine when the file is small or the input is a pipe.
+  assert.equal(evaluateBashRead({ command: 'head -n 500 small.txt', cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'git log --oneline | head -500', cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'git log HEAD -5', cwd: dir }).id, 'allow_bash');
+  // Relative paths resolve against the working folder, following cd.
+  assert.equal(evaluateBashRead({ command: 'cat sub/big.log', cwd: dir }).ok, false);
+  assert.equal(evaluateBashRead({ command: 'cd sub && cat big.log', cwd: dir }).ok, false);
+  assert.equal(evaluateBashRead({ command: 'cd sub && cat ../small.txt', cwd: dir }).ok, true);
+  assert.equal(evaluateBashRead({ command: 'head -n 900 sub/big.log', cwd: dir }).ok, false);
+  assert.equal(evaluateBashRead({ command: 'head -n 20 sub/big.log 2>/dev/null', cwd: dir }).ok, true);
+});
+
+test('2026-11-30 field report: cat on a wildcard filename never blocks', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'shunt-glob-'));
+  fs.writeFileSync(path.join(dir, 'a.log'), 'x\n'.repeat(900));
+  for (const command of ['cat *.log', 'cat logs/*.md', 'cat a.*', 'cat ./[ab].log']) {
+    assert.equal(evaluateBashRead({ command, cwd: dir }).ok, true, command);
+  }
 });

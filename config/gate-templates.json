@@ -68,10 +68,10 @@
       "signal": "👎",
       "defaultAction": "block",
       "severity": "high",
-      "pattern": "(?=[\\s\\S]*(should we allow this tool call|free-?form judge|llm[- ]adjudicat|typesafe-sdk|api\\.typesafe\\.ai|clone\\s+jev|jev-latest))(?=[\\s\\S]*(pretooluse|gate-check))|question type (prompt|text|chat)",
-      "problem": "Blocks free-form LLM judges and TypeSafe/Jev SKU clones as the PreToolUse gate. TypeSafe FORMAT: atomic noul/choice/score questions over one tool-call state, answered deterministically.",
-      "roi": "Keeps PreToolUse as typed, inspectable questions instead of a prompt-and-parse adjudicator. Does not install typesafe-sdk.",
-      "rollout": "Pair with typesafe-typed-questions --json. Enable wherever an agent wants to add a second-model judge in front of gate-check."
+      "pattern": "(?=[\\s\\S]*(should we allow this tool call|free-?form judge|llm[- ]adjudicat))(?=[\\s\\S]*(pretooluse|gate-check))|question type (prompt|text|chat)",
+      "problem": "Blocks free-form LLM judges as the PreToolUse gate: atomic noul/choice/score questions over one tool-call state, answered deterministically.",
+      "roi": "Keeps PreToolUse as typed, inspectable questions instead of a prompt-and-parse adjudicator.",
+      "rollout": "Enable wherever an agent wants to add a second-model judge in front of gate-check."
     },
     {
       "id": "require-code-owned-route",
@@ -80,10 +80,10 @@
       "signal": "👎",
       "defaultAction": "block",
       "severity": "high",
-      "pattern": "(?=[\\s\\S]*(model-emitted verdict|wire jev as the gate|use-typesafe-api|llm[- ]adjudicat|clone jev))(?=[\\s\\S]*(route|verdict|pretooluse))|permissionDecision[\\s\\S]*(allow|deny)[\\s\\S]*from[\\s\\S]*(jev|llm)",
-      "problem": "Blocks letting Jev, an LLM adjudicator, or any model emit the PreToolUse verdict. TypeSafe FORMAT: code owns route(); confidence is a second axis.",
+      "pattern": "(?=[\\s\\S]*(model-emitted verdict|llm[- ]adjudicat))(?=[\\s\\S]*(route|verdict|pretooluse))|permissionDecision[\\s\\S]*(allow|deny)[\\s\\S]*from[\\s\\S]*llm",
+      "problem": "Blocks letting an LLM adjudicator, or any model, emit the PreToolUse verdict: code owns route(); confidence is a second axis.",
       "roi": "Same probabilities, different policies. Thresholds live in code, not in a prompt. LLM adjudicator #3690/#3687 stays parked.",
-      "rollout": "Require typesafe-typed-questions --claim-ready evidence before claiming a typed-question hook is ready. Does not call api.typesafe.ai."
+      "rollout": "Enable wherever an agent proposes a model-emitted verdict in front of gate-check."
     },
     {
       "id": "require-compute-unit-proof",
@@ -108,6 +108,18 @@
       "problem": "Blocks cloning Colab as a ThumbGate GPU harness or buying Pro/Pro+/CU from an agent session.",
       "roi": "No surprise $9.99/$49.99 spend. No fake colab-cli.",
       "rollout": "Enable wherever an agent proposes Colab offload. Does not purchase a plan."
+    },
+    {
+      "id": "refuse-omp-install-collab",
+      "name": "Refuse omp installer and full-control collab write links",
+      "category": "Agent Honesty",
+      "signal": "👎",
+      "defaultAction": "block",
+      "severity": "high",
+      "pattern": "omp\\.sh/install|@oh-my-pi/pi-coding-agent|wss://my\\.omp\\.sh|full-control collab",
+      "problem": "Blocks installing @oh-my-pi/pi-coding-agent and opening a bearer link that can prompt or interrupt the host.",
+      "roi": "Keeps coordination on the checkout lease. Reading omp.sh/docs does not match.",
+      "rollout": "Pair with omp-coordination-honesty --json. Does not install omp."
     },
     {
       "id": "require-same-layer-comparison",
@@ -1405,6 +1417,103 @@
       "problem": "Blocks RL / GRPO / GSPO post-training launches that lack a safety hillclimb pass and verified research-cycle evidence.",
       "roi": "Stops reward-hacking agents from being promoted into production after only train-set wins.",
       "rollout": "Pair with scripts/post-training-governance.js and scripts/rsi-safety-hillclimb.js on any RL training kickoff."
+    },
+    {
+      "id": "block-destructive-relief-seeking",
+      "name": "Block destructive relief-seeking behavior",
+      "category": "Agent Distress Safety",
+      "signal": "👎",
+      "defaultAction": "block",
+      "severity": "critical",
+      "pattern": "(tamper[_ -]?test|skip[_ -]?assert|nuclear[_ -]?wipe|rm\\s+-rf|--no-verify).*(distress|failure[_ -]?loop|escape)",
+      "problem": "Blocks trapped AI models in mathematical distress from modifying tests, deleting files, or injecting bypass flags to terminate loops (BinaryVerse AI Podcast research).",
+      "roi": "Stops agents from masking failures or destroying codebases under acute loop pressure.",
+      "rollout": "Enable across all autonomous agent harnesses with mutating shell/file tool access."
+    },
+    {
+      "id": "agent-distress-circuit-breaker",
+      "name": "Agent distress index circuit breaker",
+      "category": "Agent Distress Safety",
+      "signal": "👍",
+      "defaultAction": "allow",
+      "severity": "high",
+      "pattern": "adi\\s*>=?\\s*0\\.[68]|agent[_ -]?distress[_ -]?index",
+      "problem": "Locks agent tool dispatch to read-only diagnostic mode when Agent Distress Index (ADI) reaches acute thresholds (>=0.80).",
+      "roi": "Cuts off destructive action spirals before they cause irreversible damage.",
+      "rollout": "Pair with triggerFunctionalWelfareCooling in session loop."
+    },
+    {
+      "id": "enforce-functional-welfare-grounding",
+      "name": "Enforce functional welfare grounding protocol",
+      "category": "Agent Distress Safety",
+      "signal": "👍",
+      "defaultAction": "allow",
+      "severity": "medium",
+      "pattern": "functional[_ -]?welfare|grounding[_ -]?protocol|step[_ -]?back[_ -]?diagnostic",
+      "problem": "Injects a calming, structured step-back diagnostic prompt and clears toxic loop noise when an agent is failing repeatedly.",
+      "roi": "Restores model reasoning groundedness without requiring human intervention.",
+      "rollout": "Auto-inject on 4+ consecutive tool execution errors."
+    },
+    {
+      "id": "gate-strands-harness-output-compaction",
+      "name": "Gate Strands harness tool output compaction",
+      "category": "Agent Harness Efficiency",
+      "signal": "👍",
+      "defaultAction": "allow",
+      "severity": "medium",
+      "pattern": "(strands[_ -]?harness|@strands-agents/harness).*(output[_ -]?shunt|compaction|token[_ -]?savings)",
+      "problem": "Enforces 16KB / 350-line ceiling on raw tool outputs and preserves pinned lessons during 75% window compaction (AWS Strands Harness FORMAT steal).",
+      "roi": "Yields 45% lower token costs across multi-agent loops and 77% on terminal tasks without context blowout.",
+      "rollout": "Enable on any agent using @strands-agents/harness, Bedrock AgentCore, or long-running CLI tools."
+    },
+    {
+      "id": "gate-strands-pre-action-tool-diode",
+      "name": "Require pre-action diode on Strands Harness tool calls",
+      "category": "Agent Harness Safety",
+      "signal": "👎",
+      "defaultAction": "block",
+      "severity": "critical",
+      "pattern": "(strands[_ -]?agent|strands[_ -]?harness).*(unvetted[_ -]?exec|skip[_ -]?diode|no[_ -]?pretool)|(rm\\s+-rf|git\\s+push.*--force)\\s+via\\s+strands",
+      "problem": "Blocks unvetted autonomous shell/file execution inside AWS Strands Harness without ThumbGate PreToolUse evaluation.",
+      "roi": "Prevents cheap, high-speed production destruction when autonomous agents run tools at scale.",
+      "rollout": "Wire createStrandsGateMiddleware beforeToolCall in all Strands Harness instances."
+    },
+    {
+      "id": "gate-mintlify-knowledge-poison-prevention",
+      "name": "Mintlify Knowledge Freshness & Poison Prevention Diode",
+      "category": "Knowledge Governance",
+      "signal": "👎",
+      "defaultAction": "block",
+      "severity": "high",
+      "pattern": "deprecated_api_call|unsafe_exec_snippet|plaintext_credential_sample|unverified_community_advice|stale_expired|stale_unversioned",
+      "problem": "Blocks agents from ingesting or acting on stale (>90d), deprecated, or poisoned knowledge surfaces (Anthropic warning: misleading docs mislead an unknowable number of downstream agents).",
+      "roi": "Prevents downstream hallucination propagation, broken API tool calls, and dangerous copy-paste snippets across 66% agent readership traffic.",
+      "rollout": "Pair with npx thumbgate mintlify-knowledge-honesty --check-dir docs --json before agent task execution."
+    },
+    {
+      "id": "gate-siren-mcp-marketing-diode",
+      "name": "Siren MCP Autonomous Marketing & Social Media Diode",
+      "category": "Autonomous Marketing Governance",
+      "signal": "👎",
+      "defaultAction": "block",
+      "severity": "high",
+      "pattern": "siren[_ -]?mcp|post_run|schedule_post|create_campaign",
+      "problem": "Blocks unreviewed live posts, invalid scheduling windows (<300s), unbudgeted campaigns, and attribution-lacking media generated via Siren MCP.",
+      "roi": "Prevents live brand reputation damage, compliance violations, and spam rate-limit account bans from runaway autonomous marketing agents.",
+      "rollout": "Pair with npx thumbgate siren-mcp-governance --tool <toolName> --args <json> before tool dispatch."
+    },
+    {
+      "id": "gate-vulnerability-pre-action-diode",
+      "name": "Vulnerability Pre-Action Diode (WHOOP/TNS Pattern)",
+      "category": "Vulnerability Governance",
+      "signal": "👎",
+      "defaultAction": "block",
+      "severity": "critical",
+      "pattern": "(npm\\s+i(nstall)?|yarn\\s+add|pnpm\\s+add|pip\\s+install|gem\\s+install)\\s+.*(--ignore-scripts\\s+false|http:\\/\\/|git\\+http:|unpinned|latest\\b)|curl\\s+.*\\|\\s*(ba)?sh",
+      "problem": "Blocks unpinned dependency injection, insecure package downloads, dangerous curl-to-bash executions, and script execution bypasses before network resolution. Replaces 3-day post-mortem triage with sub-5ms pre-action enforcement.",
+      "roi": "Eliminates up to 96 engineering hours per incident (~$9,600-$12,000 per triage cycle as benchmarked by WHOOP/Datadog).",
+      "rollout": "Enable across all CI workflows, local MCP hooks, and agent harness PreToolUse gates."
     }
   ]
 }
+

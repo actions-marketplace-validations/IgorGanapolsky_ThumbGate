@@ -8,7 +8,7 @@ const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'thumbgate-cli-'));
 process.env.THUMBGATE_FEEDBACK_DIR = tmpDir;
 
 const { processInlineFeedback, formatCliOutput } = require('../scripts/cli-feedback');
-const { getStatusbarLessonData, createLesson } = require('../scripts/lesson-inference');
+const { createLesson } = require('../scripts/lesson-inference');
 
 test.after(() => { fs.rmSync(tmpDir, { recursive: true, force: true }); });
 
@@ -124,7 +124,7 @@ test('statusline-lesson.js outputs valid JSON', () => {
   const parsed = JSON.parse(result);
   assert.equal(parsed.hasLesson, true);
   assert.ok(parsed.text.includes('Deploy health check'));
-  assert.match(parsed.label, /^Latest mistake \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
+  assert.match(parsed.label, /^Latest mistake [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/);
   assert.match(parsed.link, /\/lessons#lesson_/);
 });
 
@@ -141,7 +141,7 @@ test('statusline-lesson.js falls back to the latest success when no mistakes exi
     });
     const parsed = JSON.parse(result);
     assert.equal(parsed.hasLesson, true);
-    assert.match(parsed.label, /^Latest success \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}:\d{2}$/);
+    assert.match(parsed.label, /^Latest success [A-Z][a-z]{2} \d{1,2}, \d{1,2}:\d{2} [AP]M$/);
     assert.ok(parsed.text.includes('Deploy health check passed'));
   } finally {
     if (previousFeedbackDir === undefined) {
@@ -175,4 +175,79 @@ test('statusline.sh shows Control Tower alerts', () => {
   assert.ok(sh.includes('SLO_V'));
   assert.ok(sh.includes('AT_RISK'));
   assert.ok(sh.includes('ANOMALIES'));
+});
+
+// === getStatuslineMeta tier detection ===
+const { getStatuslineMeta } = require('../scripts/statusline-meta');
+const crypto = require('node:crypto');
+const { issueLicense } = require('../scripts/entitlement');
+
+test('getStatuslineMeta returns Free when operator.json with tg_op_... exists alone', () => {
+  const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-statusline-free-'));
+  try {
+    const opDir = path.join(testHome, '.config', 'thumbgate');
+    fs.mkdirSync(opDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(opDir, 'operator.json'),
+      JSON.stringify({ operatorKey: `tg_op_${'a'.repeat(40)}` })
+    );
+
+    const meta = getStatuslineMeta({ homeDir: testHome, env: {} });
+    assert.equal(meta.tier, 'Free', 'operator credential alone must not map to Enterprise');
+  } finally {
+    fs.rmSync(testHome, { recursive: true, force: true });
+  }
+});
+
+test('getStatuslineMeta returns Pro when operator.json exists alongside Pro license', () => {
+  const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-statusline-pro-'));
+  try {
+    const opDir = path.join(testHome, '.config', 'thumbgate');
+    fs.mkdirSync(opDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(opDir, 'operator.json'),
+      JSON.stringify({ operatorKey: `tg_op_${'a'.repeat(40)}` })
+    );
+
+    const licDir = path.join(testHome, '.thumbgate');
+    fs.mkdirSync(licDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(licDir, 'license.json'),
+      JSON.stringify({ key: `tg_pro_${'b'.repeat(32)}` })
+    );
+
+    const meta = getStatuslineMeta({ homeDir: testHome, env: {} });
+    assert.equal(meta.tier, 'Pro', 'operator credential + Pro license must return Pro');
+  } finally {
+    fs.rmSync(testHome, { recursive: true, force: true });
+  }
+});
+
+test('getStatuslineMeta returns Enterprise when THUMBGATE_API_KEY starts with tg_ent_ or signed enterprise license exists', () => {
+  const testHome = fs.mkdtempSync(path.join(os.tmpdir(), 'tg-statusline-ent-'));
+  try {
+    const metaEnv = getStatuslineMeta({
+      homeDir: testHome,
+      env: { THUMBGATE_API_KEY: `tg_ent_${'c'.repeat(32)}` },
+    });
+    assert.equal(metaEnv.tier, 'Enterprise', 'tg_ent_ prefix in THUMBGATE_API_KEY must return Enterprise');
+
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pubPem = publicKey.export({ type: 'spki', format: 'pem' });
+    const privPem = privateKey.export({ type: 'pkcs8', format: 'pem' });
+    const signedEntToken = issueLicense(privPem, {
+      tier: 'enterprise',
+      customerId: 'acme-corp',
+      kid: 'test-kid',
+    });
+
+    const metaSigned = getStatuslineMeta({
+      homeDir: testHome,
+      trustedKeys: { 'test-kid': pubPem },
+      env: { THUMBGATE_LICENSE: signedEntToken },
+    });
+    assert.equal(metaSigned.tier, 'Enterprise', 'signed enterprise Ed25519 license must return Enterprise');
+  } finally {
+    fs.rmSync(testHome, { recursive: true, force: true });
+  }
 });
